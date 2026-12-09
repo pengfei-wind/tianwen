@@ -1,0 +1,178 @@
+package config
+
+import (
+	"fmt"
+	"strings"
+)
+
+// 回血与回蓝药品模板编号，对应客户端 5261616.png 帧索引
+const (
+	PotionSmallHPID  int32 = 2001002618 // 5261616 第 18 帧红色药罐，金创药
+	PotionMediumHPID int32 = 2001002621 // 5261616 第 21 帧红粉药罐，大金创药
+	PotionLargeHPID  int32 = 2001002620 // 5261616 第 20 帧红色药罐，九转回春丹
+	PotionSmallMPID  int32 = 2001002622 // 5261616 第 22 帧蓝色药罐，回气丹
+	PotionLargeMPID  int32 = 2001002623 // 5261616 第 23 帧深蓝药罐，大回气丹
+
+	LegacyPotionHPID int32 = 1000001
+	LegacyPotionMPID int32 = 1000002
+
+	CultivationPillID       int32 = -1994958568 // 无符号 2300008728，ITEMID_FUNCTOR 区间，5871616 第 28 帧金橙丹珠，修为丹
+	AuraStoneID             int32 = -1994962170 // 无符号 2300005126，ITEMID_FUNCTOR 区间，5511616 第 26 帧湛蓝旋珠，灵气石
+	LegacyCultivationPillID int32 = 2001008728
+	LegacyAuraStoneID       int32 = 2001005126
+)
+
+// PotionSpec 消耗品模板配置
+type PotionSpec struct {
+	TemplateID      int32
+	Name            string
+	RestoreHP       int32
+	RestoreMP       int32
+	GainCultivation int32
+	GainAura        int32
+	PriceSilver     int32
+	Description     string
+}
+
+// PotionCatalog 长安药铺在售红蓝药品目录
+var PotionCatalog = []PotionSpec{
+	{
+		TemplateID:  PotionSmallHPID,
+		Name:        "金创药",
+		RestoreHP:   500,
+		PriceSilver: 100,
+		Description: "外伤灵药，使用后恢复 500 点气血",
+	},
+	{
+		TemplateID:  PotionMediumHPID,
+		Name:        "大金创药",
+		RestoreHP:   2000,
+		PriceSilver: 300,
+		Description: "上等疗伤丹药，使用后恢复 2000 点气血",
+	},
+	{
+		TemplateID:  PotionLargeHPID,
+		Name:        "九转回春丹",
+		RestoreHP:   5000,
+		PriceSilver: 600,
+		Description: "仙家回春妙药，使用后恢复 5000 点气血",
+	},
+	{
+		TemplateID:  PotionSmallMPID,
+		Name:        "回气丹",
+		RestoreMP:   500,
+		PriceSilver: 100,
+		Description: "凝神回元丹药，使用后恢复 500 点法力",
+	},
+	{
+		TemplateID:  PotionLargeMPID,
+		Name:        "大回气丹",
+		RestoreMP:   2000,
+		PriceSilver: 300,
+		Description: "高纯聚灵宝丹，使用后恢复 2000 点法力",
+	},
+}
+
+// CultivationShopCatalog 金铃侍女商店售卖的修为丹与灵气石目录
+var CultivationShopCatalog = []PotionSpec{
+	{
+		TemplateID:      CultivationPillID,
+		Name:            "修为丹",
+		GainCultivation: 100000,
+		PriceSilver:     10000,
+		Description:     "凝聚仙家修为精华的宝丹，使用后增加 100000 点修为",
+	},
+	{
+		TemplateID:  AuraStoneID,
+		Name:        "灵气石",
+		GainAura:    10000,
+		PriceSilver: 5000,
+		Description: "蕴含精纯天地灵气的灵石，使用后增加 10000 点灵气",
+	},
+}
+
+var potionSpecMap = func() map[int32]*PotionSpec {
+	m := make(map[int32]*PotionSpec, len(PotionCatalog)+len(CultivationShopCatalog)+4)
+	for i := range PotionCatalog {
+		spec := &PotionCatalog[i]
+		m[spec.TemplateID] = spec
+	}
+	for i := range CultivationShopCatalog {
+		spec := &CultivationShopCatalog[i]
+		m[spec.TemplateID] = spec
+	}
+	m[LegacyCultivationPillID] = &CultivationShopCatalog[0]
+	m[LegacyAuraStoneID] = &CultivationShopCatalog[1]
+	m[LegacyPotionHPID] = &PotionSpec{
+		TemplateID:  LegacyPotionHPID,
+		Name:        "金创药",
+		RestoreHP:   300,
+		PriceSilver: 100,
+		Description: "疗伤圣药，使用后恢复 300 点气血",
+	}
+	m[LegacyPotionMPID] = &PotionSpec{
+		TemplateID:  LegacyPotionMPID,
+		Name:        "回气丹",
+		RestoreMP:   150,
+		PriceSilver: 150,
+		Description: "聚气凝神，使用后恢复 150 点法力",
+	}
+	return m
+}()
+
+// NormalizeConsumableTemplateID 将旧版消耗品编号转为当前客户端兼容编号
+func NormalizeConsumableTemplateID(templateID int32) int32 {
+	switch templateID {
+	case LegacyCultivationPillID:
+		return CultivationPillID
+	case LegacyAuraStoneID:
+		return AuraStoneID
+	default:
+		return templateID
+	}
+}
+
+// GetPotionSpec 按模板编号查询药品配置，兼容新版 5261616 编号与旧版编号
+func GetPotionSpec(templateID int32) (*PotionSpec, bool) {
+	spec, ok := potionSpecMap[templateID]
+	return spec, ok
+}
+
+// IsCurrencyConsumable 判断道具是否为使用后直接加修为或灵气的消耗品
+func IsCurrencyConsumable(templateID int32) bool {
+	spec, ok := GetPotionSpec(templateID)
+	if !ok || spec == nil {
+		return false
+	}
+	return spec.RestoreHP <= 0 && spec.RestoreMP <= 0 && (spec.GainCultivation > 0 || spec.GainAura > 0)
+}
+
+// FormatPotionDetailDescription 生成药品详情文本（OpCode 1032）
+func FormatPotionDetailDescription(spec *PotionSpec, count int32) string {
+	if spec == nil {
+		return ""
+	}
+	lines := []string{
+		spec.Name,
+		"*9位置：*0随身",
+	}
+	if spec.RestoreHP > 0 {
+		lines = append(lines, fmt.Sprintf("*9功效：*2恢复气血 +%d", spec.RestoreHP))
+	}
+	if spec.RestoreMP > 0 {
+		lines = append(lines, fmt.Sprintf("*9功效：*3恢复法力 +%d", spec.RestoreMP))
+	}
+	if spec.GainCultivation > 0 {
+		lines = append(lines, fmt.Sprintf("*9功效：*6增加修为 +%d", spec.GainCultivation))
+	}
+	if spec.GainAura > 0 {
+		lines = append(lines, fmt.Sprintf("*9功效：*4增加灵气 +%d", spec.GainAura))
+	}
+	if count > 0 {
+		lines = append(lines, fmt.Sprintf("*9数量：*0%d", count))
+	}
+	if spec.Description != "" {
+		lines = append(lines, "*9描述：*0"+spec.Description)
+	}
+	return strings.Join(lines, "_")
+}

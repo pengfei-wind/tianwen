@@ -1,0 +1,1410 @@
+package app
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+
+	"tw_wind/lib/protocol"
+)
+
+const (
+	teamCmdCreate        int32 = 0  // 创建队伍
+	teamCmdLeave         int32 = 1  // 主动离开队伍
+	teamCmdInvite        int32 = 2  // 邀请指定角色入队
+	teamCmdAcceptInvite  int32 = 3  // 同意入队邀请
+	teamCmdRejectInvite  int32 = 4  // 拒绝入队邀请
+	teamCmdAutoReject    int32 = 5  // 开启自动拒绝邀请时触发的拒绝反馈
+	teamCmdApply         int32 = 6  // 申请加入目标队伍或玩家
+	teamCmdAcceptApply   int32 = 7  // 队长同意入队申请
+	teamCmdRejectApply   int32 = 8  // 队长拒绝入队申请
+	teamCmdClearApply    int32 = 9  // 清空入队申请列表
+	teamCmdAutoAccept    int32 = 10 // 开启自动批准后触发的自动入队确认
+	teamCmdDisband       int32 = 11 // 队长解散队伍
+	teamCmdKick          int32 = 12 // 队长请离指定队员
+	teamCmdAutoApplyOn   int32 = 13 // 开启自动批准入队申请
+	teamCmdAutoApplyOff  int32 = 14 // 关闭自动批准入队申请
+	teamCmdAutoInviteOn  int32 = 15 // 开启自动拒绝组队邀请
+	teamCmdAutoInviteOff int32 = 16 // 关闭自动拒绝组队邀请
+	teamCmdFollow        int32 = 17 // 启用跟随队长移动
+	teamCmdUnfollow      int32 = 18 // 取消跟随队长移动
+	teamCmdTransfer      int32 = 34 // 队长移交
+	teamCmdNearbyInvite  int32 = 41 // 快捷邀请附近玩家
+	teamCmdRecruit       int32 = 50 // 查询周围活跃队伍
+	teamCmdRecruitPing   int32 = 52 // 队伍招募心跳或轮询上报
+	teamCmdInviteByName  int32 = 53 // 按角色名发起组队邀请（聊天点击组队）
+	teamCmdFollowMove    int32 = 54 // 同步跟随移动
+	teamCmdReturn        int32 = 55 // 暂离归队
+	teamCmdAway          int32 = 56 // 队员暂离
+
+	teamPushLeave    int32 = 1  // 通知成员离队
+	teamPushInvite   int32 = 2  // 推送组队邀请弹窗
+	teamPushApply    int32 = 6  // 推送入队申请给队长
+	teamPushDisband  int32 = 11 // 通知队伍解散
+	teamPushKick     int32 = 12 // 通知成员被请离
+	teamPushTransfer int32 = 34 // 通知队长已移交
+
+	teamRosterJoin int8 = 0 // 追加新入队成员
+	teamRosterFull int8 = 2 // 下发完整队伍成员名单
+
+	maxTeamMembers      = 5
+	maxTeamApplications = 6
+)
+
+var (
+	errAlreadyInTeam    = errors.New("already in team")
+	errTargetInTeam     = errors.New("target already in team")
+	errNotInTeam        = errors.New("not in team")
+	errNotLeader        = errors.New("not leader")
+	errTeamFull         = errors.New("team full")
+	errNotMember        = errors.New("not a member")
+	errInviteGone       = errors.New("invite expired")
+	errApplyGone        = errors.New("apply expired")
+	errTeamSelf         = errors.New("cannot team with self")
+	errLeaderCannotAway = errors.New("leader cannot go away")
+)
+
+// TeamParty 在线队伍状态
+type TeamParty struct {
+	id         int32
+	leaderID   int32
+	members    []int32
+	autoAccept bool
+	away       map[int32]bool
+}
+
+// TeamHub 管理在线队伍、邀请与入队申请
+type TeamHub struct {
+	mu      sync.Mutex
+	nextID  int32
+	teams   map[int32]*TeamParty
+	byChar  map[int32]int32
+	invites map[int32]int32
+	apps    map[int32]map[int32]struct{}
+}
+
+// GlobalTeamHub 全局组队管理器
+var GlobalTeamHub = NewTeamHub()
+
+func NewTeamHub() *TeamHub {
+	return &TeamHub{
+		nextID:  1,
+		teams:   make(map[int32]*TeamParty),
+		byChar:  make(map[int32]int32),
+		invites: make(map[int32]int32),
+		apps:    make(map[int32]map[int32]struct{}),
+	}
+}
+
+func (h *TeamHub) Reset() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.nextID = 1
+	h.teams = make(map[int32]*TeamParty)
+	h.byChar = make(map[int32]int32)
+	h.invites = make(map[int32]int32)
+	h.apps = make(map[int32]map[int32]struct{})
+}
+
+func (h *TeamHub) teamOfLocked(charID int32) *TeamParty {
+	id, ok := h.byChar[charID]
+	if !ok {
+		return nil
+	}
+	return h.teams[id]
+}
+
+func (h *TeamHub) Members(charID int32) []int32 {
+	if h == nil || charID <= 0 {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	team := h.teamOfLocked(charID)
+	if team == nil {
+		return nil
+	}
+	out := make([]int32, len(team.members))
+	copy(out, team.members)
+	return out
+}
+
+func (h *TeamHub) Leader(charID int32) int32 {
+	if h == nil || charID <= 0 {
+		return 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	team := h.teamOfLocked(charID)
+	if team == nil {
+		return 0
+	}
+	return team.leaderID
+}
+
+func (h *TeamHub) TeamID(charID int32) int32 {
+	if h == nil || charID <= 0 {
+		return 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	team := h.teamOfLocked(charID)
+	if team == nil {
+		return 0
+	}
+	return team.id
+}
+
+func (h *TeamHub) InTeam(charID int32) bool {
+	return h.Leader(charID) != 0
+}
+
+func (h *TeamHub) IsAway(charID int32) bool {
+	if h == nil || charID <= 0 {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	team := h.teamOfLocked(charID)
+	if team == nil {
+		return false
+	}
+	return team.away[charID]
+}
+
+// Followers 返回指定队长下当前处于跟随状态的队员 ID 列表
+func (h *TeamHub) Followers(leaderID int32) []int32 {
+	if h == nil || leaderID <= 0 {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	team := h.teamOfLocked(leaderID)
+	if team == nil || team.leaderID != leaderID {
+		return nil
+	}
+	out := make([]int32, 0, len(team.members))
+	for _, id := range team.members {
+		if id == leaderID || team.away[id] {
+			continue
+		}
+		out = append(out, id)
+	}
+	return out
+}
+
+func (h *TeamHub) snapshotCharState(charID int32) (teamID int32, leaderID int32, away bool) {
+	if h == nil || charID <= 0 {
+		return 0, 0, false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	team := h.teamOfLocked(charID)
+	if team == nil {
+		return 0, 0, false
+	}
+	return team.id, team.leaderID, team.away[charID]
+}
+
+// Create 为指定角色创建单人队伍
+func (h *TeamHub) Create(leaderID int32) (int32, []int32, error) {
+	if h == nil || leaderID <= 0 {
+		return 0, nil, errNotInTeam
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.teamOfLocked(leaderID) != nil {
+		return 0, nil, errAlreadyInTeam
+	}
+	team, members := h.createLocked(leaderID)
+	return team.id, members, nil
+}
+
+func (h *TeamHub) createLocked(leaderID int32) (*TeamParty, []int32) {
+	id := h.nextID
+	h.nextID++
+	team := &TeamParty{
+		id:       id,
+		leaderID: leaderID,
+		members:  []int32{leaderID},
+		away:     make(map[int32]bool),
+	}
+	h.teams[id] = team
+	h.byChar[leaderID] = id
+	return team, []int32{leaderID}
+}
+
+// Invite 由队长邀请无队伍玩家，若发起方未建队则自动创建单人队伍
+func (h *TeamHub) Invite(inviter, invitee int32) (teamID int32, created bool, err error) {
+	if h == nil || inviter <= 0 || invitee <= 0 {
+		return 0, false, errInviteGone
+	}
+	if inviter == invitee {
+		return 0, false, errTeamSelf
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if h.teamOfLocked(invitee) != nil {
+		return 0, false, errTargetInTeam
+	}
+	team := h.teamOfLocked(inviter)
+	if team == nil {
+		team, _ = h.createLocked(inviter)
+		created = true
+	} else if team.leaderID != inviter {
+		return 0, false, errNotLeader
+	}
+	if len(team.members) >= maxTeamMembers {
+		return 0, false, errTeamFull
+	}
+	h.invites[invitee] = inviter
+	return team.id, created, nil
+}
+
+// RejectInvite 拒绝并清除指定邀请人发来的邀请，返回原邀请人 ID
+func (h *TeamHub) RejectInvite(invitee, inviter int32) int32 {
+	if h == nil || invitee <= 0 {
+		return 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	stored, ok := h.invites[invitee]
+	if !ok {
+		return 0
+	}
+	if inviter > 0 && stored != inviter {
+		return 0
+	}
+	delete(h.invites, invitee)
+	return stored
+}
+
+type teamJoinResult struct {
+	teamID   int32
+	leaderID int32
+	joined   []int32
+	existing []int32
+	created  bool
+}
+
+// AcceptInvite 接受邀请并将受邀方编入队伍
+func (h *TeamHub) AcceptInvite(invitee, inviter int32) (teamJoinResult, error) {
+	var result teamJoinResult
+	if h == nil || invitee <= 0 {
+		return result, errInviteGone
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	stored, ok := h.invites[invitee]
+	if !ok {
+		return result, errInviteGone
+	}
+	if inviter > 0 && stored != inviter {
+		return result, errInviteGone
+	}
+	delete(h.invites, invitee)
+
+	if h.teamOfLocked(invitee) != nil {
+		return result, errAlreadyInTeam
+	}
+	host := h.teamOfLocked(stored)
+	if host == nil {
+		host, _ = h.createLocked(stored)
+		result.created = true
+	} else if host.leaderID != stored {
+		return result, errInviteGone
+	}
+	if len(host.members) >= maxTeamMembers {
+		return result, errTeamFull
+	}
+
+	result.existing = append([]int32(nil), host.members...)
+	host.members = append(host.members, invitee)
+	h.byChar[invitee] = host.id
+	delete(h.apps, invitee)
+	result.teamID = host.id
+	result.leaderID = host.leaderID
+	result.joined = append([]int32(nil), host.members...)
+	return result, nil
+}
+
+// Apply 提交入队申请，返回目标队伍队长 ID 及是否触发自动批准
+func (h *TeamHub) Apply(applicant, target int32) (hostID int32, auto bool, err error) {
+	if h == nil || applicant <= 0 || target <= 0 {
+		return 0, false, errApplyGone
+	}
+	if applicant == target {
+		return 0, false, errTeamSelf
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if h.teamOfLocked(applicant) != nil {
+		return 0, false, errAlreadyInTeam
+	}
+	team := h.teamOfLocked(target)
+	if team != nil {
+		if len(team.members) >= maxTeamMembers {
+			return 0, false, errTeamFull
+		}
+		hostID = team.leaderID
+		auto = team.autoAccept
+	} else {
+		hostID = target
+	}
+
+	pending := h.apps[hostID]
+	if pending == nil {
+		pending = make(map[int32]struct{})
+		h.apps[hostID] = pending
+	}
+	if _, exists := pending[applicant]; exists {
+		return hostID, auto, nil
+	}
+	if len(pending) >= maxTeamApplications {
+		return 0, false, errTeamFull
+	}
+	pending[applicant] = struct{}{}
+	return hostID, auto, nil
+}
+
+// RejectApply 队长拒绝指定玩家的入队申请
+func (h *TeamHub) RejectApply(hostID, applicant int32) bool {
+	if h == nil || hostID <= 0 || applicant <= 0 {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.consumeApplyLocked(hostID, applicant)
+}
+
+// AcceptApply 队长同意入队申请并将申请方编入队伍
+func (h *TeamHub) AcceptApply(hostID, applicant int32) (teamJoinResult, error) {
+	var result teamJoinResult
+	if h == nil || hostID <= 0 || applicant <= 0 {
+		return result, errApplyGone
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if !h.consumeApplyLocked(hostID, applicant) {
+		return result, errApplyGone
+	}
+	if h.teamOfLocked(applicant) != nil {
+		return result, errTargetInTeam
+	}
+	host := h.teamOfLocked(hostID)
+	if host == nil {
+		host, _ = h.createLocked(hostID)
+		result.created = true
+	} else if host.leaderID != hostID {
+		return result, errNotLeader
+	}
+	if len(host.members) >= maxTeamMembers {
+		return result, errTeamFull
+	}
+
+	result.existing = append([]int32(nil), host.members...)
+	host.members = append(host.members, applicant)
+	h.byChar[applicant] = host.id
+	delete(h.invites, applicant)
+	delete(h.apps, applicant)
+	result.teamID = host.id
+	result.leaderID = host.leaderID
+	result.joined = append([]int32(nil), host.members...)
+	return result, nil
+}
+
+func (h *TeamHub) consumeApplyLocked(hostID, applicant int32) bool {
+	pending := h.apps[hostID]
+	if pending == nil {
+		return false
+	}
+	if _, ok := pending[applicant]; !ok {
+		return false
+	}
+	delete(pending, applicant)
+	if len(pending) == 0 {
+		delete(h.apps, hostID)
+	}
+	return true
+}
+
+func (h *TeamHub) clearInvitesFromLocked(inviterID int32) {
+	for invitee, storedInviter := range h.invites {
+		if storedInviter == inviterID {
+			delete(h.invites, invitee)
+		}
+	}
+}
+
+// Kick 队长请离指定队员，返回剩余队员列表
+func (h *TeamHub) Kick(leaderID, targetID int32) ([]int32, error) {
+	if h == nil || leaderID <= 0 || targetID <= 0 {
+		return nil, errNotInTeam
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	team := h.teamOfLocked(leaderID)
+	if team == nil {
+		return nil, errNotInTeam
+	}
+	if team.leaderID != leaderID {
+		return nil, errNotLeader
+	}
+	if targetID == leaderID {
+		return nil, errTeamSelf
+	}
+	if !h.removeMemberLocked(team, targetID) {
+		return nil, errNotMember
+	}
+	return append([]int32(nil), team.members...), nil
+}
+
+// Disband 队长解散队伍并清理邀请与申请记录
+func (h *TeamHub) Disband(leaderID int32) ([]int32, error) {
+	if h == nil || leaderID <= 0 {
+		return nil, errNotInTeam
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	team := h.teamOfLocked(leaderID)
+	if team == nil {
+		return nil, errNotInTeam
+	}
+	if team.leaderID != leaderID {
+		return nil, errNotLeader
+	}
+	members := append([]int32(nil), team.members...)
+	h.deleteTeamLocked(team)
+	return members, nil
+}
+
+// Transfer 队长将职责移交给同队成员并置其于队首
+func (h *TeamHub) Transfer(leaderID, targetID int32) ([]int32, error) {
+	if h == nil || leaderID <= 0 || targetID <= 0 {
+		return nil, errNotInTeam
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	team := h.teamOfLocked(leaderID)
+	if team == nil {
+		return nil, errNotInTeam
+	}
+	if team.leaderID != leaderID {
+		return nil, errNotLeader
+	}
+	if targetID == leaderID {
+		return nil, errTeamSelf
+	}
+	idx := -1
+	for i, id := range team.members {
+		if id == targetID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return nil, errNotMember
+	}
+
+	team.members[0], team.members[idx] = team.members[idx], team.members[0]
+	team.leaderID = targetID
+	delete(team.away, targetID)
+	delete(h.apps, leaderID)
+	h.clearInvitesFromLocked(leaderID)
+	return append([]int32(nil), team.members...), nil
+}
+
+// SetAutoAccept 设置是否自动批准入队申请
+func (h *TeamHub) SetAutoAccept(leaderID int32, on bool) error {
+	if h == nil || leaderID <= 0 {
+		return errNotInTeam
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	team := h.teamOfLocked(leaderID)
+	if team == nil {
+		return errNotInTeam
+	}
+	if team.leaderID != leaderID {
+		return errNotLeader
+	}
+	team.autoAccept = on
+	return nil
+}
+
+// SetAway 更新队员暂离或归队状态（队长不可暂离）
+func (h *TeamHub) SetAway(charID int32, away bool) error {
+	if h == nil || charID <= 0 {
+		return errNotInTeam
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	team := h.teamOfLocked(charID)
+	if team == nil {
+		return errNotInTeam
+	}
+	if away {
+		if team.leaderID == charID {
+			return errLeaderCannotAway
+		}
+		team.away[charID] = true
+		return nil
+	}
+	delete(team.away, charID)
+	return nil
+}
+
+// ClearApplies 清空指定角色的待处理入队申请
+func (h *TeamHub) ClearApplies(hostID int32) {
+	if h == nil || hostID <= 0 {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.apps, hostID)
+}
+
+type teamLeaveResult struct {
+	left      bool
+	leaver    int32
+	wasLeader bool
+	disbanded bool
+	newLeader int32
+	remaining []int32
+}
+
+// Leave 处理主动离队或下线离队，队长离开且有余员时自动顺延队长
+func (h *TeamHub) Leave(charID int32) teamLeaveResult {
+	var result teamLeaveResult
+	if h == nil || charID <= 0 {
+		return result
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	delete(h.invites, charID)
+	h.clearInvitesFromLocked(charID)
+	delete(h.apps, charID)
+	for host, pending := range h.apps {
+		delete(pending, charID)
+		if len(pending) == 0 {
+			delete(h.apps, host)
+		}
+	}
+
+	team := h.teamOfLocked(charID)
+	if team == nil {
+		return result
+	}
+	result.left = true
+	result.leaver = charID
+	result.wasLeader = team.leaderID == charID
+	h.removeMemberLocked(team, charID)
+	if len(team.members) == 0 {
+		result.disbanded = true
+		h.deleteTeamLocked(team)
+		return result
+	}
+	result.newLeader = team.leaderID
+	if result.wasLeader {
+		delete(team.away, team.leaderID)
+	}
+	result.remaining = append([]int32(nil), team.members...)
+	return result
+}
+
+func (h *TeamHub) removeMemberLocked(team *TeamParty, charID int32) bool {
+	idx := -1
+	for i, id := range team.members {
+		if id == charID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return false
+	}
+	team.members = append(team.members[:idx], team.members[idx+1:]...)
+	delete(h.byChar, charID)
+	delete(team.away, charID)
+	delete(h.invites, charID)
+	h.clearInvitesFromLocked(charID)
+	if team.leaderID == charID && len(team.members) > 0 {
+		team.leaderID = team.members[0]
+		delete(team.away, team.leaderID)
+	}
+	return true
+}
+
+func (h *TeamHub) deleteTeamLocked(team *TeamParty) {
+	for _, id := range team.members {
+		delete(h.byChar, id)
+		delete(h.invites, id)
+		h.clearInvitesFromLocked(id)
+		delete(h.apps, id)
+	}
+	delete(h.teams, team.id)
+	delete(h.apps, team.leaderID)
+}
+
+func syncMembersTeamInfo(memberIDs ...int32) {
+	for _, charID := range memberIDs {
+		if charID <= 0 {
+			continue
+		}
+		teamID, leaderID, away := GlobalTeamHub.snapshotCharState(charID)
+		sess, ok := GlobalSceneHub.GetSession(charID)
+		if !ok || sess == nil || sess.isClosed() {
+			continue
+		}
+		sess.mu.Lock()
+		if sess.player != nil {
+			sess.player.Team = TeamInfo{
+				TeamID:      int64(teamID),
+				IsLeader:    teamID > 0 && leaderID == charID,
+				LeaderID:    leaderID,
+				IsFollowing: teamID > 0 && leaderID != charID && !away,
+			}
+		}
+		sess.mu.Unlock()
+	}
+}
+
+func teamSessionSnapshot(charID int32) (sess *GameSession, snap scenePlayerSnapshot, hp, maxHP, mp, maxMP int32, gender int8, ok bool) {
+	if charID <= 0 {
+		return nil, scenePlayerSnapshot{}, 0, 0, 0, 0, 0, false
+	}
+	sess, found := GlobalSceneHub.GetSession(charID)
+	if !found || sess == nil || sess.isClosed() {
+		return nil, scenePlayerSnapshot{}, 0, 0, 0, 0, 0, false
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if sess.stage != StageInWorld || sess.player == nil {
+		return nil, scenePlayerSnapshot{}, 0, 0, 0, 0, 0, false
+	}
+	snap, hasSnap := sess.snapshotFromPlayer()
+	if !hasSnap {
+		return nil, scenePlayerSnapshot{}, 0, 0, 0, 0, 0, false
+	}
+	return sess, snap, sess.player.HP, sess.player.TotalStats.MaxHP, sess.player.MP, sess.player.TotalStats.MaxMP, sess.player.Gender, true
+}
+
+// handleTeamPacket 处理组队指令（OpCode 1023）
+func (s *GameSession) handleTeamPacket(pkt *protocol.Packet) {
+	if s == nil || pkt == nil || len(pkt.Elements) < 1 {
+		return
+	}
+	subCmdVal, ok := pkt.GetInteger(0)
+	if !ok {
+		return
+	}
+	subCmd := int32(subCmdVal)
+
+	s.mu.Lock()
+	if s.closed.Load() || s.stage != StageInWorld || s.player == nil {
+		s.mu.Unlock()
+		return
+	}
+	selfID := s.player.CharID
+	selfName := s.player.Name
+	selfMapID := s.player.MapID
+	if s.scene != nil && s.scene.MapID > 0 {
+		selfMapID = s.scene.MapID
+	}
+	s.mu.Unlock()
+
+	var targetID int32
+	if len(pkt.Elements) >= 2 {
+		if targetVal, ok := pkt.GetInteger(1); ok {
+			targetID = int32(targetVal)
+		}
+	}
+
+	switch subCmd {
+	case teamCmdCreate:
+		s.handleTeamCreate(selfID)
+	case teamCmdLeave:
+		s.broadcastTeamLeave(selfID, selfName)
+	case teamCmdInvite, teamCmdNearbyInvite:
+		s.handleTeamInvite(selfID, targetID)
+	case teamCmdInviteByName:
+		targetName, _ := pkt.GetString(2)
+		s.handleTeamInviteByName(selfID, targetName)
+	case teamCmdAcceptInvite:
+		s.handleTeamAcceptInvite(selfID, targetID)
+	case teamCmdRejectInvite, teamCmdAutoReject:
+		s.handleTeamRejectInvite(selfID, targetID)
+	case teamCmdApply:
+		s.handleTeamApply(selfID, targetID)
+	case teamCmdAcceptApply, teamCmdAutoAccept:
+		s.handleTeamAcceptApply(selfID, targetID)
+	case teamCmdRejectApply:
+		s.handleTeamRejectApply(selfID, targetID)
+	case teamCmdClearApply:
+		GlobalTeamHub.ClearApplies(selfID)
+	case teamCmdDisband:
+		s.handleTeamDisband(selfID)
+	case teamCmdKick:
+		s.handleTeamKick(selfID, targetID)
+	case teamCmdAutoApplyOn:
+		s.setTeamAutoAccept(selfID, true)
+	case teamCmdAutoApplyOff:
+		s.setTeamAutoAccept(selfID, false)
+	case teamCmdTransfer:
+		s.handleTeamTransfer(selfID, targetID)
+	case teamCmdAway:
+		s.handleTeamAway(selfID, true)
+	case teamCmdReturn:
+		s.handleTeamAway(selfID, false)
+	case teamCmdFollow:
+		enableTeamFollow(selfID)
+	case teamCmdUnfollow:
+		disableTeamFollow(selfID)
+	case teamCmdRecruit:
+		s.handleTeamRecruit(selfID, selfMapID)
+	case teamCmdAutoInviteOn, teamCmdAutoInviteOff, teamCmdFollowMove, teamCmdRecruitPing:
+		return
+	default:
+		return
+	}
+}
+
+func (s *GameSession) handleTeamCreate(selfID int32) {
+	_, members, err := GlobalTeamHub.Create(selfID)
+	if err != nil {
+		s.SendFloatingNotice(teamErrorMessage(err))
+		return
+	}
+	syncMembersTeamInfo(members...)
+	sendTeamRoster(selfID, members)
+	refreshTeamAppearances(members)
+}
+
+func (s *GameSession) handleTeamInviteByName(selfID int32, targetName string) {
+	targetName = strings.TrimSpace(targetName)
+	if targetName == "" {
+		s.SendFloatingNotice("目标不存在！")
+		return
+	}
+	entry, found := GlobalSceneHub.FindEntryByName(targetName)
+	if !found || entry.session == nil || entry.session.isClosed() {
+		s.SendFloatingNotice("对方不在线")
+		return
+	}
+	s.handleTeamInvite(selfID, entry.snapshot.CharID)
+}
+
+func (s *GameSession) handleTeamInvite(selfID, targetID int32) {
+	if targetID <= 0 {
+		s.SendFloatingNotice("目标不存在！")
+		return
+	}
+	if targetID == selfID {
+		s.SendFloatingNotice("您现在操作的是自己！")
+		return
+	}
+	targetSess, _, _, _, _, _, _, targetOnline := teamSessionSnapshot(targetID)
+	if !targetOnline {
+		s.SendFloatingNotice("对方不在线")
+		return
+	}
+	if s.rejectIfTeamBlocked(selfID, targetSess, targetID) {
+		return
+	}
+
+	_, selfSnap, _, _, _, _, selfGender, selfOK := teamSessionSnapshot(selfID)
+	if !selfOK {
+		return
+	}
+
+	_, created, err := GlobalTeamHub.Invite(selfID, targetID)
+	if err != nil {
+		s.SendFloatingNotice(teamErrorMessage(err))
+		return
+	}
+	if created {
+		syncMembersTeamInfo(selfID)
+		sendTeamRoster(selfID, []int32{selfID})
+		refreshTeamAppearances([]int32{selfID})
+	}
+
+	invitePkt := newTeamInvitePacket(selfSnap, selfGender)
+	if targetSess.isClosed() || targetSess.SendPacket(invitePkt) != nil {
+		s.SendFloatingNotice("对方不在线")
+		return
+	}
+	s.SendFloatingNotice("组队邀请已发送。")
+}
+
+func (s *GameSession) handleTeamAcceptInvite(selfID, inviterID int32) {
+	result, err := GlobalTeamHub.AcceptInvite(selfID, inviterID)
+	if err != nil {
+		s.SendFloatingNotice(teamErrorMessage(err))
+		return
+	}
+	pushTeamJoin(result, selfID)
+}
+
+func (s *GameSession) handleTeamRejectInvite(selfID, inviterID int32) {
+	inviter := GlobalTeamHub.RejectInvite(selfID, inviterID)
+	if inviter <= 0 {
+		return
+	}
+	if inviterSess, ok := GlobalSceneHub.GetSession(inviter); ok && !inviterSess.isClosed() {
+		inviterSess.SendFloatingNotice("对方拒绝了您的邀请")
+	}
+}
+
+func (s *GameSession) handleTeamApply(selfID, targetID int32) {
+	if targetID <= 0 {
+		s.SendFloatingNotice("目标不存在！")
+		return
+	}
+	if targetID == selfID {
+		s.SendFloatingNotice("您现在操作的是自己！")
+		return
+	}
+	targetSess, _, _, _, _, _, _, targetOnline := teamSessionSnapshot(targetID)
+	if !targetOnline {
+		s.SendFloatingNotice("对方不在线")
+		return
+	}
+	if s.rejectIfTeamBlocked(selfID, targetSess, targetID) {
+		return
+	}
+
+	hostID, auto, err := GlobalTeamHub.Apply(selfID, targetID)
+	if err != nil {
+		s.SendFloatingNotice(teamErrorMessage(err))
+		return
+	}
+	if auto {
+		result, acceptErr := GlobalTeamHub.AcceptApply(hostID, selfID)
+		if acceptErr != nil {
+			s.SendFloatingNotice(teamErrorMessage(acceptErr))
+			return
+		}
+		pushTeamJoin(result, selfID)
+		return
+	}
+
+	_, selfSnap, _, _, _, _, selfGender, selfOK := teamSessionSnapshot(selfID)
+	if !selfOK {
+		return
+	}
+	hostSess, ok := GlobalSceneHub.GetSession(hostID)
+	if !ok || hostSess.isClosed() || hostSess.SendPacket(newTeamApplyPacket(selfSnap, selfGender)) != nil {
+		s.SendFloatingNotice("对方不在线")
+		return
+	}
+	s.SendFloatingNotice("入队申请已发送。")
+}
+
+func (s *GameSession) handleTeamAcceptApply(selfID, applicantID int32) {
+	if applicantID <= 0 {
+		s.SendFloatingNotice("目标不存在！")
+		return
+	}
+	if _, _, _, _, _, _, _, online := teamSessionSnapshot(applicantID); !online {
+		GlobalTeamHub.RejectApply(selfID, applicantID)
+		s.SendFloatingNotice("对方不在线")
+		return
+	}
+	result, err := GlobalTeamHub.AcceptApply(selfID, applicantID)
+	if err != nil {
+		s.SendFloatingNotice(teamErrorMessage(err))
+		return
+	}
+	pushTeamJoin(result, applicantID)
+}
+
+func (s *GameSession) handleTeamRejectApply(selfID, applicantID int32) {
+	if !GlobalTeamHub.RejectApply(selfID, applicantID) {
+		return
+	}
+	if appSess, ok := GlobalSceneHub.GetSession(applicantID); ok && !appSess.isClosed() {
+		appSess.SendFloatingNotice("对方拒绝了您的申请")
+	}
+}
+
+func (s *GameSession) handleTeamKick(selfID, targetID int32) {
+	remaining, err := GlobalTeamHub.Kick(selfID, targetID)
+	if err != nil {
+		s.SendFloatingNotice(teamErrorMessage(err))
+		return
+	}
+	affected := make([]int32, 0, 1+len(remaining))
+	affected = append(affected, targetID)
+	affected = append(affected, remaining...)
+	syncMembersTeamInfo(affected...)
+
+	kickPkt := newTeamControlPacket(teamPushKick, targetID)
+	for _, id := range affected {
+		if dst, ok := GlobalSceneHub.GetSession(id); ok && !dst.isClosed() {
+			_ = dst.SendPacket(kickPkt)
+		}
+	}
+	if kickedSess, ok := GlobalSceneHub.GetSession(targetID); ok && !kickedSess.isClosed() {
+		kickedSess.SendFloatingNotice("您被请离了队伍")
+	}
+	refreshTeamAppearances(affected)
+}
+
+func (s *GameSession) handleTeamDisband(selfID int32) {
+	members, err := GlobalTeamHub.Disband(selfID)
+	if err != nil {
+		s.SendFloatingNotice(teamErrorMessage(err))
+		return
+	}
+	syncMembersTeamInfo(members...)
+
+	disbandPkt := newTeamControlPacket(teamPushDisband, selfID)
+	for _, id := range members {
+		if dst, ok := GlobalSceneHub.GetSession(id); ok && !dst.isClosed() {
+			_ = dst.SendPacket(disbandPkt)
+		}
+	}
+	refreshTeamAppearances(members)
+}
+
+func (s *GameSession) handleTeamTransfer(selfID, targetID int32) {
+	members, err := GlobalTeamHub.Transfer(selfID, targetID)
+	if err != nil {
+		s.SendFloatingNotice(teamErrorMessage(err))
+		return
+	}
+	syncMembersTeamInfo(members...)
+
+	transferPkt := newTeamControlPacket(teamPushTransfer, targetID)
+	for _, id := range members {
+		if dst, ok := GlobalSceneHub.GetSession(id); ok && !dst.isClosed() {
+			_ = dst.SendPacket(transferPkt)
+		}
+	}
+	refreshTeamAppearances(members)
+}
+
+func (s *GameSession) setTeamAutoAccept(selfID int32, on bool) {
+	if err := GlobalTeamHub.SetAutoAccept(selfID, on); err != nil {
+		s.SendFloatingNotice(teamErrorMessage(err))
+	}
+}
+
+func (s *GameSession) handleTeamAway(selfID int32, away bool) {
+	if err := GlobalTeamHub.SetAway(selfID, away); err != nil {
+		s.SendFloatingNotice(teamErrorMessage(err))
+		return
+	}
+	syncMembersTeamInfo(selfID)
+	if away {
+		disableTeamFollow(selfID)
+		return
+	}
+
+	leaderID := GlobalTeamHub.Leader(selfID)
+	if leaderSnap, ok := GlobalSceneHub.GetSnapshot(leaderID); ok {
+		selfSess, selfSnap, _, _, _, _, _, selfOK := teamSessionSnapshot(selfID)
+		if selfOK && selfSnap.MapID == leaderSnap.MapID {
+			snapTeamFollower(selfSess, selfID, selfSnap.MapID, leaderSnap.X, leaderSnap.Y, true)
+		}
+	}
+	enableTeamFollow(selfID)
+}
+
+func (s *GameSession) handleTeamRecruit(selfID, mapID int32) {
+	if GlobalTeamHub.InTeam(selfID) {
+		s.SendFloatingNotice("您已经有队伍了")
+		return
+	}
+	nearbyLeaders := 0
+	for _, other := range GlobalSceneHub.ListOtherPlayers(mapID, selfID) {
+		if GlobalTeamHub.Leader(other.CharID) == other.CharID {
+			nearbyLeaders++
+		}
+	}
+	if nearbyLeaders == 0 {
+		s.SendFloatingNotice("当前场景暂无其他队伍。")
+		return
+	}
+	s.SendFloatingNotice(fmt.Sprintf("当前场景共有 %d 支队伍正在历练。", nearbyLeaders))
+}
+
+func (s *GameSession) broadcastTeamLeave(charID int32, charName string) {
+	result := GlobalTeamHub.Leave(charID)
+	if !result.left {
+		return
+	}
+	affected := make([]int32, 0, 1+len(result.remaining))
+	affected = append(affected, charID)
+	affected = append(affected, result.remaining...)
+	syncMembersTeamInfo(affected...)
+
+	if result.wasLeader && !result.disbanded && result.newLeader > 0 {
+		transferPkt := newTeamControlPacket(teamPushTransfer, result.newLeader)
+		for _, id := range result.remaining {
+			if dst, ok := GlobalSceneHub.GetSession(id); ok && !dst.isClosed() {
+				_ = dst.SendPacket(transferPkt)
+			}
+		}
+	}
+
+	if charName == "" {
+		if snap, ok := GlobalSceneHub.GetSnapshot(charID); ok {
+			charName = snap.Name
+		}
+	}
+	leavePkt := newTeamControlPacket(teamPushLeave, charID).AddString(charName)
+	for _, id := range affected {
+		if dst, ok := GlobalSceneHub.GetSession(id); ok && !dst.isClosed() {
+			_ = dst.SendPacket(leavePkt)
+		}
+	}
+	refreshTeamAppearances(affected)
+}
+
+func (s *GameSession) rejectIfTeamBlocked(selfID int32, targetSess *GameSession, targetID int32) bool {
+	if targetSess != nil && targetSess.hasBlockedChar(selfID) {
+		s.SendFloatingNotice("对方不在线")
+		return true
+	}
+	if s.hasBlockedChar(targetID) {
+		s.SendFloatingNotice("目标不存在！")
+		return true
+	}
+	return false
+}
+
+func pushTeamJoin(result teamJoinResult, newcomer int32) {
+	syncMembersTeamInfo(result.joined...)
+	sendTeamRoster(newcomer, result.joined)
+
+	if result.created {
+		for _, id := range result.existing {
+			if id != newcomer {
+				sendTeamRoster(id, result.joined)
+			}
+		}
+	} else if joinPkt := newTeamJoinPacket(newcomer); joinPkt != nil {
+		for _, id := range result.existing {
+			if id == newcomer {
+				continue
+			}
+			if dst, ok := GlobalSceneHub.GetSession(id); ok && !dst.isClosed() {
+				_ = dst.SendPacket(joinPkt)
+			}
+		}
+	}
+
+	enableTeamFollow(newcomer)
+	refreshTeamAppearances(result.joined)
+}
+
+func sendTeamRoster(toCharID int32, members []int32) {
+	if toCharID <= 0 {
+		return
+	}
+	pkt := newTeamRosterPacket(members)
+	if pkt == nil {
+		return
+	}
+	if dst, ok := GlobalSceneHub.GetSession(toCharID); ok && !dst.isClosed() {
+		_ = dst.SendPacket(pkt)
+	}
+}
+
+func refreshTeamAppearances(memberIDs []int32) {
+	for _, id := range memberIDs {
+		_, snap, _, _, _, _, _, ok := teamSessionSnapshot(id)
+		if !ok {
+			continue
+		}
+		pkt := newOtherPlayerAppearancePacket(snap)
+		for _, peer := range GlobalSceneHub.ListOtherSessions(snap.MapID, id) {
+			if !peer.isClosed() {
+				_ = peer.SendPacket(pkt)
+			}
+		}
+	}
+}
+
+func enableTeamFollow(charID int32) {
+	leaderID := GlobalTeamHub.Leader(charID)
+	if leaderID == 0 || leaderID == charID || GlobalTeamHub.IsAway(charID) {
+		return
+	}
+	if dst, ok := GlobalSceneHub.GetSession(charID); ok && !dst.isClosed() {
+		_ = dst.SendPacket(newTeamControlPacket(teamCmdFollow, leaderID))
+	}
+}
+
+func disableTeamFollow(charID int32) {
+	leaderID := GlobalTeamHub.Leader(charID)
+	if leaderID == 0 {
+		leaderID = charID
+	}
+	if dst, ok := GlobalSceneHub.GetSession(charID); ok && !dst.isClosed() {
+		_ = dst.SendPacket(newTeamControlPacket(teamCmdUnfollow, leaderID))
+	}
+}
+
+func (s *GameSession) broadcastTeamVitals(charID int32, pkt *protocol.Packet) {
+	if pkt == nil || charID <= 0 {
+		return
+	}
+	for _, id := range GlobalTeamHub.Members(charID) {
+		if id == charID {
+			continue
+		}
+		if dst, ok := GlobalSceneHub.GetSession(id); ok && !dst.isClosed() {
+			_ = dst.SendPacket(pkt)
+		}
+	}
+}
+
+func snapTeamFollower(member *GameSession, memberID, mapID int32, x, y int16, snapSelf bool) (prevX, prevY int16, moved bool) {
+	if member == nil || member.isClosed() {
+		return 0, 0, false
+	}
+	member.mu.Lock()
+	if member.closed.Load() || member.stage != StageInWorld || member.player == nil ||
+		(member.battle != nil && member.battle.active) || member.player.MapID != mapID {
+		member.mu.Unlock()
+		return 0, 0, false
+	}
+	prevX, prevY = member.player.X, member.player.Y
+	member.player.X = x
+	member.player.Y = y
+	member.mu.Unlock()
+
+	GlobalSceneHub.UpdatePosition(memberID, mapID, x, y)
+	mode := int8(0)
+	if snapSelf {
+		mode = 3
+	}
+	movePkt := newPlayerPlacementPacket(memberID, x, y, mapID, mode)
+	for _, peer := range GlobalSceneHub.ListOtherSessions(mapID, memberID) {
+		if !peer.isClosed() {
+			_ = peer.SendPacket(movePkt)
+		}
+	}
+	if snapSelf {
+		_ = member.SendPacket(movePkt)
+	}
+	return prevX, prevY, true
+}
+
+func (s *GameSession) leadTeamFollow(leaderID, mapID int32, oldX, oldY, newX, newY int16) {
+	if s == nil || leaderID <= 0 || GlobalTeamHub.Leader(leaderID) != leaderID {
+		return
+	}
+	followers := GlobalTeamHub.Followers(leaderID)
+	if len(followers) == 0 {
+		return
+	}
+
+	type followerTarget struct {
+		id   int32
+		sess *GameSession
+	}
+	active := make([]followerTarget, 0, len(followers))
+	activeIDs := make([]int32, 0, len(followers))
+	for _, id := range followers {
+		sess, ok := GlobalSceneHub.GetSession(id)
+		if !ok || sess == nil || sess.isClosed() {
+			continue
+		}
+		sess.mu.Lock()
+		eligible := !sess.closed.Load() && sess.stage == StageInWorld && sess.player != nil &&
+			(sess.battle == nil || !sess.battle.active) && sess.player.MapID == mapID
+		sess.mu.Unlock()
+		if !eligible {
+			continue
+		}
+		active = append(active, followerTarget{id: id, sess: sess})
+		activeIDs = append(activeIDs, id)
+	}
+	if len(active) == 0 {
+		return
+	}
+
+	followPkt := newTeamFollowMovePacket(leaderID, 0, newX, newY, activeIDs)
+	chainX, chainY := oldX, oldY
+	for _, f := range active {
+		prevX, prevY, ok := snapTeamFollower(f.sess, f.id, mapID, chainX, chainY, false)
+		if !ok {
+			continue
+		}
+		_ = f.sess.SendPacket(followPkt)
+		chainX, chainY = prevX, prevY
+	}
+}
+
+func (s *GameSession) leadTeamThroughPortal(leaderID, targetMapID int32, targetX, targetY int16) {
+	if s == nil || leaderID <= 0 || GlobalTeamHub.Leader(leaderID) != leaderID {
+		return
+	}
+	for _, memberID := range GlobalTeamHub.Followers(leaderID) {
+		member, ok := GlobalSceneHub.GetSession(memberID)
+		if !ok || member == nil || member.isClosed() {
+			continue
+		}
+		member.mu.Lock()
+		switched := false
+		if !member.closed.Load() && member.stage == StageInWorld && member.player != nil &&
+			(member.battle == nil || !member.battle.active) {
+			switched = member.switchMap(targetMapID, targetX, targetY)
+		}
+		member.mu.Unlock()
+		if switched {
+			enableTeamFollow(memberID)
+		}
+	}
+}
+
+func newTeamRosterPacket(members []int32) *protocol.Packet {
+	if len(members) == 0 {
+		return nil
+	}
+	if len(members) > maxTeamMembers {
+		members = members[:maxTeamMembers]
+	}
+	pkt := protocol.NewPacket(protocol.OpTeamRoster).AddByte(teamRosterFull).AddByte(int8(len(members)))
+	for _, id := range members {
+		appendTeamMember(pkt, id)
+	}
+	return pkt
+}
+
+func newTeamJoinPacket(charID int32) *protocol.Packet {
+	if charID <= 0 {
+		return nil
+	}
+	pkt := protocol.NewPacket(protocol.OpTeamRoster).AddByte(teamRosterJoin).AddByte(1)
+	appendTeamMember(pkt, charID)
+	return pkt
+}
+
+func appendTeamMember(pkt *protocol.Packet, charID int32) {
+	_, snap, hp, maxHP, mp, maxMP, _, ok := teamSessionSnapshot(charID)
+	name := ""
+	var sect, level int16 = 1, 1
+	if ok {
+		name = snap.Name
+		charID = snap.CharID
+		sect = int16(snap.SectCode)
+		if sect <= 0 || sect > 8 {
+			sect = 1
+		}
+		level = int16(snap.Level)
+		if level < 1 {
+			level = 1
+		}
+	}
+	pkt.AddString(name).
+		AddInt(charID).
+		AddInt(maxHP).
+		AddInt(hp).
+		AddShort(sect).
+		AddShort(level).
+		AddInt(mp).
+		AddInt(maxMP)
+}
+
+func newTeamInvitePacket(from scenePlayerSnapshot, gender int8) *protocol.Packet {
+	level := int16(from.Level)
+	if level < 1 {
+		level = 1
+	}
+	sectCode := from.SectCode
+	if sectCode <= 0 || sectCode > 8 {
+		sectCode = 1
+	}
+	return protocol.NewPacket(protocol.OpTeamControl).
+		AddShort(int16(teamPushInvite)).
+		AddInt(from.CharID).
+		AddString(from.Name).
+		AddShort(level).
+		AddByte(gender).
+		AddByte(sectCode)
+}
+
+func newTeamApplyPacket(from scenePlayerSnapshot, gender int8) *protocol.Packet {
+	level := int16(from.Level)
+	if level < 1 {
+		level = 1
+	}
+	sectCode := from.SectCode
+	if sectCode <= 0 || sectCode > 8 {
+		sectCode = 1
+	}
+	return protocol.NewPacket(protocol.OpTeamControl).
+		AddShort(int16(teamPushApply)).
+		AddInt(from.CharID).
+		AddString(from.Name).
+		AddShort(level).
+		AddByte(gender).
+		AddByte(sectCode).
+		AddInt(0)
+}
+
+func newTeamControlPacket(subCmd, charID int32) *protocol.Packet {
+	return protocol.NewPacket(protocol.OpTeamControl).AddShort(int16(subCmd)).AddInt(charID)
+}
+
+func newTeamFollowMovePacket(leaderID int32, dir int8, x, y int16, followerIDs []int32) *protocol.Packet {
+	if len(followerIDs) > maxTeamMembers {
+		followerIDs = followerIDs[:maxTeamMembers]
+	}
+	pkt := protocol.NewPacket(protocol.OpTeamFollowMove).
+		AddInt(leaderID).
+		AddByte(dir).
+		AddByte(0).
+		AddShort(x).
+		AddShort(y).
+		AddByte(int8(len(followerIDs)))
+	for _, id := range followerIDs {
+		pkt.AddInt(id)
+	}
+	return pkt
+}
+
+func teamErrorMessage(err error) string {
+	switch {
+	case errors.Is(err, errTeamSelf):
+		return "您现在操作的是自己！"
+	case errors.Is(err, errAlreadyInTeam):
+		return "您已经有队伍了"
+	case errors.Is(err, errTargetInTeam):
+		return "对方已经有队伍了"
+	case errors.Is(err, errTeamFull):
+		return "队伍人数已达上限"
+	case errors.Is(err, errNotInTeam):
+		return "您不在队伍中"
+	case errors.Is(err, errNotLeader):
+		return "只有队长才能进行此操作"
+	case errors.Is(err, errNotMember):
+		return "对方不在您的队伍中"
+	case errors.Is(err, errInviteGone):
+		return "邀请已失效"
+	case errors.Is(err, errApplyGone):
+		return "申请已失效"
+	case errors.Is(err, errLeaderCannotAway):
+		return "队长无法暂离队伍"
+	default:
+		return fmt.Sprintf("操作失败：%v", err)
+	}
+}

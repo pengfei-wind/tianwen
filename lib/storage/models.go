@@ -1,0 +1,74 @@
+package storage
+
+// Account 账号记录
+type Account struct {
+	AccountID        int64
+	Username         string
+	PasswordHash     string
+	Salt             string
+	VipLevel         int8
+	Status           int8   // 0 正常，1 禁言，2 封禁
+	SecurityPassword string // 二级安全密码，用于装备销毁、角色交易确认
+	CreatedAt        int64
+	LastLoginAt      int64
+}
+
+// CharacterSummary 角色摘要信息，用于选角界面列表展示
+type CharacterSummary struct {
+	CharID        int32
+	AccountID     int64
+	SlotIndex     int8 // 槽位下标（0-2）
+	Name          string
+	SectID        int16 // 门派与种族复合编号
+	SectCode      int8  // 门派编号（1-8）
+	RaceCode      int8  // 种族编号（1-4）
+	Gender        int8  // 0 女，1 男
+	Level         int8
+	SpriteID      int32
+	MapID         int32
+	Reincarnation int8
+	Status        int8 // 0 正常，1 冻结，2 寄售中
+	CreatedAt     int64
+	UpdatedAt     int64
+}
+
+// CharacterRecord 角色完整存档记录
+type CharacterRecord struct {
+	CharID           int32
+	AccountID        int64
+	SlotIndex        int8 // 槽位下标（0-2）
+	Name             string
+	SectID           int16 // 门派与种族复合编号
+	SectCode         int8
+	RaceCode         int8
+	Gender           int8 // 0 女，1 男
+	Level            int8
+	SpriteID         int32
+	MapID            int32
+	X                int16
+	Y                int16
+	HP               int32
+	MP               int32
+	SP               int16 // 怒气
+	SilverCoins      int64
+	ReserveCoins     int64
+	ImmortalCrystals int32
+	Reincarnation    int8
+	Status           int8   // 0 正常，1 冻结，2 在售
+	Revision         int64  // 乐观锁版本号
+	Data             []byte // JSON 扩展数据（背包、装备、宠物、生活技能等）
+	CreatedAt        int64
+	UpdatedAt        int64
+}
+
+// TransferRecord 角色跨账号转移记录
+type TransferRecord struct {
+	TransferID    int64
+	CharID        int32
+	FromAccountID int64
+	ToAccountID   int64
+	FromSlot      int8
+	ToSlot        int8
+	TransferredAt int64
+	Note          string
+}

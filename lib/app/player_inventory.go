@@ -1,0 +1,864 @@
+package app
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"sync"
+	"sync/atomic"
+	"time"
+	"tw_wind/config"
+)
+
+// Inventory 物品容器（背包、材料背包、仓库、装备栏等）
+type Inventory struct {
+	Name     string
+	Capacity int16
+	Slots    map[int16]*Item
+	mu       sync.RWMutex
+}
+
+func NewInventory(name string, capacity int16) *Inventory {
+	return &Inventory{
+		Name:     name,
+		Capacity: capacity,
+		Slots:    make(map[int16]*Item),
+	}
+}
+
+// Expand 增加容器格数上限
+func (inv *Inventory) Expand(extra int16) {
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
+	inv.Capacity += extra
+}
+
+// GetBonusStats 汇总容器内所有物品的属性加成
+func (inv *Inventory) GetBonusStats() CombatStats {
+	inv.mu.RLock()
+	defer inv.mu.RUnlock()
+
+	var total CombatStats
+	for _, item := range inv.Slots {
+		if item != nil {
+			total.Add(item.GetTotalStats())
+		}
+	}
+	return total
+}
+
+// GetSlotItem 返回指定装备槽位物品
+func (inv *Inventory) GetSlotItem(slot EquipSlot) *Item {
+	if inv == nil {
+		return nil
+	}
+	inv.mu.RLock()
+	defer inv.mu.RUnlock()
+	return inv.Slots[int16(slot)]
+}
+
+// GetBonusPoints 汇总容器内物品附加的五维点数
+func (inv *Inventory) GetBonusPoints() StatPoints {
+	inv.mu.RLock()
+	defer inv.mu.RUnlock()
+
+	var total StatPoints
+	for _, item := range inv.Slots {
+		if item != nil {
+			pts := item.GetTotalBonusPoints()
+			total.Strength += pts.Strength
+			total.Defense += pts.Defense
+			total.Vitality += pts.Vitality
+			total.Intellect += pts.Intellect
+			total.Agility += pts.Agility
+		}
+	}
+	return total
+}
+
+const (
+	minItemInstanceID int64 = 100000001
+	maxItemInstanceID int64 = 799999999
+)
+
+var globalItemSeq int64 = minItemInstanceID
+
+func init() {
+	globalItemSeq = 100000000 + (time.Now().Unix()%60000)*10000
+}
+
+// NextItemInstanceID 生成客户端安全区间内的递增物品实例 ID
+func NextItemInstanceID() int64 {
+	for {
+		cur := atomic.LoadInt64(&globalItemSeq)
+		next := cur + 1
+		if next >= maxItemInstanceID || next < minItemInstanceID {
+			next = minItemInstanceID
+		}
+		if atomic.CompareAndSwapInt64(&globalItemSeq, cur, next) {
+			return next
+		}
+	}
+}
+
+// FindEquippedItem 在已穿装备中按实例 ID 或模板 ID 查找
+func (p *Player) FindEquippedItem(id int64) (*Item, int16, bool) {
+	if p == nil || p.Equipment == nil {
+		return nil, 0, false
+	}
+	p.Equipment.mu.RLock()
+	defer p.Equipment.mu.RUnlock()
+
+	for slot, it := range p.Equipment.Slots {
+		if it != nil && (it.InstanceID == id || int32(it.InstanceID) == int32(id)) {
+			return it, slot, true
+		}
+	}
+	for slot, it := range p.Equipment.Slots {
+		if it != nil && it.TemplateID == int32(id) {
+			return it, slot, true
+		}
+	}
+	return nil, 0, false
+}
+
+// FindBagItem 在随身背包中按实例 ID 或模板 ID 查找
+func (p *Player) FindBagItem(id int64) (*Item, int16, bool) {
+	if p == nil || p.Bag == nil {
+		return nil, 0, false
+	}
+	p.Bag.mu.RLock()
+	defer p.Bag.mu.RUnlock()
+
+	for slot, it := range p.Bag.Slots {
+		if it != nil && (it.InstanceID == id || int32(it.InstanceID) == int32(id)) {
+			return it, slot, true
+		}
+	}
+	targetTemplate := config.NormalizeConsumableTemplateID(int32(id))
+	for slot, it := range p.Bag.Slots {
+		if it != nil && config.NormalizeConsumableTemplateID(it.TemplateID) == targetTemplate {
+			return it, slot, true
+		}
+	}
+	return nil, 0, false
+}
+
+// FindItem 在已穿装备与背包中查找物品
+func (p *Player) FindItem(id int64) (*Item, bool, int16, bool) {
+	if it, slot, ok := p.FindEquippedItem(id); ok {
+		return it, true, slot, true
+	}
+	if it, slot, ok := p.FindBagItem(id); ok {
+		return it, false, slot, true
+	}
+	return nil, false, 0, false
+}
+
+// AddBagItem 将物品放入背包首个空位
+func (p *Player) AddBagItem(item *Item) (int16, error) {
+	if p == nil || p.Bag == nil {
+		return 0, fmt.Errorf("随身背包尚未就绪")
+	}
+	if item == nil {
+		return 0, fmt.Errorf("物品为空")
+	}
+
+	p.Bag.mu.Lock()
+	defer p.Bag.mu.Unlock()
+
+	capacity := p.Bag.Capacity
+	if capacity <= 0 {
+		capacity = DefaultBagCapacity
+	}
+
+	for i := int16(1); i <= capacity; i++ {
+		if _, occupied := p.Bag.Slots[i]; !occupied {
+			p.Bag.Slots[i] = item
+			return i, nil
+		}
+	}
+	return 0, fmt.Errorf("随身背包已满，无法容纳更多物品")
+}
+
+// 背包每行 9 格及页签扩容参数
+const (
+	BagSlotsPerRow            int16 = 9
+	DefaultBagRows            int16 = 3
+	DefaultBagCapacity        int16 = DefaultBagRows * BagSlotsPerRow
+	MaxBagExpandCount         int8  = 3
+	DefaultMaterialRows       int16 = 1
+	DefaultMaterialCapacity   int16 = DefaultMaterialRows * BagSlotsPerRow
+	MaxMaterialExpandCount    int8  = 5
+	MaterialBagGridSlotOffset int16 = 80
+
+	BagTabMain     int8 = 1
+	BagTabMaterial int8 = 2
+	BagTabQuest    int8 = 4
+	BagTabTemp     int8 = 8
+)
+
+func (p *Player) expectedMaterialBagCapacity() int16 {
+	if p == nil {
+		return DefaultMaterialCapacity
+	}
+	matExp := p.MaterialExpandCount
+	if matExp < 0 {
+		matExp = 0
+	} else if matExp > MaxMaterialExpandCount {
+		matExp = MaxMaterialExpandCount
+	}
+	return (DefaultMaterialRows + int16(matExp)) * BagSlotsPerRow
+}
+
+// EnsureMaterialBag 初始化材料背包并按扩容次数校准容量
+func (p *Player) EnsureMaterialBag() *Inventory {
+	if p == nil {
+		return nil
+	}
+	expectedCap := p.expectedMaterialBagCapacity()
+	if p.MaterialBag == nil {
+		p.MaterialBag = NewInventory("材料背包", expectedCap)
+		return p.MaterialBag
+	}
+	p.MaterialBag.mu.Lock()
+	if p.MaterialBag.Name == "" {
+		p.MaterialBag.Name = "材料背包"
+	}
+	if p.MaterialBag.Slots == nil {
+		p.MaterialBag.Slots = make(map[int16]*Item)
+	}
+	if p.MaterialBag.Capacity < expectedCap {
+		p.MaterialBag.Capacity = expectedCap
+	}
+	p.MaterialBag.mu.Unlock()
+	return p.MaterialBag
+}
+
+var bagExpandCrystalCosts = [5]int32{20, 50, 100, 180, 300}
+
+// BagExpandCode 返回属性槽位 9 使用的背包扩容编码（百位随身背包，十位材料背包）
+func (p *Player) BagExpandCode() int16 {
+	if p == nil {
+		return 0
+	}
+	p.mu.RLock()
+	bagExp := p.BagExpandCount
+	matExp := p.MaterialExpandCount
+	p.mu.RUnlock()
+
+	if bagExp < 0 {
+		bagExp = 0
+	} else if bagExp > MaxBagExpandCount {
+		bagExp = MaxBagExpandCount
+	}
+	if matExp < 0 {
+		matExp = 0
+	} else if matExp > MaxMaterialExpandCount {
+		matExp = MaxMaterialExpandCount
+	}
+	return int16(bagExp)*100 + int16(matExp)*10
+}
+
+// ExpandBagTab 扣仙晶扩容指定背包页签
+func (p *Player) ExpandBagTab(tabType int8) (cost int32, newCapacity int16, tabName string, err error) {
+	if p == nil {
+		return 0, 0, "", fmt.Errorf("角色尚未就绪")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	switch tabType {
+	case BagTabMain:
+		if p.BagExpandCount < 0 {
+			p.BagExpandCount = 0
+		}
+		if p.BagExpandCount >= MaxBagExpandCount {
+			return 0, 0, "随身背包", fmt.Errorf("随身背包扩容已达上限")
+		}
+		cost = bagExpandCrystalCosts[p.BagExpandCount]
+		if p.Wealth.ImmortalCrystals < cost {
+			return 0, 0, "随身背包", fmt.Errorf("仙晶不足，本次扩容需要 %d 仙晶，当前仅有 %d 仙晶", cost, p.Wealth.ImmortalCrystals)
+		}
+		p.Wealth.ImmortalCrystals -= cost
+		p.BagExpandCount++
+		newCapacity = (DefaultBagRows + int16(p.BagExpandCount)) * BagSlotsPerRow
+		if p.Bag != nil {
+			p.Bag.mu.Lock()
+			p.Bag.Capacity = newCapacity
+			p.Bag.mu.Unlock()
+		}
+		return cost, newCapacity, "随身背包", nil
+
+	case BagTabMaterial:
+		if p.MaterialExpandCount < 0 {
+			p.MaterialExpandCount = 0
+		}
+		if p.MaterialExpandCount >= MaxMaterialExpandCount {
+			return 0, 0, "材料背包", fmt.Errorf("材料背包扩容已达上限")
+		}
+		cost = bagExpandCrystalCosts[p.MaterialExpandCount]
+		if p.Wealth.ImmortalCrystals < cost {
+			return 0, 0, "材料背包", fmt.Errorf("仙晶不足，本次扩容需要 %d 仙晶，当前仅有 %d 仙晶", cost, p.Wealth.ImmortalCrystals)
+		}
+		p.Wealth.ImmortalCrystals -= cost
+		p.MaterialExpandCount++
+		newCapacity = (DefaultMaterialRows + int16(p.MaterialExpandCount)) * BagSlotsPerRow
+		if matBag := p.EnsureMaterialBag(); matBag != nil {
+			matBag.mu.Lock()
+			matBag.Capacity = newCapacity
+			matBag.mu.Unlock()
+		}
+		return cost, newCapacity, "材料背包", nil
+
+	case BagTabQuest, BagTabTemp:
+		return 0, 0, "", fmt.Errorf("该背包页签已达扩容上限，无法继续扩容")
+
+	default:
+		return 0, 0, "", fmt.Errorf("未知的背包页签类型，无法扩容")
+	}
+}
+
+// MoveBagItem 移动或交换背包两个格位的物品
+func (p *Player) MoveBagItem(fromGridSlot int16, toGridSlot int16, id1 int64, id2 int64) bool {
+	if p == nil || p.Bag == nil {
+		return false
+	}
+	p.Bag.mu.Lock()
+	defer p.Bag.mu.Unlock()
+
+	fromKey := fromGridSlot + 1
+	toKey := toGridSlot + 1
+
+	if id1 > 0 {
+		for slot, it := range p.Bag.Slots {
+			if it != nil && (it.InstanceID == id1 || int32(it.InstanceID) == int32(id1)) {
+				fromKey = slot
+				break
+			}
+		}
+	}
+
+	item1, exists1 := p.Bag.Slots[fromKey]
+	if !exists1 || item1 == nil {
+		return false
+	}
+
+	var item2 *Item
+	if id2 > 0 {
+		for slot, it := range p.Bag.Slots {
+			if it != nil && (it.InstanceID == id2 || int32(it.InstanceID) == int32(id2)) {
+				toKey = slot
+				item2 = it
+				break
+			}
+		}
+	} else {
+		item2 = p.Bag.Slots[toKey]
+	}
+
+	p.Bag.Slots[toKey] = item1
+	if item2 != nil {
+		p.Bag.Slots[fromKey] = item2
+	} else {
+		delete(p.Bag.Slots, fromKey)
+	}
+
+	return true
+}
+
+func organizeInventoryToEnd(inv *Inventory, defaultCap int16, gridOffset int16) []ConsumableSlotSync {
+	if inv == nil {
+		return nil
+	}
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
+
+	capacity := inv.Capacity
+	if capacity <= 0 {
+		capacity = defaultCap
+	}
+
+	slots := make([]int16, 0, len(inv.Slots))
+	for slot, it := range inv.Slots {
+		if it != nil {
+			slots = append(slots, slot)
+		}
+	}
+	sort.Slice(slots, func(i, j int) bool { return slots[i] < slots[j] })
+
+	items := make([]*Item, 0, len(slots))
+	for _, slot := range slots {
+		items = append(items, inv.Slots[slot])
+	}
+
+	effectiveCap := capacity
+	if int16(len(items)) > effectiveCap {
+		effectiveCap = int16(len(items))
+	}
+	startSlot := effectiveCap - int16(len(items)) + 1
+
+	inv.Slots = make(map[int16]*Item, len(items))
+	synced := make([]ConsumableSlotSync, 0, len(items))
+	for idx, it := range items {
+		newSlot := startSlot + int16(idx)
+		inv.Slots[newSlot] = it
+		synced = append(synced, ConsumableSlotSync{
+			Item:     it,
+			GridSlot: gridOffset + newSlot - 1,
+		})
+	}
+	return synced
+}
+
+// OrganizeBag 整理随身背包并靠后排列
+func (p *Player) OrganizeBag() []*Item {
+	if p == nil || p.Bag == nil {
+		return nil
+	}
+	synced := organizeInventoryToEnd(p.Bag, DefaultBagCapacity, 0)
+	items := make([]*Item, 0, len(synced))
+	for _, entry := range synced {
+		items = append(items, entry.Item)
+	}
+	return items
+}
+
+// OrganizeBagTab 整理指定背包页签并靠后排列
+func (p *Player) OrganizeBagTab(tabType int8) []ConsumableSlotSync {
+	if p == nil {
+		return nil
+	}
+	if tabType == BagTabMaterial {
+		matBag := p.EnsureMaterialBag()
+		return organizeInventoryToEnd(matBag, p.expectedMaterialBagCapacity(), MaterialBagGridSlotOffset)
+	}
+	return organizeInventoryToEnd(p.Bag, DefaultBagCapacity, 0)
+}
+
+// RemoveBagItem 按实例 ID 从背包移除物品
+func (p *Player) RemoveBagItem(instanceID int64) (*Item, int16, error) {
+	if p == nil || p.Bag == nil {
+		return nil, 0, fmt.Errorf("角色背包系统未就绪")
+	}
+	if instanceID <= 0 {
+		return nil, 0, fmt.Errorf("随身背包中未找到该物品")
+	}
+
+	p.Bag.mu.Lock()
+	defer p.Bag.mu.Unlock()
+
+	for bagSlot, it := range p.Bag.Slots {
+		if it != nil && (it.InstanceID == instanceID || int32(it.InstanceID) == int32(instanceID)) {
+			delete(p.Bag.Slots, bagSlot)
+			return it, bagSlot, nil
+		}
+	}
+	return nil, 0, fmt.Errorf("随身背包中未找到该物品")
+}
+
+// EquipItemFromBag 穿戴背包装备并替换原装备回背包
+func (p *Player) EquipItemFromBag(instanceID int64) (*Item, *Item, error) {
+	if p == nil || p.Bag == nil || p.Equipment == nil {
+		return nil, nil, fmt.Errorf("角色装备系统未就绪")
+	}
+
+	p.Bag.mu.Lock()
+	var bagSlot int16 = -1
+	var targetItem *Item
+	for slot, it := range p.Bag.Slots {
+		if it != nil && (it.InstanceID == instanceID || int32(it.InstanceID) == int32(instanceID) || it.TemplateID == int32(instanceID)) {
+			bagSlot = slot
+			targetItem = it
+			break
+		}
+	}
+
+	if targetItem == nil {
+		p.Bag.mu.Unlock()
+		return nil, nil, fmt.Errorf("随身背包中未找到该物品")
+	}
+
+	targetItem.SyncMetaFromTemplate()
+
+	if targetItem.Slot <= 0 || targetItem.Slot > 17 {
+		p.Bag.mu.Unlock()
+		return nil, nil, fmt.Errorf("该物品不可作为装备穿戴")
+	}
+
+	if err := p.ValidateEquipRequirements(targetItem); err != nil {
+		p.Bag.mu.Unlock()
+		return nil, nil, err
+	}
+
+	delete(p.Bag.Slots, bagSlot)
+	p.Bag.mu.Unlock()
+
+	targetItem.CalculateScore()
+
+	p.Equipment.mu.Lock()
+	oldItem := p.Equipment.Slots[int16(targetItem.Slot)]
+	p.Equipment.Slots[int16(targetItem.Slot)] = targetItem
+	p.Equipment.mu.Unlock()
+
+	if oldItem != nil {
+		p.Bag.mu.Lock()
+		p.Bag.Slots[bagSlot] = oldItem
+		p.Bag.mu.Unlock()
+	}
+
+	p.RecalculateStats()
+	return targetItem, oldItem, nil
+}
+
+// UnequipItemToBag 卸下装备放回背包
+func (p *Player) UnequipItemToBag(slot EquipSlot, instanceID int64) (*Item, error) {
+	if p == nil || p.Bag == nil || p.Equipment == nil {
+		return nil, fmt.Errorf("角色装备系统未就绪")
+	}
+
+	p.Bag.mu.RLock()
+	bagCount := len(p.Bag.Slots)
+	capVal := int(p.Bag.Capacity)
+	p.Bag.mu.RUnlock()
+	if bagCount >= capVal {
+		return nil, fmt.Errorf("随身背包已满，请先清理包裹空间")
+	}
+
+	p.Equipment.mu.Lock()
+	var targetItem *Item
+	targetSlot := int16(slot)
+	if targetSlot > 0 {
+		targetItem = p.Equipment.Slots[targetSlot]
+		if targetItem != nil && instanceID > 0 && targetItem.InstanceID != instanceID && int32(targetItem.InstanceID) != int32(instanceID) && targetItem.TemplateID != int32(instanceID) {
+			targetItem = nil
+		}
+	}
+	if targetItem == nil && instanceID > 0 {
+		for s, it := range p.Equipment.Slots {
+			if it != nil && (it.InstanceID == instanceID || int32(it.InstanceID) == int32(instanceID) || it.TemplateID == int32(instanceID)) {
+				targetSlot = s
+				targetItem = it
+				break
+			}
+		}
+	}
+
+	if targetItem == nil {
+		p.Equipment.mu.Unlock()
+		return nil, fmt.Errorf("未找到穿戴在身的对应装备")
+	}
+
+	delete(p.Equipment.Slots, targetSlot)
+	p.Equipment.mu.Unlock()
+
+	if _, err := p.AddBagItem(targetItem); err != nil {
+		p.Equipment.mu.Lock()
+		p.Equipment.Slots[targetSlot] = targetItem
+		p.Equipment.mu.Unlock()
+		return nil, err
+	}
+
+	p.RecalculateStats()
+	return targetItem, nil
+}
+
+// CheckBagCapacityForPurchase 检查背包空间是否足够容纳指定数量商品
+func (p *Player) CheckBagCapacityForPurchase(prototypeID int32, isGear bool, quantity int32) (canFit bool, maxCanFit int32, neededSlots int, freeSlots int) {
+	if p == nil || p.Bag == nil || quantity <= 0 {
+		return false, 0, 0, 0
+	}
+
+	p.Bag.mu.RLock()
+	defer p.Bag.mu.RUnlock()
+
+	capacity := p.Bag.Capacity
+	if capacity <= 0 {
+		capacity = DefaultBagCapacity
+	}
+
+	if isGear {
+		for slot := int16(1); slot <= capacity; slot++ {
+			if it, exists := p.Bag.Slots[slot]; !exists || it == nil {
+				freeSlots++
+			}
+		}
+		neededSlots = int(quantity)
+		maxCanFit = int32(freeSlots)
+		return freeSlots >= int(quantity), maxCanFit, neededSlots, freeSlots
+	}
+
+	const defaultMaxStack int32 = 99
+	normProto := config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(prototypeID))
+	var partialRoom int64
+	for slot := int16(1); slot <= capacity; slot++ {
+		it, exists := p.Bag.Slots[slot]
+		if !exists || it == nil {
+			freeSlots++
+			continue
+		}
+		if it.Type == ItemTypeEquip || it.Slot != EquipSlotNone || it.IsBind {
+			continue
+		}
+		if config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(it.TemplateID)) != normProto {
+			continue
+		}
+		maxStack := it.MaxStack
+		if maxStack <= 0 {
+			maxStack = defaultMaxStack
+		}
+		if it.Count < maxStack {
+			partialRoom += int64(maxStack - it.Count)
+		}
+	}
+
+	totalRoom := partialRoom + int64(freeSlots)*int64(defaultMaxStack)
+	if totalRoom > math.MaxInt32 {
+		maxCanFit = math.MaxInt32
+	} else {
+		maxCanFit = int32(totalRoom)
+	}
+	remain := int64(quantity) - partialRoom
+	if remain > 0 {
+		neededSlots = int((remain + int64(defaultMaxStack) - 1) / int64(defaultMaxStack))
+	}
+	return int64(quantity) <= totalRoom, maxCanFit, neededSlots, freeSlots
+}
+
+// AddMaterialStack 按绑定状态向材料背包堆叠写入材料
+func (p *Player) AddMaterialStack(templateID int32, name string, count int32, bind bool) ([]ConsumableSlotSync, error) {
+	if p == nil {
+		return nil, fmt.Errorf("材料背包尚未就绪")
+	}
+	matBag := p.EnsureMaterialBag()
+	return addStackWithBind(matBag, p.expectedMaterialBagCapacity(), MaterialBagGridSlotOffset, "材料背包", templateID, name, count, bind)
+}
+
+// AddBagStackWithBind 按绑定状态向随身背包堆叠写入物品
+func (p *Player) AddBagStackWithBind(templateID int32, name string, count int32, bind bool) ([]ConsumableSlotSync, error) {
+	if p == nil || p.Bag == nil {
+		return nil, fmt.Errorf("随身背包尚未就绪")
+	}
+	return addStackWithBind(p.Bag, DefaultBagCapacity, 0, "随身背包", templateID, name, count, bind)
+}
+
+// FindSynthSourceItem 在背包或材料背包中按实例 ID 查找合成源物品
+func (p *Player) FindSynthSourceItem(instanceID int64) (item *Item, isMaterialBag bool, slot int16, ok bool) {
+	if p == nil || instanceID <= 0 {
+		return nil, false, 0, false
+	}
+	if p.Bag != nil {
+		p.Bag.mu.RLock()
+		for s, it := range p.Bag.Slots {
+			if it != nil && (it.InstanceID == instanceID || int32(it.InstanceID) == int32(instanceID)) {
+				p.Bag.mu.RUnlock()
+				return it, false, s, true
+			}
+		}
+		p.Bag.mu.RUnlock()
+	}
+	if p.MaterialBag != nil {
+		p.MaterialBag.mu.RLock()
+		for s, it := range p.MaterialBag.Slots {
+			if it != nil && (it.InstanceID == instanceID || int32(it.InstanceID) == int32(instanceID)) {
+				p.MaterialBag.mu.RUnlock()
+				return it, true, s, true
+			}
+		}
+		p.MaterialBag.mu.RUnlock()
+	}
+	return nil, false, 0, false
+}
+
+// CountSynthMaterials 统计容器中指定模板与绑定状态的材料总数
+func (p *Player) CountSynthMaterials(templateID int32, isMaterialBag bool, bind bool) int32 {
+	if p == nil || templateID == 0 {
+		return 0
+	}
+	var inv *Inventory
+	if isMaterialBag {
+		inv = p.MaterialBag
+	} else {
+		inv = p.Bag
+	}
+	if inv == nil {
+		return 0
+	}
+
+	normID := normalizeStackTemplateID(templateID)
+	inv.mu.RLock()
+	defer inv.mu.RUnlock()
+
+	var total int64
+	for _, it := range inv.Slots {
+		if it == nil || it.Type == ItemTypeEquip || it.Slot != EquipSlotNone || it.Count <= 0 {
+			continue
+		}
+		if it.IsBind != bind {
+			continue
+		}
+		if normalizeStackTemplateID(it.TemplateID) == normID {
+			total += int64(it.Count)
+		}
+	}
+	if total > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	return int32(total)
+}
+
+// CanFitSynthOutput 检查容器是否能容纳指定数量的合成产出
+func (p *Player) CanFitSynthOutput(templateID int32, isMaterialBag bool, count int32, bind bool) bool {
+	if p == nil {
+		return false
+	}
+	if count <= 0 {
+		return true
+	}
+	var (
+		inv        *Inventory
+		defaultCap int16
+	)
+	if isMaterialBag {
+		inv = p.EnsureMaterialBag()
+		defaultCap = p.expectedMaterialBagCapacity()
+	} else {
+		inv = p.Bag
+		defaultCap = DefaultBagCapacity
+	}
+	if inv == nil {
+		return false
+	}
+
+	normID := normalizeStackTemplateID(templateID)
+	inv.mu.RLock()
+	defer inv.mu.RUnlock()
+
+	capacity := inv.Capacity
+	if capacity <= 0 {
+		capacity = defaultCap
+	}
+	var freeRoom int64
+	for slot := int16(1); slot <= capacity; slot++ {
+		it, exists := inv.Slots[slot]
+		if !exists || it == nil {
+			freeRoom += int64(defaultSynthMaxStack)
+			continue
+		}
+		if it.Type == ItemTypeEquip || it.Slot != EquipSlotNone || it.IsBind != bind {
+			continue
+		}
+		if normalizeStackTemplateID(it.TemplateID) != normID {
+			continue
+		}
+		maxStack := it.MaxStack
+		if maxStack <= 0 {
+			maxStack = defaultSynthMaxStack
+		}
+		if it.Count < maxStack {
+			freeRoom += int64(maxStack - it.Count)
+		}
+	}
+	return freeRoom >= int64(count)
+}
+
+// ConsumeSynthMaterials 扣减指定模板与绑定状态的材料（优先消耗 primaryInstanceID）
+func (p *Player) ConsumeSynthMaterials(primaryInstanceID int64, templateID int32, isMaterialBag bool, bind bool, count int32) (removedIDs []int64, updated []ConsumableSlotSync, err error) {
+	if p == nil {
+		return nil, nil, fmt.Errorf("角色尚未就绪")
+	}
+	if count <= 0 {
+		return nil, nil, fmt.Errorf("消耗数量必须大于 0")
+	}
+	var (
+		inv        *Inventory
+		gridOffset int16
+		bagName    string
+	)
+	if isMaterialBag {
+		inv = p.MaterialBag
+		gridOffset = MaterialBagGridSlotOffset
+		bagName = "材料背包"
+	} else {
+		inv = p.Bag
+		gridOffset = 0
+		bagName = "随身背包"
+	}
+	if inv == nil {
+		return nil, nil, fmt.Errorf("%s尚未就绪", bagName)
+	}
+
+	normID := normalizeStackTemplateID(templateID)
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
+
+	type slotItem struct {
+		slot int16
+		item *Item
+	}
+	var primary *slotItem
+	var others []slotItem
+	var totalAvailable int64
+
+	for slot, it := range inv.Slots {
+		if it == nil || it.Type == ItemTypeEquip || it.Slot != EquipSlotNone || it.Count <= 0 {
+			continue
+		}
+		if it.IsBind != bind {
+			continue
+		}
+		if normalizeStackTemplateID(it.TemplateID) != normID {
+			continue
+		}
+		totalAvailable += int64(it.Count)
+		if primaryInstanceID > 0 && primary == nil && (it.InstanceID == primaryInstanceID || int32(it.InstanceID) == int32(primaryInstanceID)) {
+			entry := slotItem{slot: slot, item: it}
+			primary = &entry
+		} else {
+			others = append(others, slotItem{slot: slot, item: it})
+		}
+	}
+
+	if totalAvailable < int64(count) {
+		return nil, nil, fmt.Errorf("材料数量不足（当前共有 %d 个，需要 %d 个）", totalAvailable, count)
+	}
+
+	sort.Slice(others, func(i, j int) bool {
+		return others[i].slot < others[j].slot
+	})
+
+	ordered := make([]slotItem, 0, len(others)+1)
+	if primary != nil {
+		ordered = append(ordered, *primary)
+	}
+	ordered = append(ordered, others...)
+
+	remain := count
+	for _, entry := range ordered {
+		if remain <= 0 {
+			break
+		}
+		it := entry.item
+		take := it.Count
+		if take > remain {
+			take = remain
+		}
+		remain -= take
+		if it.Count > take {
+			it.Count -= take
+			gSlot := gridOffset + entry.slot - 1
+			if gSlot < gridOffset {
+				gSlot = gridOffset
+			}
+			updated = append(updated, ConsumableSlotSync{
+				Item:     it,
+				GridSlot: gSlot,
+			})
+		} else {
+			delete(inv.Slots, entry.slot)
+			removedIDs = append(removedIDs, it.InstanceID)
+		}
+	}
+
+	return removedIDs, updated, nil
+}

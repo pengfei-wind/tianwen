@@ -1,0 +1,45 @@
+# Logs
+logs/
+*.log
+
+# Editor & AI agent directories
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+.agents/
+.claude/
+.cursor/
+.gemini/
+*.sw?
+
+# Test files & coverage
+test/
+*_test.go
+*.test
+*.out
+
+# Build outputs & binaries
+build/
+bin/
+dist/
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Runtime data & databases
+*.db
+*.db-wal
+*.db-shm
+data/
+user/data/
+
+# Local scripts, docs & unused assets
+*.py
+*.bat
+deploy_aliyun.py
+一键发布阿里云.bat
+GEMINI.md
+资料*
+config/*.xlsx

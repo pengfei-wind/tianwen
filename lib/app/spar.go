@@ -1,0 +1,2052 @@
+package app
+
+import (
+	"fmt"
+	"log"
+	"math"
+	"sort"
+	"sync"
+	"time"
+
+	"tw_wind/config"
+	"tw_wind/lib/npc"
+	"tw_wind/lib/protocol"
+)
+
+const (
+	sparSubInvite  int8 = 1 // 服务端推送切磋确认弹窗
+	sparSubApply   int8 = 2 // 发起切磋
+	sparSubConfirm int8 = 3 // 组队切磋二次确认
+	sparSubReject  int8 = 4 // 拒绝切磋
+	sparSubAccept  int8 = 5 // 接受切磋并开战
+
+	sparMinNormalDamage int32 = 10
+)
+
+// SparInviteHub 在线玩家切磋邀请记录
+type SparInviteHub struct {
+	mu      sync.Mutex
+	pending map[int32]int32
+}
+
+// GlobalSparHub 全局切磋邀请管理
+var GlobalSparHub = NewSparInviteHub()
+
+func NewSparInviteHub() *SparInviteHub {
+	return &SparInviteHub{
+		pending: make(map[int32]int32),
+	}
+}
+
+func (h *SparInviteHub) Reset() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.pending = make(map[int32]int32)
+}
+
+func (h *SparInviteHub) SetPending(targetID, inviterID int32) {
+	if targetID <= 0 || inviterID <= 0 {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.pending[targetID] = inviterID
+}
+
+// ConsumePending 校验并消费双方的切磋邀请
+func (h *SparInviteHub) ConsumePending(targetID, inviterID int32) bool {
+	if targetID <= 0 || inviterID <= 0 {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	recorded, ok := h.pending[targetID]
+	if !ok || recorded != inviterID {
+		return false
+	}
+	delete(h.pending, targetID)
+	return true
+}
+
+func (h *SparInviteHub) ClearMatching(targetID, inviterID int32) bool {
+	if targetID <= 0 || inviterID <= 0 {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	recorded, ok := h.pending[targetID]
+	if !ok || recorded != inviterID {
+		return false
+	}
+	delete(h.pending, targetID)
+	return true
+}
+
+// ClearCharacter 清理某角色作为邀请方或受邀方的未决切磋邀请
+func (h *SparInviteHub) ClearCharacter(charID int32) {
+	if charID <= 0 {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.pending, charID)
+	for targetID, inviterID := range h.pending {
+		if inviterID == charID {
+			delete(h.pending, targetID)
+		}
+	}
+}
+
+type sparFighter struct {
+	session      *GameSession
+	player       *Player
+	unitID       int32
+	camp         int16
+	position     int16
+	name         string
+	modelID      int32
+	sectID       int16
+	avatarID     int16
+	level        int16
+	hp           int32
+	maxHP        int32
+	mp           int32
+	maxMP        int32
+	sp           int16
+	maxSP        int16
+	baseStats    battleCombatantStats
+	speed        int16
+	curseResist  int16
+	savedHP      int32
+	savedMP      int32
+	savedSP      int16
+	toggleSkill  string
+	skills       map[int32]*LearnedSkill
+	buffs        []ActiveBuff
+	cooldowns    map[int32]*skillCooldownState
+	pendingCmd   *battleSubmittedCommand
+	autoBattle   bool
+	autoCmd      *BattleCommand
+	autoTimer    *time.Timer
+	ackReceived  bool
+	defending    bool
+	fled         bool
+	disconnected bool
+	restored     bool
+}
+
+func (f *sparFighter) stopAutoTimer() {
+	if f != nil && f.autoTimer != nil {
+		f.autoTimer.Stop()
+		f.autoTimer = nil
+	}
+}
+
+// SparBattle 单人或组队玩家同步回合制切磋状态
+type SparBattle struct {
+	mu            sync.Mutex
+	fighters      []*sparFighter
+	round         int32
+	nextEffectKey int16
+	turnOpenedAt  time.Time
+	awaitingAck   bool
+	ackTimer      *time.Timer
+	pendingEnd    bool
+	winnerCamp    int16
+	fledUnitID    int32
+	fledName      string
+	finished      bool
+}
+
+func lockSessionsInOrderSlice(sessions []*GameSession) []*GameSession {
+	seen := make(map[*GameSession]bool, len(sessions))
+	unique := make([]*GameSession, 0, len(sessions))
+	for _, s := range sessions {
+		if s == nil || seen[s] {
+			continue
+		}
+		seen[s] = true
+		unique = append(unique, s)
+	}
+	sort.Slice(unique, func(i, j int) bool {
+		return unique[i].id < unique[j].id
+	})
+	for _, s := range unique {
+		s.mu.Lock()
+	}
+	return unique
+}
+
+func unlockSessionsInOrderSlice(locked []*GameSession) {
+	for i := len(locked) - 1; i >= 0; i-- {
+		if locked[i] != nil {
+			locked[i].mu.Unlock()
+		}
+	}
+}
+
+func newSparInvitePacket(inviterID int32, members []scenePlayerSnapshot) *protocol.Packet {
+	if len(members) == 0 {
+		return nil
+	}
+	pkt := protocol.NewPacket(protocol.OpSparPacket).
+		AddByte(sparSubInvite).
+		AddInt(inviterID).
+		AddInt(inviterID).
+		AddByte(int8(len(members)))
+	for _, m := range members {
+		level := int16(m.Level)
+		if level <= 0 {
+			level = 1
+		}
+		sectCode := m.SectCode
+		if sectCode <= 0 || sectCode > 8 {
+			sectCode = 1
+		}
+		pkt.AddString(m.Name).
+			AddShort(level).
+			AddShort(int16(sectCode))
+	}
+	return pkt
+}
+
+// handleSparPacket 处理切磋子协议（OpCode 1157）
+func (s *GameSession) handleSparPacket(pkt *protocol.Packet) {
+	if pkt == nil || len(pkt.Elements) == 0 {
+		return
+	}
+	subCmdVal, ok := pkt.GetInteger(0)
+	if !ok {
+		return
+	}
+	subCmd := int8(subCmdVal)
+
+	if len(pkt.Elements) < 2 {
+		return
+	}
+
+	switch subCmd {
+	case sparSubApply, sparSubConfirm:
+		peerIdx := 1
+		if len(pkt.Elements) >= 3 {
+			peerIdx = 2
+		}
+		targetVal, ok := pkt.GetInteger(peerIdx)
+		if !ok {
+			return
+		}
+		s.handleSparApply(int32(targetVal))
+	case sparSubReject, sparSubAccept:
+		inviterVal, ok := pkt.GetInteger(1)
+		if !ok {
+			return
+		}
+		inviterID := int32(inviterVal)
+		if subCmd == sparSubReject {
+			s.handleSparReject(inviterID)
+		} else {
+			s.handleSparAccept(inviterID)
+		}
+	}
+}
+
+func (s *GameSession) handleSparApply(targetID int32) {
+	s.mu.Lock()
+	if s.closed.Load() || s.stage != StageInWorld || s.player == nil {
+		s.mu.Unlock()
+		return
+	}
+	if s.battle != nil && s.battle.active {
+		s.mu.Unlock()
+		s.SendSystemNotice("正在战斗中，无法发起切磋。")
+		return
+	}
+	if def, found := npc.GetNPC(targetID); found {
+		s.StartTrialBattle(def)
+		s.mu.Unlock()
+		return
+	}
+	if targetID <= 0 || targetID == s.player.CharID {
+		s.mu.Unlock()
+		s.SendSystemNotice("无法对自己发起切磋。")
+		return
+	}
+	fromSnap, ok := s.snapshotFromPlayer()
+	s.mu.Unlock()
+	if !ok {
+		return
+	}
+
+	fromLeader := GlobalTeamHub.Leader(fromSnap.CharID)
+	fromAway := GlobalTeamHub.IsAway(fromSnap.CharID)
+	if fromLeader > 0 && fromLeader != fromSnap.CharID && !fromAway {
+		s.SendSystemNotice("你在队伍中不是队长，只有队长才能发起组队切磋。")
+		return
+	}
+
+	targetLeader := GlobalTeamHub.Leader(targetID)
+	targetAway := GlobalTeamHub.IsAway(targetID)
+	if fromLeader > 0 && !fromAway && targetLeader == fromLeader && !targetAway {
+		s.SendSystemNotice("同一队伍的队友之间无法切磋。")
+		return
+	}
+	if targetLeader > 0 && targetLeader != targetID && !targetAway {
+		targetID = targetLeader
+	}
+	if targetID == fromSnap.CharID {
+		s.SendSystemNotice("无法对自己发起切磋。")
+		return
+	}
+
+	targetSession, found := GlobalSceneHub.GetSession(targetID)
+	if !found || targetSession == nil {
+		s.SendSystemNotice("对方当前不在线，无法切磋。")
+		return
+	}
+
+	targetSession.mu.Lock()
+	if targetSession.closed.Load() || targetSession.stage != StageInWorld || targetSession.player == nil {
+		targetSession.mu.Unlock()
+		s.SendSystemNotice("对方当前不在线，无法切磋。")
+		return
+	}
+	if targetSession.battle != nil && targetSession.battle.active {
+		targetSession.mu.Unlock()
+		s.SendSystemNotice("对方正在战斗中，请稍后再试。")
+		return
+	}
+	targetMapID := targetSession.player.MapID
+	targetName := targetSession.player.Name
+	targetSession.mu.Unlock()
+
+	if targetMapID != fromSnap.MapID {
+		s.SendSystemNotice("对方与你不在同一场景，无法面对面切磋。")
+		return
+	}
+
+	inviteMembers := []scenePlayerSnapshot{fromSnap}
+	if fromLeader == fromSnap.CharID && !fromAway {
+		for _, followerID := range GlobalTeamHub.Followers(fromSnap.CharID) {
+			if len(inviteMembers) >= maxTeamMembers {
+				break
+			}
+			followerSess, okFollower := GlobalSceneHub.GetSession(followerID)
+			if !okFollower || followerSess == nil || followerSess == s {
+				continue
+			}
+			followerSess.mu.Lock()
+			if !followerSess.closed.Load() &&
+				followerSess.stage == StageInWorld &&
+				followerSess.player != nil &&
+				(followerSess.battle == nil || !followerSess.battle.active) &&
+				followerSess.player.MapID == fromSnap.MapID {
+				if snap, okSnap := followerSess.snapshotFromPlayer(); okSnap {
+					inviteMembers = append(inviteMembers, snap)
+				}
+			}
+			followerSess.mu.Unlock()
+		}
+	}
+
+	GlobalSparHub.SetPending(targetID, fromSnap.CharID)
+	_ = targetSession.SendPacket(newSparInvitePacket(fromSnap.CharID, inviteMembers))
+	s.SendSystemNotice(fmt.Sprintf("已向【%s】发出切磋邀请，等待对方回应。", targetName))
+}
+
+func (s *GameSession) handleSparReject(inviterID int32) {
+	s.mu.Lock()
+	if s.closed.Load() || s.stage != StageInWorld || s.player == nil {
+		s.mu.Unlock()
+		return
+	}
+	selfID := s.player.CharID
+	selfName := s.player.Name
+	s.mu.Unlock()
+
+	if !GlobalSparHub.ClearMatching(selfID, inviterID) {
+		return
+	}
+
+	if inviterSession, ok := GlobalSceneHub.GetSession(inviterID); ok && inviterSession != nil {
+		inviterName := ""
+		inviterSession.mu.Lock()
+		if inviterSession.player != nil {
+			inviterName = inviterSession.player.Name
+		}
+		inviterSession.mu.Unlock()
+		inviterSession.SendSystemNotice(fmt.Sprintf("【%s】拒绝了你的切磋邀请。", selfName))
+		if inviterName != "" {
+			s.SendSystemNotice(fmt.Sprintf("你已拒绝【%s】的切磋邀请。", inviterName))
+			return
+		}
+	}
+	s.SendSystemNotice("你已拒绝切磋邀请。")
+}
+
+func (s *GameSession) handleSparAccept(inviterID int32) {
+	s.mu.Lock()
+	if s.closed.Load() || s.stage != StageInWorld || s.player == nil {
+		s.mu.Unlock()
+		return
+	}
+	if s.battle != nil && s.battle.active {
+		s.mu.Unlock()
+		s.SendSystemNotice("正在战斗中，无法接受切磋。")
+		return
+	}
+	selfID := s.player.CharID
+	s.mu.Unlock()
+
+	if inviterID <= 0 || inviterID == selfID {
+		return
+	}
+	if !GlobalSparHub.ConsumePending(selfID, inviterID) {
+		s.SendSystemNotice("切磋邀请已过期或已被取消。")
+		return
+	}
+
+	inviterSession, ok := GlobalSceneHub.GetSession(inviterID)
+	if !ok || inviterSession == nil {
+		s.SendSystemNotice("发起切磋的玩家已下线。")
+		return
+	}
+
+	startPvPSparBattle(inviterSession, s)
+}
+
+func buildSparFighter(s *GameSession, camp, position int16) *sparFighter {
+	s.ensureCharacterSkills()
+	p := s.player
+	p.RecalculateStats()
+
+	modelID := p.SpriteID
+	if modelID <= 0 {
+		rawModelID := int32(trialPlayerModelID)
+		modelID = rawModelID
+	}
+	weaponClass, _, _ := resolvePlayerWeaponAppearance(p)
+	modelID = resolveBattleSpriteID(modelID, weaponClass, p.SectCode)
+	name := p.Name
+	if name == "" {
+		name = "玩家"
+	}
+
+	savedHP, savedMP, savedSP := p.HP, p.MP, p.SP
+	maxHP := p.TotalStats.MaxHP
+	if maxHP <= 0 {
+		maxHP = 100
+	}
+	battleHP := maxHP
+
+	maxMP := p.TotalStats.MaxMP
+	if maxMP < 0 {
+		maxMP = 0
+	}
+	battleMP := maxMP
+
+	maxSP := p.TotalStats.MaxSP
+	if maxSP <= 0 {
+		maxSP = 150
+	}
+
+	toggleSkill := s.resolveToggleSkillNameLocked()
+
+	skillsCopy := make(map[int32]*LearnedSkill, len(p.Skills.Skills))
+	for k, sk := range p.Skills.Skills {
+		if sk != nil {
+			cp := *sk
+			skillsCopy[k] = &cp
+		}
+	}
+
+	baseStats := capturePlayerCombatantStats(p, p.CharID, false)
+	baseStats.HP = battleHP
+	baseStats.MaxHP = maxHP
+	baseStats.MP = battleMP
+	baseStats.MaxMP = maxMP
+
+	return &sparFighter{
+		session:     s,
+		player:      p,
+		unitID:      p.CharID,
+		camp:        camp,
+		position:    position,
+		name:        name,
+		modelID:     modelID,
+		sectID:      p.SectID,
+		avatarID:    ResolvePlayerAvatarID(p.SpriteID, p.RaceCode, p.Gender),
+		level:       int16(p.Level),
+		hp:          battleHP,
+		maxHP:       maxHP,
+		mp:          battleMP,
+		maxMP:       maxMP,
+		sp:          savedSP,
+		maxSP:       maxSP,
+		baseStats:   baseStats,
+		speed:       p.TotalStats.Speed,
+		curseResist: p.TotalStats.CurseResist,
+		savedHP:     savedHP,
+		savedMP:     savedMP,
+		savedSP:     savedSP,
+		toggleSkill: toggleSkill,
+		skills:      skillsCopy,
+		cooldowns:   make(map[int32]*skillCooldownState),
+	}
+}
+
+func collectSparSideCandidateSessions(leader *GameSession) (int32, []*GameSession) {
+	if leader == nil {
+		return 0, nil
+	}
+	leader.mu.Lock()
+	if leader.closed.Load() || leader.stage != StageInWorld || leader.player == nil {
+		leader.mu.Unlock()
+		return 0, nil
+	}
+	leaderID := leader.player.CharID
+	leader.mu.Unlock()
+
+	candidates := []*GameSession{leader}
+	if GlobalTeamHub.Leader(leaderID) == leaderID && !GlobalTeamHub.IsAway(leaderID) {
+		for _, followerID := range GlobalTeamHub.Followers(leaderID) {
+			if len(candidates) >= maxTeamMembers {
+				break
+			}
+			if fs, ok := GlobalSceneHub.GetSession(followerID); ok && fs != nil && fs != leader && !fs.isClosed() {
+				candidates = append(candidates, fs)
+			}
+		}
+	}
+	return leaderID, candidates
+}
+
+func buildSparEnemyList(opps []*sparFighter) []BattleEnemyCombatant {
+	enemies := make([]BattleEnemyCombatant, 0, len(opps))
+	for _, opp := range opps {
+		if opp == nil {
+			continue
+		}
+		enemies = append(enemies, BattleEnemyCombatant{
+			ID:       opp.unitID,
+			Position: opp.position,
+			Name:     opp.name,
+			Level:    opp.level,
+			Sect:     opp.sectID,
+			ModelID:  opp.modelID,
+			HP:       opp.hp,
+			MaxHP:    opp.maxHP,
+			MP:       opp.mp,
+			MaxMP:    opp.maxMP,
+			PhysAtk:  opp.baseStats.PhysAtk,
+			MagAtk:   opp.baseStats.MagAtk,
+			PhysDef:  opp.baseStats.PhysDef,
+			MagDef:   opp.baseStats.MagDef,
+			Speed:    opp.speed,
+		})
+	}
+	return enemies
+}
+
+func startPvPSparBattle(host, guest *GameSession) {
+	if host == nil || guest == nil || host == guest {
+		return
+	}
+
+	hostLeaderID, hostCandidates := collectSparSideCandidateSessions(host)
+	guestLeaderID, guestCandidates := collectSparSideCandidateSessions(guest)
+	if len(hostCandidates) == 0 {
+		guest.SendSystemNotice("发起切磋的玩家已离开。")
+		return
+	}
+	if len(guestCandidates) == 0 {
+		host.SendSystemNotice("接受切磋的玩家已离开。")
+		return
+	}
+
+	hostTeamLeader := GlobalTeamHub.Leader(hostLeaderID)
+	guestTeamLeader := GlobalTeamHub.Leader(guestLeaderID)
+	if hostTeamLeader > 0 && !GlobalTeamHub.IsAway(hostLeaderID) &&
+		guestTeamLeader == hostTeamLeader && !GlobalTeamHub.IsAway(guestLeaderID) {
+		host.SendSystemNotice("同一队伍的队友之间无法切磋。")
+		guest.SendSystemNotice("同一队伍的队友之间无法切磋。")
+		return
+	}
+
+	allCandidates := make([]*GameSession, 0, len(hostCandidates)+len(guestCandidates))
+	allCandidates = append(allCandidates, hostCandidates...)
+	allCandidates = append(allCandidates, guestCandidates...)
+	locked := lockSessionsInOrderSlice(allCandidates)
+
+	if host.closed.Load() || host.stage != StageInWorld || host.player == nil {
+		unlockSessionsInOrderSlice(locked)
+		guest.SendSystemNotice("发起切磋的玩家已离开。")
+		return
+	}
+	if guest.closed.Load() || guest.stage != StageInWorld || guest.player == nil {
+		unlockSessionsInOrderSlice(locked)
+		host.SendSystemNotice("接受切磋的玩家已离开。")
+		return
+	}
+	if (host.battle != nil && host.battle.active) || (guest.battle != nil && guest.battle.active) {
+		unlockSessionsInOrderSlice(locked)
+		host.SendSystemNotice("其中一方已进入战斗，无法开始切磋。")
+		guest.SendSystemNotice("其中一方已进入战斗，无法开始切磋。")
+		return
+	}
+	if host.player.MapID != guest.player.MapID {
+		unlockSessionsInOrderSlice(locked)
+		host.SendSystemNotice("双方不在同一场景，无法开启切磋。")
+		guest.SendSystemNotice("双方不在同一场景，无法开启切磋。")
+		return
+	}
+
+	sharedMapID := host.player.MapID
+	assigned := make(map[*GameSession]bool, len(allCandidates))
+	assigned[host] = true
+	assigned[guest] = true
+
+	filterFollowers := func(leaderSess *GameSession, leaderID int32, candidates []*GameSession) []*GameSession {
+		out := []*GameSession{leaderSess}
+		if GlobalTeamHub.Leader(leaderID) != leaderID || GlobalTeamHub.IsAway(leaderID) {
+			return out
+		}
+		for _, cs := range candidates {
+			if len(out) >= maxTeamMembers {
+				break
+			}
+			if cs == nil || cs == leaderSess || assigned[cs] {
+				continue
+			}
+			if cs.closed.Load() || cs.stage != StageInWorld || cs.player == nil {
+				continue
+			}
+			if cs.battle != nil && cs.battle.active {
+				continue
+			}
+			if cs.player.MapID != sharedMapID {
+				continue
+			}
+			if GlobalTeamHub.Leader(cs.player.CharID) != leaderID || GlobalTeamHub.IsAway(cs.player.CharID) {
+				continue
+			}
+			assigned[cs] = true
+			out = append(out, cs)
+		}
+		return out
+	}
+
+	hostSessions := filterFollowers(host, hostLeaderID, hostCandidates)
+	guestSessions := filterFollowers(guest, guestLeaderID, guestCandidates)
+
+	camp1 := make([]*sparFighter, 0, len(hostSessions))
+	for i, sess := range hostSessions {
+		camp1 = append(camp1, buildSparFighter(sess, 1, int16(i+1)))
+	}
+	camp2 := make([]*sparFighter, 0, len(guestSessions))
+	for i, sess := range guestSessions {
+		camp2 = append(camp2, buildSparFighter(sess, 2, int16(i+1)))
+	}
+	allFighters := make([]*sparFighter, 0, len(camp1)+len(camp2))
+	allFighters = append(allFighters, camp1...)
+	allFighters = append(allFighters, camp2...)
+
+	now := time.Now()
+	sb := &SparBattle{
+		fighters:      allFighters,
+		round:         1,
+		nextEffectKey: 1,
+		turnOpenedAt:  now,
+	}
+
+	camp1Enemies := buildSparEnemyList(camp2)
+	camp2Enemies := buildSparEnemyList(camp1)
+	attachBattle := func(f *sparFighter, enemies []BattleEnemyCombatant, peerSess *GameSession, oppLeader *sparFighter) {
+		enemiesCopy := make([]BattleEnemyCombatant, len(enemies))
+		copy(enemiesCopy, enemies)
+		f.session.battle = &BattleSession{
+			active:          true,
+			round:           1,
+			nextEffectKey:   1,
+			playerUnitID:    f.unitID,
+			enemyUnitID:     oppLeader.unitID,
+			enemyName:       oppLeader.name,
+			enemies:         enemiesCopy,
+			cooldowns:       make(map[int32]*skillCooldownState),
+			turnOpenedAt:    now,
+			isSpar:          true,
+			sparPeerSession: peerSess,
+			spar:            sb,
+		}
+		f.player.State = StateWaitingCommand
+		f.session.suppressNextBattleMapReload = false
+		GlobalSparHub.ClearCharacter(f.unitID)
+	}
+
+	for _, f := range camp1 {
+		attachBattle(f, camp1Enemies, guest, camp2[0])
+	}
+	for _, f := range camp2 {
+		attachBattle(f, camp2Enemies, host, camp1[0])
+	}
+
+	unlockSessionsInOrderSlice(locked)
+
+	for _, f := range allFighters {
+		f.session.sendCharacterSkillList()
+	}
+
+	sb.start()
+	log.Printf("[Spar] 切磋: %s(%d,%d人) vs %s(%d,%d人)",
+		camp1[0].name, camp1[0].unitID, len(camp1), camp2[0].name, camp2[0].unitID, len(camp2))
+}
+
+func (sb *SparBattle) start() {
+	sb.mu.Lock()
+	var unitPackets []*protocol.Packet
+	for _, f := range sb.fighters {
+		if f == nil {
+			continue
+		}
+		appendBattlePlayerPackets(
+			&unitPackets,
+			f.unitID, f.modelID, f.level, f.avatarID, f.camp,
+			f.hp, f.maxHP, f.mp, f.maxMP,
+			f.name, f.sp, f.position, f.player,
+		)
+	}
+	out := make([]battleOutboundPacket, 0, len(sb.fighters)*(len(unitPackets)+3))
+	for _, viewer := range sb.fighters {
+		if !sb.isActiveFighter(viewer) {
+			continue
+		}
+		out = append(out, battleOutboundPacket{viewer.session, newBattleResetPacket(viewer.unitID)})
+		for _, pkt := range unitPackets {
+			out = append(out, battleOutboundPacket{viewer.session, pkt})
+		}
+	}
+
+	var introEffects []BattleEffect
+	for _, f := range sb.fighters {
+		if f == nil || f.toggleSkill == "" {
+			continue
+		}
+		logic := config.GetSkillLogic(f.toggleSkill)
+		if logic == nil || logic.Buff == nil {
+			continue
+		}
+		lvl := int16(1)
+		if sk, ok := f.skills[logic.ClientID]; ok && sk != nil && sk.Level > 0 {
+			lvl = sk.Level
+		}
+		ab := buildActiveBuffFromSkill(logic, f.toggleSkill, lvl)
+		addOrRefreshBuffInSlice(&f.buffs, ab)
+		introEffects = append(introEffects, buffBattleEffect(f.unitID, ab, ab.DisplayText))
+	}
+	if len(introEffects) > 0 {
+		immPkt := newBattleImmediateEffectsPacket(introEffects...)
+		sb.emitAllActiveLocked(&out, immPkt)
+	}
+
+	for _, viewer := range sb.fighters {
+		if sb.isActiveFighter(viewer) {
+			out = append(out, battleOutboundPacket{viewer.session, newBattleEnterTurnPacket(viewer.unitID, sb.round)})
+		}
+	}
+	sb.mu.Unlock()
+
+	flushBattleOutboundPackets(out)
+}
+
+func (sb *SparBattle) takeEffectKeyLocked() int16 {
+	return nextBattleEffectKey(&sb.nextEffectKey)
+}
+
+func (sb *SparBattle) isActiveFighter(f *sparFighter) bool {
+	return f != nil && !f.fled && !f.disconnected && f.session != nil
+}
+
+func (sb *SparBattle) canActFighter(f *sparFighter) bool {
+	return sb.isActiveFighter(f) && f.hp > 0
+}
+
+func oppositeSparCamp(camp int16) int16 {
+	if camp == 1 {
+		return 2
+	}
+	return 1
+}
+
+func (sb *SparBattle) fighterIndexLocked(s *GameSession) int {
+	for i, f := range sb.fighters {
+		if f != nil && f.session == s {
+			return i
+		}
+	}
+	return -1
+}
+
+func (sb *SparBattle) findFighterByUnitIDLocked(unitID int32) *sparFighter {
+	for _, f := range sb.fighters {
+		if f != nil && f.unitID == unitID {
+			return f
+		}
+	}
+	return nil
+}
+
+func (sb *SparBattle) campLeaderLocked(camp int16) *sparFighter {
+	var fallback *sparFighter
+	for _, f := range sb.fighters {
+		if f != nil && f.camp == camp {
+			if fallback == nil {
+				fallback = f
+			}
+			if !f.fled && !f.disconnected {
+				return f
+			}
+		}
+	}
+	return fallback
+}
+
+func (sb *SparBattle) campAliveCountLocked(camp int16) int {
+	count := 0
+	for _, f := range sb.fighters {
+		if f != nil && f.camp == camp && sb.canActFighter(f) {
+			count++
+		}
+	}
+	return count
+}
+
+func (sb *SparBattle) firstLivingEnemyLocked(myCamp int16) *sparFighter {
+	for _, f := range sb.fighters {
+		if f != nil && f.camp != myCamp && sb.canActFighter(f) {
+			return f
+		}
+	}
+	return nil
+}
+
+func (sb *SparBattle) firstLivingAllyOrSelfLocked(actor *sparFighter, targetID int32) *sparFighter {
+	for _, f := range sb.fighters {
+		if f != nil && f.camp == actor.camp && sb.canActFighter(f) && f.unitID == targetID {
+			return f
+		}
+	}
+	return actor
+}
+
+func (sb *SparBattle) allLivingReadyLocked() bool {
+	for _, f := range sb.fighters {
+		if sb.canActFighter(f) && f.pendingCmd == nil {
+			return false
+		}
+	}
+	return true
+}
+
+func (sb *SparBattle) allActiveAckedLocked() bool {
+	for _, f := range sb.fighters {
+		if sb.isActiveFighter(f) && !f.session.isClosed() && !f.ackReceived {
+			return false
+		}
+	}
+	return true
+}
+
+func (sb *SparBattle) stopAllAutoTimersLocked() {
+	for _, f := range sb.fighters {
+		f.stopAutoTimer()
+	}
+}
+
+func (sb *SparBattle) emitAllActiveLocked(out *[]battleOutboundPacket, pkt *protocol.Packet) {
+	if pkt == nil {
+		return
+	}
+	for _, viewer := range sb.fighters {
+		if sb.isActiveFighter(viewer) && !viewer.session.isClosed() {
+			*out = append(*out, battleOutboundPacket{viewer.session, pkt})
+		}
+	}
+}
+
+// ApplyToggleSkill 切磋中开启常驻开关技并同步给双方客户端
+func (sb *SparBattle) ApplyToggleSkill(s *GameSession, skillName string, logic *config.SkillLogic, lvl int16) {
+	if sb == nil || s == nil || logic == nil || logic.Buff == nil {
+		return
+	}
+	sb.mu.Lock()
+	if sb.finished {
+		sb.mu.Unlock()
+		return
+	}
+	idx := sb.fighterIndexLocked(s)
+	if idx < 0 {
+		sb.mu.Unlock()
+		return
+	}
+	f := sb.fighters[idx]
+	ab := buildActiveBuffFromSkill(logic, skillName, lvl)
+	addOrRefreshBuffInSlice(&f.buffs, ab)
+	immPkt := newBattleImmediateEffectsPacket(buffBattleEffect(f.unitID, ab, ab.DisplayText))
+	var out []battleOutboundPacket
+	sb.emitAllActiveLocked(&out, immPkt)
+	sb.mu.Unlock()
+
+	flushBattleOutboundPackets(out)
+}
+
+func (sb *SparBattle) queueActionWithEffectsLocked(
+	out *[]battleOutboundPacket,
+	attackerID int32,
+	actionType int32,
+	attackerEffect int32,
+	targetID int32,
+	targetEffect int32,
+	actionName string,
+	effects ...BattleEffect,
+) {
+	actionType, actionName = normalizeBattleActionMeta(actionType, targetEffect, actionName)
+	effectKey := sb.takeEffectKeyLocked()
+	var effPkt *protocol.Packet
+	if len(effects) > 0 {
+		effPkt = newBattleEffectsPacket(effectKey, effects...)
+	}
+	actPkt := newBattleActionPacket(sb.round, attackerID, targetID, actionType, attackerEffect, targetEffect, effectKey, actionName)
+	for _, viewer := range sb.fighters {
+		if !sb.isActiveFighter(viewer) || viewer.session.isClosed() {
+			continue
+		}
+		if effPkt != nil {
+			*out = append(*out, battleOutboundPacket{viewer.session, effPkt})
+		}
+		*out = append(*out, battleOutboundPacket{viewer.session, actPkt})
+	}
+}
+
+func (sb *SparBattle) ReopenTurnForAutoCancel(s *GameSession) {
+	if sb == nil || s == nil {
+		return
+	}
+	sb.mu.Lock()
+	if sb.finished {
+		sb.mu.Unlock()
+		return
+	}
+	idx := sb.fighterIndexLocked(s)
+	if idx < 0 {
+		sb.mu.Unlock()
+		return
+	}
+	f := sb.fighters[idx]
+	if !sb.isActiveFighter(f) {
+		sb.mu.Unlock()
+		return
+	}
+	f.stopAutoTimer()
+	f.autoBattle = false
+	f.autoCmd = nil
+	if sb.awaitingAck || sb.pendingEnd || f.hp <= 0 {
+		sb.mu.Unlock()
+		return
+	}
+	f.pendingCmd = nil
+	pkt := newBattleEnterTurnPacket(f.unitID, sb.round)
+	sb.mu.Unlock()
+	_ = s.SendPacket(pkt)
+}
+
+func (sb *SparBattle) scheduleFighterAutoTurnLocked(idx int, expectedRound int32) {
+	if sb == nil || idx < 0 || idx >= len(sb.fighters) {
+		return
+	}
+	f := sb.fighters[idx]
+	if !sb.canActFighter(f) || !f.autoBattle || sb.finished || sb.awaitingAck || sb.pendingEnd {
+		return
+	}
+	f.stopAutoTimer()
+	delay := autoBattleTurnDelay
+	if delay <= 0 {
+		delay = 500 * time.Millisecond
+	}
+	f.autoTimer = time.AfterFunc(delay, func() {
+		sb.executeScheduledAutoTurn(idx, expectedRound)
+	})
+}
+
+func (sb *SparBattle) executeScheduledAutoTurn(idx int, expectedRound int32) {
+	if sb == nil || idx < 0 {
+		return
+	}
+	sb.mu.Lock()
+	if sb.finished || sb.awaitingAck || sb.pendingEnd || sb.round != expectedRound || idx >= len(sb.fighters) {
+		sb.mu.Unlock()
+		return
+	}
+	f := sb.fighters[idx]
+	opp := sb.firstLivingEnemyLocked(f.camp)
+	if !sb.canActFighter(f) || opp == nil || !f.autoBattle || f.pendingCmd != nil {
+		sb.mu.Unlock()
+		return
+	}
+	f.stopAutoTimer()
+	var autoCmd BattleCommand
+	if f.autoCmd != nil {
+		autoCmd = *f.autoCmd
+	} else {
+		autoCmd = BattleCommand{
+			Action:         battleActionNormal,
+			ActorID:        f.unitID,
+			ActorPosition:  1,
+			TargetID:       opp.unitID,
+			TargetPosition: int32(opp.position),
+			Confirmed:      1,
+		}
+	}
+	sess := f.session
+	oppID := opp.unitID
+	oppPos := opp.position
+	sb.mu.Unlock()
+
+	if sess == nil || sess.closed.Load() {
+		return
+	}
+	sess.mu.Lock()
+	if sess.closed.Load() || sess.battle == nil || !sess.battle.active || sess.battle.spar != sb {
+		sess.mu.Unlock()
+		return
+	}
+	autoCmd.Side = int8(expectedRound)
+	autoCmd.ActorID = sess.battle.playerUnitID
+	if autoCmd.TargetID == 0 || autoCmd.TargetID == autoCmd.ActorID {
+		autoCmd.TargetID = oppID
+		autoCmd.TargetPosition = int32(oppPos)
+	}
+	autoCmd.Manual = false
+	autoCmd.Legacy = false
+	sess.applyConfiguredAutoSkillToCommand(&autoCmd)
+	autoCopy := autoCmd
+	sess.battle.autoBattle = true
+	sess.battle.autoPlayerCmd = &autoCopy
+	sub := sess.buildBattleSubmittedCommandLocked(autoCmd)
+	sub.isAuto = true
+	sess.mu.Unlock()
+
+	sb.SubmitCommand(sess, sub)
+}
+
+func (sb *SparBattle) IsTurnTimedOut() bool {
+	if sb == nil {
+		return false
+	}
+	sb.mu.Lock()
+	defer sb.mu.Unlock()
+	return !sb.finished && !sb.awaitingAck && !sb.turnOpenedAt.IsZero() && time.Since(sb.turnOpenedAt) >= battleAutoTimeout
+}
+
+func releaseSingleSparFighter(f *sparFighter, notice string) {
+	if f == nil || f.session == nil {
+		return
+	}
+	sess := f.session
+	sess.mu.Lock()
+	if f.player != nil {
+		f.player.HP = clampPositiveInt32(f.savedHP, 1, f.player.TotalStats.MaxHP)
+		f.player.MP = clampNonNegativeInt32(f.savedMP, f.player.TotalStats.MaxMP)
+		f.player.SP = clampInt16(int32(f.savedSP), 0, int32(f.player.TotalStats.MaxSP))
+		f.player.State = StateNone
+	}
+	sess.battle = nil
+	sess.suppressNextBattleMapReload = true
+	alive := !sess.closed.Load()
+	sess.mu.Unlock()
+
+	if !alive {
+		return
+	}
+	_ = sess.SendPacket(newBattleFinishPacket(f.unitID))
+	sess.mu.Lock()
+	sess.SyncVitals()
+	sess.SyncWealth()
+	if notice != "" {
+		sess.SendSystemNotice(notice)
+		sess.SendFloatingNotice(notice)
+	}
+	_ = sess.SavePlayer()
+	sess.mu.Unlock()
+}
+
+// SubmitCommand 提交切磋回合指令，全员就绪后结算整回合
+func (sb *SparBattle) SubmitCommand(s *GameSession, sub *battleSubmittedCommand) {
+	if sb == nil || s == nil || sub == nil {
+		return
+	}
+
+	sb.mu.Lock()
+	if sb.finished {
+		sb.mu.Unlock()
+		return
+	}
+	idx := sb.fighterIndexLocked(s)
+	if idx < 0 {
+		sb.mu.Unlock()
+		return
+	}
+	actor := sb.fighters[idx]
+	if !sb.isActiveFighter(actor) {
+		sb.mu.Unlock()
+		return
+	}
+	actor.stopAutoTimer()
+
+	if sub.cmd.Action == battleActionFlee {
+		actor.fled = true
+		actor.autoBattle = false
+		actor.autoCmd = nil
+		actor.pendingCmd = nil
+
+		if sb.campAliveCountLocked(actor.camp) == 0 {
+			sb.stopAckTimerLocked()
+			sb.stopAllAutoTimersLocked()
+			sb.finished = true
+			winnerCamp := oppositeSparCamp(actor.camp)
+			sb.winnerCamp = winnerCamp
+			sb.fledUnitID = actor.unitID
+			sb.fledName = actor.name
+			sb.mu.Unlock()
+			sb.finishWithOutcome(winnerCamp, actor.unitID, actor.name, "")
+			return
+		}
+
+		actor.restored = true
+		var out []battleOutboundPacket
+		var finishNow bool
+		var endWinnerCamp int16
+		var endFledID int32
+		var endFledName string
+
+		if sb.awaitingAck && sb.allActiveAckedLocked() {
+			sb.stopAckTimerLocked()
+			if sb.pendingEnd {
+				sb.stopAllAutoTimersLocked()
+				sb.finished = true
+				finishNow = true
+				endWinnerCamp = sb.winnerCamp
+				endFledID = sb.fledUnitID
+				endFledName = sb.fledName
+			} else {
+				out = sb.advanceNextRoundLocked()
+			}
+		} else if !sb.awaitingAck && !sb.pendingEnd && sb.allLivingReadyLocked() {
+			out = sb.completeRoundLocked()
+		}
+		sb.mu.Unlock()
+
+		releaseSingleSparFighter(actor, "你已主动撤离切磋，状态已恢复。")
+		if finishNow {
+			sb.finishWithOutcome(endWinnerCamp, endFledID, endFledName, "")
+			return
+		}
+		flushBattleOutboundPackets(out)
+		return
+	}
+
+	if sb.awaitingAck || sb.pendingEnd || actor.hp <= 0 || actor.pendingCmd != nil {
+		sb.mu.Unlock()
+		return
+	}
+
+	sub.cmd.ActorID = actor.unitID
+	if sub.cmd.Action == battleActionSkill && sub.logic != nil &&
+		(sub.logic.Scope == config.SkillScopeSelf || sub.logic.Scope == config.SkillScopeAlly) {
+		if sub.logic.Scope == config.SkillScopeSelf {
+			sub.cmd.TargetID = actor.unitID
+		} else {
+			ally := sb.firstLivingAllyOrSelfLocked(actor, sub.cmd.TargetID)
+			sub.cmd.TargetID = ally.unitID
+		}
+	} else if sub.cmd.Action == battleActionNormal || sub.cmd.Action == battleActionSkill {
+		t := sb.findFighterByUnitIDLocked(sub.cmd.TargetID)
+		if t == nil || t.camp == actor.camp || !sb.canActFighter(t) {
+			if opp := sb.firstLivingEnemyLocked(actor.camp); opp != nil {
+				sub.cmd.TargetID = opp.unitID
+			}
+		}
+	}
+
+	if sub.isAuto {
+		actor.autoBattle = true
+		cmdCopy := sub.cmd
+		actor.autoCmd = &cmdCopy
+	} else if sub.cmd.Manual {
+		actor.autoBattle = false
+		actor.autoCmd = nil
+	}
+	actor.pendingCmd = sub
+
+	var readyOut []battleOutboundPacket
+	sb.emitAllActiveLocked(&readyOut, newBattleReadyPacket(actor.unitID))
+
+	if !sb.allLivingReadyLocked() {
+		sb.mu.Unlock()
+		flushBattleOutboundPackets(readyOut)
+		return
+	}
+
+	roundOut := sb.completeRoundLocked()
+	out := make([]battleOutboundPacket, 0, len(readyOut)+len(roundOut))
+	out = append(out, readyOut...)
+	out = append(out, roundOut...)
+	sb.mu.Unlock()
+
+	flushBattleOutboundPackets(out)
+}
+
+func (f *sparFighter) toCombatStats(isMagical bool) config.BattleStats {
+	snap := f.baseStats
+	snap.HP = f.hp
+	snap.MP = f.mp
+	return buildConfigBattleStats(snap, f.buffs, isMagical)
+}
+
+func (f *sparFighter) effectiveSpeed() int32 {
+	spd := int32(f.speed)
+	for _, bf := range f.buffs {
+		if bf.RemainingTurns <= 0 && !bf.IsPermanent {
+			continue
+		}
+		for _, eff := range bf.Effects {
+			if eff.EffectKey == "速度" {
+				v := eff.Calc(bf.SkillLevel)
+				if eff.IsPercent {
+					spd += int32(math.Round(float64(f.speed) * v))
+				} else {
+					spd += int32(math.Round(v))
+				}
+			}
+		}
+	}
+	return spd
+}
+
+func (sb *SparBattle) completeRoundLocked() []battleOutboundPacket {
+	out := make([]battleOutboundPacket, 0, len(sb.fighters)*4)
+	for _, f := range sb.fighters {
+		if f == nil {
+			continue
+		}
+		f.defending = false
+		if sb.canActFighter(f) && f.pendingCmd != nil && f.pendingCmd.cmd.Action == battleActionDefend && !isFrozenBuffs(f.buffs) {
+			f.defending = true
+			f.sp = clampInt16(int32(f.sp)+int32(defaultBattleDefendSPGain), 0, int32(f.maxSP))
+			sb.queueActionWithEffectsLocked(
+				&out,
+				f.unitID,
+				battleActionClientFloat,
+				0,
+				0,
+				0,
+				"防御",
+				defendBattleEffect(f.unitID, defaultBattleDefendSPGain),
+			)
+			f.pendingCmd = nil
+		}
+	}
+
+	order := make([]int, 0, len(sb.fighters))
+	for i, f := range sb.fighters {
+		if sb.canActFighter(f) && f.pendingCmd != nil {
+			order = append(order, i)
+		}
+	}
+	sort.SliceStable(order, func(i, j int) bool {
+		return sb.fighters[order[i]].effectiveSpeed() > sb.fighters[order[j]].effectiveSpeed()
+	})
+
+	for _, actorIdx := range order {
+		actor := sb.fighters[actorIdx]
+		if !sb.canActFighter(actor) || actor.pendingCmd == nil {
+			continue
+		}
+		sub := actor.pendingCmd
+		actor.pendingCmd = nil
+
+		oppCamp := oppositeSparCamp(actor.camp)
+		if sb.campAliveCountLocked(oppCamp) == 0 {
+			sb.pendingEnd = true
+			sb.winnerCamp = actor.camp
+			break
+		}
+
+		target := sb.findFighterByUnitIDLocked(sub.cmd.TargetID)
+		if target == nil || target.camp == actor.camp || !sb.canActFighter(target) {
+			target = sb.firstLivingEnemyLocked(actor.camp)
+		}
+		if target == nil {
+			sb.pendingEnd = true
+			sb.winnerCamp = actor.camp
+			break
+		}
+
+		if isFrozenBuffs(actor.buffs) {
+			sb.queueActionWithEffectsLocked(
+				&out,
+				actor.unitID,
+				battleActionClientInstant,
+				0,
+				target.unitID,
+				0,
+				"冰冻",
+				actionMarkerBattleEffect(actor.unitID),
+			)
+			continue
+		}
+
+		sb.executeFighterActionLocked(&out, actor, target, sub)
+		if sb.campAliveCountLocked(oppCamp) == 0 {
+			sb.pendingEnd = true
+			sb.winnerCamp = actor.camp
+			break
+		}
+		if sb.campAliveCountLocked(actor.camp) == 0 {
+			sb.pendingEnd = true
+			sb.winnerCamp = oppCamp
+			break
+		}
+	}
+
+	if !sb.pendingEnd {
+		for _, f := range sb.fighters {
+			if f == nil || f.fled || f.disconnected {
+				continue
+			}
+			sb.tickFighterEndOfRoundLocked(&out, f)
+			if sb.campAliveCountLocked(f.camp) == 0 && !sb.pendingEnd {
+				sb.pendingEnd = true
+				sb.winnerCamp = oppositeSparCamp(f.camp)
+			}
+		}
+	}
+
+	sb.awaitingAck = true
+	for _, f := range sb.fighters {
+		if f != nil {
+			f.ackReceived = false
+		}
+	}
+	sb.scheduleAckTimeoutLocked(sb.round)
+	sb.emitAllActiveLocked(&out, newBattleRoundPlayPacket(sb.round))
+	return out
+}
+
+func (sb *SparBattle) executeFighterActionLocked(out *[]battleOutboundPacket, actor, target *sparFighter, sub *battleSubmittedCommand) {
+	cmd := sub.cmd
+	switch cmd.Action {
+	case battleActionDefend:
+		actor.sp = clampInt16(int32(actor.sp)+int32(defaultBattleDefendSPGain), 0, int32(actor.maxSP))
+		sb.queueActionWithEffectsLocked(
+			out,
+			actor.unitID,
+			battleActionClientFloat,
+			0,
+			0,
+			0,
+			"防御",
+			defendBattleEffect(actor.unitID, defaultBattleDefendSPGain),
+		)
+
+	case battleActionUseItem:
+		if sub.itemHeal <= 0 && sub.itemMana <= 0 {
+			sb.queueActionWithEffectsLocked(
+				out,
+				actor.unitID,
+				battleActionClientInstant,
+				0,
+				actor.unitID,
+				0,
+				"空包",
+				actionMarkerBattleEffect(actor.unitID),
+			)
+			return
+		}
+		effects := applyConsumableRestoreEffects(actor.unitID, &actor.hp, actor.maxHP, &actor.mp, actor.maxMP, sub.itemHeal, sub.itemMana)
+		itemName := sub.itemName
+		if itemName == "" {
+			itemName = "金创药"
+		}
+		sb.queueActionWithEffectsLocked(
+			out,
+			actor.unitID,
+			battleActionClientInstant,
+			0,
+			actor.unitID,
+			0,
+			itemName,
+			effects...,
+		)
+
+	case battleActionSkill:
+		if sb.executeSparSkillLocked(out, actor, target, sub) {
+			return
+		}
+		sb.executeSparNormalAttackLocked(out, actor, target)
+
+	default:
+		sb.executeSparNormalAttackLocked(out, actor, target)
+	}
+}
+
+func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor, target *sparFighter, sub *battleSubmittedCommand) bool {
+	logic := sub.logic
+	if logic == nil || logic.IsPassive {
+		return false
+	}
+	if rem := getSkillCooldownRemaining(actor.cooldowns, logic.ClientID); rem > 0 {
+		if actor.session != nil {
+			*out = append(*out, battleOutboundPacket{
+				dst: actor.session,
+				pkt: newSystemNoticePacket(fmt.Sprintf("%s冷却中，还需 %d 回合后才能继续使用。", sub.skillName, rem)),
+			})
+		}
+		return false
+	}
+	costMP := defaultBattleSkillMPCost
+	if logic.CostMP > 0 {
+		costMP = logic.CostMP
+	}
+	if actor.mp < costMP {
+		return false
+	}
+
+	actor.mp -= costMP
+	actor.sp = clampInt16(int32(actor.sp)+int32(defaultBattleSkillSPGain), 0, int32(actor.maxSP))
+
+	isMagical := logic.Formula.EffectType != config.EffectTypePhysicalDamage
+	caster := actor.toCombatStats(isMagical)
+	caster.DamageBonus += calcSkillDamageBonusFromBuffs(actor.buffs, logic)
+
+	var candidates []config.BattleStats
+	primaryTarget := target
+	switch logic.Scope {
+	case config.SkillScopeSelf:
+		primaryTarget = actor
+		candidates = append(candidates, caster)
+	case config.SkillScopeAlly:
+		primaryTarget = sb.firstLivingAllyOrSelfLocked(actor, sub.cmd.TargetID)
+		candidates = append(candidates, caster)
+		for _, f := range sb.fighters {
+			if f != nil && f.camp == actor.camp && f.unitID != actor.unitID && sb.canActFighter(f) {
+				candidates = append(candidates, f.toCombatStats(isMagical))
+			}
+		}
+	default:
+		if chosen := sb.findFighterByUnitIDLocked(sub.cmd.TargetID); chosen != nil && chosen.camp != actor.camp && sb.canActFighter(chosen) {
+			primaryTarget = chosen
+		} else {
+			primaryTarget = sb.firstLivingEnemyLocked(actor.camp)
+		}
+		if primaryTarget == nil {
+			return false
+		}
+		for _, f := range sb.fighters {
+			if f != nil && f.camp != actor.camp && sb.canActFighter(f) {
+				candidates = append(candidates, f.toCombatStats(isMagical))
+			}
+		}
+	}
+
+	skillLevel := sub.skillLvl
+	if skillLevel <= 0 {
+		skillLevel = 1
+	}
+	if len(logic.HitRates) > 1 && logic.Scope == config.SkillScopeEnemy {
+		hitsExecuted := 0
+		for hitIdx := range logic.HitRates {
+			if primaryTarget.hp <= 0 {
+				break
+			}
+			hitsExecuted++
+			defender := primaryTarget.toCombatStats(isMagical)
+			hit, stepTargetEffect := calcMultiHitStepDamage(logic, hitIdx, caster, defender, int32(skillLevel))
+			var stepEffects []BattleEffect
+			if hit.IsDodged {
+				stepEffects = append(stepEffects, textBattleEffect(primaryTarget.unitID, "闪避"))
+			} else {
+				dmg := hit.Amount
+				// 防御或护卫仅对第一段攻击生效，第二段起无视防御减伤
+				if primaryTarget.defending && (hitIdx == 0 || !logic.BreakGuardAfterFirstHit) {
+					dmg = (dmg + 1) / 2
+				}
+				if dmg < sparMinNormalDamage {
+					dmg = sparMinNormalDamage
+				}
+				stepEffects = append(stepEffects, applyBattleDamageToHP(primaryTarget.unitID, &primaryTarget.hp, dmg))
+			}
+			if hitIdx == 0 {
+				if mpEffect, ok := resourceBattleEffect(actor.unitID, "MP", costMP); ok {
+					stepEffects = append(stepEffects, mpEffect)
+				}
+				if cdEffect, ok := applySkillCooldown(&actor.cooldowns, actor.unitID, logic); ok {
+					stepEffects = append(stepEffects, cdEffect)
+				}
+			}
+			if hitIdx == len(logic.HitRates)-1 && hitsExecuted == len(logic.HitRates) {
+				if fatigueEff, ok := applyShuanglongFatigueIfNeeded(&actor.buffs, actor.unitID, logic, int32(skillLevel)); ok {
+					stepEffects = append(stepEffects, fatigueEff)
+				}
+			}
+			sb.queueActionWithEffectsLocked(
+				out,
+				actor.unitID,
+				battleActionSkill,
+				logic.ClientAttackerEffect(),
+				primaryTarget.unitID,
+				stepTargetEffect,
+				sub.skillName,
+				stepEffects...,
+			)
+		}
+		if primaryTarget.hp > 0 && !isFrozenBuffs(primaryTarget.buffs) {
+			sb.maybeTriggerSparCounterLocked(out, primaryTarget, actor)
+		}
+		return true
+	}
+
+	plan := logic.Execute(caster, int32(skillLevel), primaryTarget.unitID, candidates)
+
+	var effects []BattleEffect
+	affectedTargets := make([]*sparFighter, 0, len(plan.Hits))
+	seenTarget := make(map[int32]bool, len(plan.Hits))
+	recordTarget := func(t *sparFighter) {
+		if t == nil || seenTarget[t.unitID] {
+			return
+		}
+		seenTarget[t.unitID] = true
+		affectedTargets = append(affectedTargets, t)
+	}
+
+	for _, hit := range plan.Hits {
+		ht := sb.findFighterByUnitIDLocked(hit.TargetID)
+		if ht == nil {
+			ht = primaryTarget
+		}
+		recordTarget(ht)
+		if hit.IsHeal {
+			actual := applyBattleHealToHP(&ht.hp, ht.maxHP, hit.Amount)
+			effects = append(effects, healingBattleEffect(ht.unitID, actual))
+			continue
+		}
+		if logic.Formula.EffectType != 0 {
+			dmg := hit.Amount
+			if ht.defending {
+				dmg = (dmg + 1) / 2
+			}
+			if dmg < sparMinNormalDamage {
+				dmg = sparMinNormalDamage
+			}
+			effects = append(effects, applyBattleDamageToHP(ht.unitID, &ht.hp, dmg))
+		}
+	}
+
+	if logic.Buff != nil {
+		if logic.Buff.TargetSelf || logic.Scope == config.SkillScopeSelf {
+			ab := buildActiveBuffFromSkill(logic, sub.skillName, skillLevel)
+			addOrRefreshBuffInSlice(&actor.buffs, ab)
+			effects = append(effects, buffBattleEffect(actor.unitID, ab, ab.DisplayText))
+		} else {
+			buffTargets := affectedTargets
+			if len(buffTargets) == 0 {
+				buffTargets = []*sparFighter{primaryTarget}
+			}
+			for _, bt := range buffTargets {
+				if bt == nil || bt.hp <= 0 {
+					continue
+				}
+				if logic.Buff.BuffType == config.BuffTypeFreeze && logic.Scope == config.SkillScopeEnemy {
+					effects = append(effects, applyFreezeBuffToTarget(bt.unitID, &bt.buffs, bt.curseResist, logic, sub.skillName, skillLevel))
+				} else {
+					ab := buildActiveBuffFromSkill(logic, sub.skillName, skillLevel)
+					addOrRefreshBuffInSlice(&bt.buffs, ab)
+					effects = append(effects, buffBattleEffect(bt.unitID, ab, ab.DisplayText))
+				}
+			}
+		}
+	}
+
+	if mpEffect, ok := resourceBattleEffect(actor.unitID, "MP", costMP); ok {
+		effects = append(effects, mpEffect)
+	}
+	if cdEffect, ok := applySkillCooldown(&actor.cooldowns, actor.unitID, logic); ok {
+		effects = append(effects, cdEffect)
+	}
+
+	actionTarget := primaryTarget.unitID
+	if len(plan.Hits) > 0 {
+		actionTarget = plan.Hits[0].TargetID
+	}
+	sb.queueActionWithEffectsLocked(
+		out,
+		actor.unitID,
+		battleActionSkill,
+		plan.AttackerEffect,
+		actionTarget,
+		plan.TargetEffect,
+		sub.skillName,
+		effects...,
+	)
+	if logic.Formula.EffectType != 0 && logic.Scope == config.SkillScopeEnemy && primaryTarget.hp > 0 && !isFrozenBuffs(primaryTarget.buffs) {
+		sb.maybeTriggerSparCounterLocked(out, primaryTarget, actor)
+	}
+	return true
+}
+
+func (sb *SparBattle) maybeTriggerSparCounterLocked(out *[]battleOutboundPacket, defender, attacker *sparFighter) {
+	if defender == nil || attacker == nil || defender.hp <= 0 || attacker.hp <= 0 {
+		return
+	}
+	ok, cRate, atkRate, flatBonus, cName, cLvl, cVis := resolveEffectiveCounterSpec(defender.player, defender.skills, defender.buffs)
+	if !ok || battleRandFloat() >= cRate {
+		return
+	}
+	defStats := defender.toCombatStats(false)
+	atkStats := attacker.toCombatStats(false)
+	cDmg, _ := calcCounterAttackDamage(defStats, atkStats, atkRate, flatBonus, cLvl)
+	cEff := applyBattleDamageToHP(attacker.unitID, &attacker.hp, cDmg)
+	cActType, cAttEff, cTgtEff := resolveCounterAttackVisuals(defender.player, cVis)
+	sb.queueActionWithEffectsLocked(
+		out,
+		defender.unitID,
+		cActType,
+		cAttEff,
+		attacker.unitID,
+		cTgtEff,
+		cName,
+		cEff,
+	)
+}
+
+func (sb *SparBattle) executeSparNormalAttackLocked(out *[]battleOutboundPacket, actor, target *sparFighter) {
+	attacker := actor.toCombatStats(false)
+	defender := target.toCombatStats(false)
+	dmg := calcSparNormalAttackDamage(attacker, defender, actor.level, target.defending, sparMinNormalDamage)
+
+	dmgEff := applyBattleDamageToHP(target.unitID, &target.hp, dmg)
+	actor.sp = clampInt16(int32(actor.sp)+int32(defaultBattleAttackSPGain), 0, int32(actor.maxSP))
+
+	weaponClass, _, _ := resolvePlayerWeaponAppearance(actor.player)
+	var sectCode int8
+	if actor.player != nil {
+		sectCode = actor.player.SectCode
+	}
+	actType, attEff, tgtEff := resolveNormalAttackVisuals(sectCode, weaponClass)
+	sb.queueActionWithEffectsLocked(
+		out,
+		actor.unitID,
+		actType,
+		attEff,
+		target.unitID,
+		tgtEff,
+		trialNormalAttackName,
+		dmgEff,
+	)
+	if target.hp > 0 && !isFrozenBuffs(target.buffs) {
+		sb.maybeTriggerSparCounterLocked(out, target, actor)
+	}
+}
+
+func (sb *SparBattle) tickFighterEndOfRoundLocked(out *[]battleOutboundPacket, f *sparFighter) {
+	if f == nil {
+		return
+	}
+	cdEffects := tickSkillCooldownsEndOfRound(f.cooldowns, f.unitID)
+	if f.hp <= 0 {
+		return
+	}
+
+	var tickEffects []BattleEffect
+	if len(f.buffs) > 0 {
+		tickEffects = append(tickEffects, tickBuffsEndOfRound(&f.buffs, buffTickOptions{
+			UnitID:          f.unitID,
+			HP:              &f.hp,
+			MaxHP:           f.maxHP,
+			MP:              &f.mp,
+			MaxMP:           f.maxMP,
+			MinDotDamage:    sparMinNormalDamage,
+			AllowTypedRegen: true,
+			SkipEffectRegen: true,
+		})...)
+	}
+	tickEffects = append(tickEffects, cdEffects...)
+
+	if len(tickEffects) > 0 {
+		oppID := f.unitID
+		if opp := sb.firstLivingEnemyLocked(f.camp); opp != nil {
+			oppID = opp.unitID
+		} else if oppLead := sb.campLeaderLocked(oppositeSparCamp(f.camp)); oppLead != nil {
+			oppID = oppLead.unitID
+		}
+		sb.queueActionWithEffectsLocked(
+			out,
+			f.unitID,
+			battleActionClientInstant,
+			0,
+			oppID,
+			0,
+			"状态结算",
+			tickEffects...,
+		)
+	}
+}
+
+func (sb *SparBattle) stopAckTimerLocked() {
+	if sb != nil && sb.ackTimer != nil {
+		sb.ackTimer.Stop()
+		sb.ackTimer = nil
+	}
+}
+
+func (sb *SparBattle) scheduleAckTimeoutLocked(expectedRound int32) {
+	if sb == nil || sb.finished || !sb.awaitingAck {
+		return
+	}
+	sb.stopAckTimerLocked()
+	timeout := battleAckTimeout
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	sb.ackTimer = time.AfterFunc(timeout, func() {
+		sb.handleAckTimeout(expectedRound)
+	})
+}
+
+func (sb *SparBattle) advanceNextRoundLocked() []battleOutboundPacket {
+	sb.awaitingAck = false
+	sb.round++
+	for _, f := range sb.fighters {
+		if f != nil {
+			f.pendingCmd = nil
+			f.defending = false
+			f.ackReceived = false
+		}
+	}
+	sb.turnOpenedAt = time.Now()
+	out := make([]battleOutboundPacket, 0, len(sb.fighters))
+	for i, f := range sb.fighters {
+		if sb.isActiveFighter(f) && !f.session.isClosed() {
+			out = append(out, battleOutboundPacket{f.session, newBattleEnterTurnPacket(f.unitID, sb.round)})
+			if f.hp > 0 && f.autoBattle {
+				sb.scheduleFighterAutoTurnLocked(i, sb.round)
+			}
+		}
+	}
+	return out
+}
+
+func (sb *SparBattle) handleAckTimeout(expectedRound int32) {
+	if sb == nil {
+		return
+	}
+	sb.mu.Lock()
+	if sb.finished || !sb.awaitingAck || sb.round != expectedRound {
+		sb.mu.Unlock()
+		return
+	}
+	sb.stopAckTimerLocked()
+	if sb.pendingEnd {
+		sb.stopAllAutoTimersLocked()
+		sb.finished = true
+		winnerCamp := sb.winnerCamp
+		fledUnitID := sb.fledUnitID
+		fledName := sb.fledName
+		sb.mu.Unlock()
+		sb.finishWithOutcome(winnerCamp, fledUnitID, fledName, "")
+		return
+	}
+	out := sb.advanceNextRoundLocked()
+	sb.mu.Unlock()
+
+	flushBattleOutboundPackets(out)
+}
+
+// HandleAck 记录动画播放确认，在线参战方全员确认后推进或结束切磋
+func (sb *SparBattle) HandleAck(s *GameSession) {
+	if sb == nil || s == nil {
+		return
+	}
+	sb.mu.Lock()
+	if sb.finished || !sb.awaitingAck {
+		sb.mu.Unlock()
+		return
+	}
+	idx := sb.fighterIndexLocked(s)
+	if idx < 0 {
+		sb.mu.Unlock()
+		return
+	}
+	f := sb.fighters[idx]
+	if !sb.isActiveFighter(f) {
+		sb.mu.Unlock()
+		return
+	}
+	f.ackReceived = true
+	if !sb.allActiveAckedLocked() {
+		sb.mu.Unlock()
+		return
+	}
+
+	sb.stopAckTimerLocked()
+	if sb.pendingEnd {
+		sb.stopAllAutoTimersLocked()
+		sb.finished = true
+		winnerCamp := sb.winnerCamp
+		fledUnitID := sb.fledUnitID
+		fledName := sb.fledName
+		sb.mu.Unlock()
+		sb.finishWithOutcome(winnerCamp, fledUnitID, fledName, "")
+		return
+	}
+
+	out := sb.advanceNextRoundLocked()
+	sb.mu.Unlock()
+
+	flushBattleOutboundPackets(out)
+}
+
+// HandleDisconnect 参战方掉线时清理其状态，同阵营全灭时结束切磋
+func (sb *SparBattle) HandleDisconnect(s *GameSession) {
+	if sb == nil || s == nil {
+		return
+	}
+	sb.mu.Lock()
+	if sb.finished {
+		sb.mu.Unlock()
+		return
+	}
+	dcIdx := sb.fighterIndexLocked(s)
+	if dcIdx < 0 {
+		sb.mu.Unlock()
+		return
+	}
+	dc := sb.fighters[dcIdx]
+	if dc == nil || dc.disconnected || dc.fled {
+		sb.mu.Unlock()
+		return
+	}
+	dc.disconnected = true
+	dc.autoBattle = false
+	dc.autoCmd = nil
+	dc.pendingCmd = nil
+	dc.stopAutoTimer()
+
+	if sb.campAliveCountLocked(dc.camp) == 0 {
+		sb.stopAckTimerLocked()
+		sb.stopAllAutoTimersLocked()
+		sb.finished = true
+		winnerCamp := oppositeSparCamp(dc.camp)
+		dcName := dc.name
+		sb.mu.Unlock()
+		sb.finishWithOutcome(winnerCamp, 0, "", dcName)
+		return
+	}
+
+	dc.restored = true
+	var out []battleOutboundPacket
+	var finishNow bool
+	var endWinnerCamp int16
+	var endFledID int32
+	var endFledName string
+	if sb.awaitingAck && sb.allActiveAckedLocked() {
+		sb.stopAckTimerLocked()
+		if sb.pendingEnd {
+			sb.stopAllAutoTimersLocked()
+			sb.finished = true
+			finishNow = true
+			endWinnerCamp = sb.winnerCamp
+			endFledID = sb.fledUnitID
+			endFledName = sb.fledName
+		} else {
+			out = sb.advanceNextRoundLocked()
+		}
+	} else if !sb.awaitingAck && !sb.pendingEnd && sb.allLivingReadyLocked() {
+		out = sb.completeRoundLocked()
+	}
+	sb.mu.Unlock()
+
+	releaseSingleSparFighter(dc, "")
+	if finishNow {
+		sb.finishWithOutcome(endWinnerCamp, endFledID, endFledName, "")
+		return
+	}
+	flushBattleOutboundPackets(out)
+}
+
+func (sb *SparBattle) finishWithOutcome(winnerCamp int16, fledUnitID int32, fledName, disconnectedName string) {
+	sb.mu.Lock()
+	sb.stopAckTimerLocked()
+	sb.stopAllAutoTimersLocked()
+	toRestore := make([]*sparFighter, 0, len(sb.fighters))
+	sessions := make([]*GameSession, 0, len(sb.fighters))
+	var camp1Leader, camp2Leader *sparFighter
+	var camp1Count, camp2Count int
+	for _, f := range sb.fighters {
+		if f == nil {
+			continue
+		}
+		if f.camp == 1 {
+			camp1Count++
+			if camp1Leader == nil {
+				camp1Leader = f
+			}
+		}
+		if f.camp == 2 {
+			camp2Count++
+			if camp2Leader == nil {
+				camp2Leader = f
+			}
+		}
+		if !f.restored {
+			f.restored = true
+			toRestore = append(toRestore, f)
+			if f.session != nil {
+				sessions = append(sessions, f.session)
+			}
+		}
+	}
+	sb.mu.Unlock()
+
+	locked := lockSessionsInOrderSlice(sessions)
+	aliveMap := make(map[*sparFighter]bool, len(toRestore))
+	for _, f := range toRestore {
+		if f.session == nil || f.player == nil {
+			continue
+		}
+		f.player.HP = clampPositiveInt32(f.savedHP, 1, f.player.TotalStats.MaxHP)
+		f.player.MP = clampNonNegativeInt32(f.savedMP, f.player.TotalStats.MaxMP)
+		f.player.SP = clampInt16(int32(f.savedSP), 0, int32(f.player.TotalStats.MaxSP))
+		f.player.State = StateNone
+		f.session.battle = nil
+		f.session.suppressNextBattleMapReload = true
+		aliveMap[f] = !f.session.closed.Load()
+	}
+	unlockSessionsInOrderSlice(locked)
+
+	for _, f := range toRestore {
+		if !aliveMap[f] || f.session == nil {
+			continue
+		}
+		oppLead := camp2Leader
+		if f.camp == 2 {
+			oppLead = camp1Leader
+		}
+		oppName := ""
+		if oppLead != nil {
+			oppName = oppLead.name
+		}
+
+		_ = f.session.SendPacket(newBattleFinishPacket(f.unitID))
+		f.session.mu.Lock()
+		f.session.SyncVitals()
+		f.session.SyncWealth()
+		if disconnectedName != "" && f.camp == winnerCamp {
+			msg := fmt.Sprintf("对手【%s】已离开游戏，切磋自动结束，双方状态已恢复。", disconnectedName)
+			f.session.SendSystemNotice(msg)
+			f.session.SendFloatingNotice(msg)
+		} else if fledUnitID > 0 {
+			if f.unitID == fledUnitID {
+				msg := fmt.Sprintf("你已主动撤离与【%s】的切磋，状态已恢复。", oppName)
+				f.session.SendSystemNotice(msg)
+				f.session.SendFloatingNotice(msg)
+			} else if f.camp == winnerCamp {
+				loserName := fledName
+				if loserName == "" {
+					loserName = oppName
+				}
+				msg := fmt.Sprintf("【%s】在切磋中主动撤退，你获胜了！双方状态已恢复。", loserName)
+				f.session.SendSystemNotice(msg)
+				f.session.SendFloatingNotice(msg)
+			} else {
+				msg := fmt.Sprintf("己方【%s】已主动撤离与【%s】的切磋，状态已恢复。", fledName, oppName)
+				f.session.SendSystemNotice(msg)
+				f.session.SendFloatingNotice(msg)
+			}
+		} else if f.camp == winnerCamp {
+			f.session.SendSystemNotice(fmt.Sprintf("切磋大捷！你成功击败了【%s】，双方气血与状态已恢复。", oppName))
+			f.session.SendFloatingNotice(fmt.Sprintf("在与%s切磋中,你技高一筹胜出", oppName))
+		} else {
+			f.session.SendSystemNotice(fmt.Sprintf("切磋惜败：不敌【%s】，已为你自动恢复切磋前全部状态。", oppName))
+			f.session.SendFloatingNotice(fmt.Sprintf("在与%s切磋中,你技不如人落败", oppName))
+		}
+		_ = f.session.SavePlayer()
+		f.session.mu.Unlock()
+	}
+
+	if disconnectedName == "" && fledUnitID == 0 && (winnerCamp == 1 || winnerCamp == 2) {
+		winnerLead := camp1Leader
+		loserLead := camp2Leader
+		winnerCount := camp1Count
+		loserCount := camp2Count
+		if winnerCamp == 2 {
+			winnerLead = camp2Leader
+			loserLead = camp1Leader
+			winnerCount = camp2Count
+			loserCount = camp1Count
+		}
+		if winnerLead != nil && loserLead != nil {
+			broadcastSparGeneralNotice(winnerLead.name, loserLead.name, winnerCount, loserCount, sessions...)
+		}
+	}
+}
+
+// FormatSparBroadcastMessage 生成单挑或组队切磋全服综合频道播报文本
+func FormatSparBroadcastMessage(winnerName, loserName string, winnerCount, loserCount int) string {
+	switch {
+	case winnerCount > 1 && loserCount <= 1:
+		return fmt.Sprintf("*0经过一番龙争虎斗，%s寡不敌众，惜败%s带领的队伍。", loserName, winnerName)
+	case winnerCount <= 1 && loserCount > 1:
+		return fmt.Sprintf("*0经过一番龙争虎斗，%s以少胜多，击败%s带领的队伍。", winnerName, loserName)
+	case winnerCount > 1 && loserCount > 1:
+		return fmt.Sprintf("*0经过一番龙争虎斗，%s带领的队伍配合默契，击败%s带领的队伍，大获全胜！", winnerName, loserName)
+	default:
+		return fmt.Sprintf("*0经过一番龙争虎斗，玩家%s趁对手破绽一出，攻其不备，将玩家%s击败，大获全胜！", winnerName, loserName)
+	}
+}
+
+// broadcastSparGeneralNotice 向综合频道（2000）发送切磋胜负系统白字播报
+func broadcastSparGeneralNotice(winnerName, loserName string, winnerCount, loserCount int, participants ...*GameSession) {
+	msg := FormatSparBroadcastMessage(winnerName, loserName, winnerCount, loserCount)
+	broadcastGeneralSystemNotice(msg, participants...)
+}
+
+// GetSparFighterVitals 获取切磋双方当前的生命、法力与怒气
+func (s *GameSession) GetSparFighterVitals() (selfHP, selfMP int32, selfSP int16, oppHP, oppMP int32, ok bool) {
+	s.mu.Lock()
+	var spar *SparBattle
+	if s.battle != nil {
+		spar = s.battle.spar
+	}
+	s.mu.Unlock()
+	if spar == nil {
+		return 0, 0, 0, 0, 0, false
+	}
+
+	spar.mu.Lock()
+	defer spar.mu.Unlock()
+	if spar.finished {
+		return 0, 0, 0, 0, 0, false
+	}
+	idx := spar.fighterIndexLocked(s)
+	if idx < 0 {
+		return 0, 0, 0, 0, 0, false
+	}
+	me := spar.fighters[idx]
+	opp := spar.firstLivingEnemyLocked(me.camp)
+	if opp == nil {
+		opp = spar.campLeaderLocked(oppositeSparCamp(me.camp))
+	}
+	if opp == nil {
+		return me.hp, me.mp, me.sp, 0, 0, true
+	}
+	return me.hp, me.mp, me.sp, opp.hp, opp.mp, true
+}
