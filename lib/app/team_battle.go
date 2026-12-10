@@ -76,6 +76,7 @@ type TeamBattle struct {
 	pendingEnd    bool
 	outcome       int8
 	finished      bool
+	spectators    []*spectateSession
 }
 
 func newTeamFighterFromPlayer(sess *GameSession, p *Player, pos int16) *teamFighter {
@@ -163,7 +164,7 @@ func (s *GameSession) startTeamBattleWithEnemies(npcDef *npc.Definition, enemies
 
 		member.mu.Lock()
 		if member.closed.Load() || member.stage != StageInWorld || member.player == nil ||
-			(member.battle != nil && member.battle.active) {
+			(member.battle != nil && member.battle.active) || member.spectating != nil {
 			member.mu.Unlock()
 			continue
 		}
@@ -281,6 +282,7 @@ func (s *GameSession) startTeamBattleWithEnemies(npcDef *npc.Definition, enemies
 			tf.session.SendSystemNotice(fmt.Sprintf("系统：【%s】已在进入战斗时启动，永久增益已生效！", tf.toggleSkill))
 		}
 		_ = tf.session.SendPacket(newBattleEnterTurnPacket(tf.charID, 1))
+		broadcastPlayerCombatFlag(tf.charID, true)
 	}
 
 	log.Printf("[Battle] 队伍战: 队长 %s(%d) 共%d人 vs %s(Lv%d HP:%d/%d)",
@@ -381,6 +383,7 @@ func (tb *TeamBattle) emitAllLocked(out *[]battleOutboundPacket, pkt *protocol.P
 			*out = append(*out, battleOutboundPacket{dst: f.session, pkt: pkt})
 		}
 	}
+	appendSpectatorPacket(out, tb.spectators, pkt)
 }
 
 func (tb *TeamBattle) emitActionWithEffectsLocked(
@@ -647,6 +650,7 @@ func (tb *TeamBattle) SubmitPlayerCommand(sess *GameSession, sub *battleSubmitte
 			tb.postFinishRewardAndCleanup(finishedOutcome, participants)
 			return
 		}
+		appendSpectatorPacket(&out, tb.spectators, newBattleUnitFledPacket(f.charID))
 		if tb.allLivingReadyLocked() {
 			tb.resolveRoundLocked(&out)
 		}
@@ -1329,6 +1333,7 @@ func (tb *TeamBattle) advanceRoundLocked(out *[]battleOutboundPacket) {
 			}
 		}
 	}
+	appendSpectatorEnterTurn(out, tb.spectators, tb.round)
 }
 
 func (tb *TeamBattle) HandleDisconnect(sess *GameSession) {
@@ -1366,6 +1371,7 @@ func (tb *TeamBattle) HandleDisconnect(sess *GameSession) {
 		tb.postFinishRewardAndCleanup(finishedOutcome, participants)
 		return
 	}
+	appendSpectatorPacket(&out, tb.spectators, newBattleUnitFledPacket(dcFighter.charID))
 
 	if tb.awaitingAck {
 		allAcked := true
@@ -1449,6 +1455,7 @@ func (tb *TeamBattle) releaseSingleFighterSession(f *teamFighter) {
 	sess.suppressNextBattleMapReload = true
 	closed := sess.closed.Load()
 	sess.mu.Unlock()
+	broadcastPlayerCombatFlag(f.charID, false)
 
 	if !closed {
 		sess.SyncWealth()
@@ -1461,6 +1468,10 @@ func (tb *TeamBattle) releaseSingleFighterSession(f *teamFighter) {
 }
 
 func (tb *TeamBattle) postFinishRewardAndCleanup(outcome int8, participants []*teamFighter) {
+	tb.mu.Lock()
+	drainedSpectators := drainBattleSpectators(&tb.spectators)
+	tb.mu.Unlock()
+
 	enemyName := "敌方目标"
 	if len(tb.enemies) > 0 && tb.enemies[0].Name != "" {
 		enemyName = tb.enemies[0].Name
@@ -1497,6 +1508,7 @@ func (tb *TeamBattle) postFinishRewardAndCleanup(outcome int8, participants []*t
 		sess.suppressNextBattleMapReload = true
 		closed := sess.closed.Load()
 		sess.mu.Unlock()
+		broadcastPlayerCombatFlag(f.charID, false)
 
 		if closed || f.disconnected {
 			continue
@@ -1505,6 +1517,10 @@ func (tb *TeamBattle) postFinishRewardAndCleanup(outcome int8, participants []*t
 		sess.sendPvEBattleOutcomeNotices(outcome, enemyName, tb.npcDef)
 		sess.SyncVitals()
 		_ = sess.SavePlayer()
+	}
+
+	if len(drainedSpectators) > 0 {
+		finishSpectators(drainedSpectators, "观战的战斗已结束。")
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"sync"
 	"time"
 
 	"tw_wind/config"
@@ -46,6 +47,9 @@ type BattleSession struct {
 	sparPeerSession  *GameSession
 	spar             *SparBattle
 	team             *TeamBattle
+	specMu           sync.Mutex
+	spectators       []*spectateSession
+	specClosed       bool
 }
 
 func (b *BattleSession) stopAutoTurnTimer() {
@@ -189,9 +193,9 @@ func (s *GameSession) syncConsumedBagItem(item *Item, remaining, gridSlot int16)
 	s.sendItemSyncPacket(item, 0, gridSlot)
 }
 
-func (s *GameSession) sendBattleCombatants() {
+func (s *GameSession) buildSoloBattleCombatantPacketsLocked() []*protocol.Packet {
 	if s.battle == nil || s.player == nil {
-		return
+		return nil
 	}
 	b := s.battle
 	p := s.player
@@ -227,7 +231,11 @@ func (s *GameSession) sendBattleCombatants() {
 	for i, enemy := range b.enemies {
 		packets = append(packets, newBattleEnemyCombatantPacket(enemy, int16(i+1)))
 	}
-	for _, pkt := range packets {
+	return packets
+}
+
+func (s *GameSession) sendBattleCombatants() {
+	for _, pkt := range s.buildSoloBattleCombatantPacketsLocked() {
 		_ = s.SendPacket(pkt)
 	}
 }
@@ -246,7 +254,9 @@ func (s *GameSession) sendBattleActionWithEffects(
 	}
 	effectKey := s.battle.takeEffectKey()
 	if len(effects) > 0 {
-		_ = s.SendPacket(newBattleEffectsPacket(effectKey, effects...))
+		effPkt := newBattleEffectsPacket(effectKey, effects...)
+		_ = s.SendPacket(effPkt)
+		s.battle.deliverToSpectators(effPkt)
 	}
 	actionType, actionName = normalizeBattleActionMeta(actionType, targetEffect, actionName)
 	pkt := newBattleActionPacket(
@@ -260,6 +270,7 @@ func (s *GameSession) sendBattleActionWithEffects(
 		actionName,
 	)
 	_ = s.SendPacket(pkt)
+	s.battle.deliverToSpectators(pkt)
 }
 
 func (s *GameSession) applyStartOfBattleToggleSkill() {
@@ -288,7 +299,9 @@ func (s *GameSession) applyStartOfBattleToggleSkill() {
 		buffBattleEffect(s.battle.playerUnitID, ab, ab.DisplayText),
 	}
 
-	_ = s.SendPacket(newBattleImmediateEffectsPacket(introEffects...))
+	immPkt := newBattleImmediateEffectsPacket(introEffects...)
+	_ = s.SendPacket(immPkt)
+	s.battle.deliverToSpectators(immPkt)
 	s.SendSystemNotice(fmt.Sprintf("系统：【%s】已在进入战斗时启动，永久增益已生效！", toggleName))
 }
 
@@ -431,7 +444,7 @@ func (s *GameSession) StartTrialBattle(npcDef *npc.Definition) bool {
 
 // StartBattleWithEnemies 使用指定敌方阵容开战
 func (s *GameSession) StartBattleWithEnemies(npcDef *npc.Definition, enemies []BattleEnemyCombatant) bool {
-	if s.player == nil || len(enemies) == 0 {
+	if s.player == nil || len(enemies) == 0 || s.spectating != nil {
 		return false
 	}
 	if GlobalTeamHub.Leader(s.player.CharID) == s.player.CharID {
@@ -486,6 +499,7 @@ func (s *GameSession) StartBattleWithEnemies(npcDef *npc.Definition, enemies []B
 	s.sendBattleCombatants()
 	s.applyStartOfBattleToggleSkill()
 	_ = s.SendPacket(newBattleEnterTurnPacket(p.CharID, s.battle.round))
+	broadcastPlayerCombatFlag(p.CharID, true)
 
 	log.Printf("[Battle] %s(%d) 开战: vs %s(Lv%d HP:%d/%d)",
 		p.Name, p.CharID, primary.Name, primary.Level, primary.HP, primary.MaxHP)
@@ -1040,7 +1054,9 @@ func (s *GameSession) completeBattleRound(playerCmd BattleCommand) {
 		s.battle.outcome = outcome
 	}
 
-	_ = s.SendPacket(newBattleRoundPlayPacket(s.battle.round))
+	playPkt := newBattleRoundPlayPacket(s.battle.round)
+	_ = s.SendPacket(playPkt)
+	s.battle.deliverToSpectators(playPkt)
 	s.battle.awaitingAck = true
 }
 
@@ -1203,7 +1219,24 @@ func (s *GameSession) dispatchSparCommandLocked(pkt *protocol.Packet, b *BattleS
 // handleBattleCommandPacket 处理回合战斗操作指令（OpCode 1041）
 func (s *GameSession) handleBattleCommandPacket(pkt *protocol.Packet) {
 	s.mu.Lock()
-	if s.stage != StageInWorld || s.player == nil || s.battle == nil || !s.battle.active {
+	if s.stage != StageInWorld || s.player == nil {
+		s.mu.Unlock()
+		return
+	}
+	if s.spectating != nil {
+		shouldExit := pkt != nil && len(pkt.Elements) == 1
+		if shouldExit {
+			if action, ok := pkt.GetInteger(0); !ok || int32(action) != battleActionExitSpectate {
+				shouldExit = false
+			}
+		}
+		s.mu.Unlock()
+		if shouldExit {
+			s.exitSpectate(true)
+		}
+		return
+	}
+	if s.battle == nil || !s.battle.active {
 		s.mu.Unlock()
 		return
 	}
@@ -1216,7 +1249,13 @@ func (s *GameSession) handleBattleCommandPacket(pkt *protocol.Packet) {
 		s.dispatchTeamBattleCommandLocked(pkt, b)
 		return
 	}
-	defer s.mu.Unlock()
+	var drainedSpectators []*spectateSession
+	defer func() {
+		s.mu.Unlock()
+		if len(drainedSpectators) > 0 {
+			finishSpectators(drainedSpectators, "观战的战斗已结束。")
+		}
+	}()
 
 	cmd, ok := parseBattleCommandPacket(pkt, b)
 	if !ok {
@@ -1231,7 +1270,7 @@ func (s *GameSession) handleBattleCommandPacket(pkt *protocol.Packet) {
 		b.stopAutoTurnTimer()
 		// 手动 10 字段逃跑指令、旧版单字段逃跑或 TargetID < 0 撤退指令直接结束战斗
 		if cmd.Manual || cmd.Legacy || cmd.TargetID < 0 {
-			s.finishBattle(BattleOutcomeFled)
+			drainedSpectators = s.finishBattle(BattleOutcomeFled)
 			return
 		}
 		// 3 字段 [201, side, actorID] 为取消自动战斗或回合超时通知
@@ -1314,6 +1353,10 @@ func (s *GameSession) handleBattleControlPacket(pkt *protocol.Packet) {
 		s.mu.Unlock()
 		return
 	}
+	if s.spectating != nil {
+		s.mu.Unlock()
+		return
+	}
 	if s.battle != nil && s.battle.active && s.battle.spar != nil {
 		spar := s.battle.spar
 		s.mu.Unlock()
@@ -1326,19 +1369,21 @@ func (s *GameSession) handleBattleControlPacket(pkt *protocol.Packet) {
 		tb.HandleAck(s)
 		return
 	}
-	s.handleBattleTurnAck()
+	drainedSpectators := s.handleBattleTurnAck()
 	s.mu.Unlock()
+	if len(drainedSpectators) > 0 {
+		finishSpectators(drainedSpectators, "观战的战斗已结束。")
+	}
 }
 
-func (s *GameSession) handleBattleTurnAck() {
+func (s *GameSession) handleBattleTurnAck() []*spectateSession {
 	b := s.battle
 	if b == nil || !b.active {
-		return
+		return nil
 	}
 	b.awaitingAck = false
 	if b.pendingEnd {
-		s.finishBattle(b.outcome)
-		return
+		return s.finishBattle(b.outcome)
 	}
 
 	b.round++
@@ -1346,9 +1391,11 @@ func (s *GameSession) handleBattleTurnAck() {
 	b.turnOpenedAt = time.Now()
 	s.player.State = StateWaitingCommand
 	_ = s.SendPacket(newBattleEnterTurnPacket(b.playerUnitID, b.round))
+	b.deliverEnterTurnToSpectators(b.round)
 	if b.autoBattle {
 		s.scheduleAutoBattleTurnLocked(b.round)
 	}
+	return nil
 }
 
 // getConfiguredAutoBattleSkill 获取面板勾选的自动主动技能
@@ -1434,20 +1481,22 @@ func (s *GameSession) onBattleAutoSkillUpdated(clientID int32, enabled bool) {
 	}
 }
 
-func (s *GameSession) finishBattle(outcome int8) {
+func (s *GameSession) finishBattle(outcome int8) []*spectateSession {
 	if s.battle == nil {
-		return
+		return nil
 	}
-	s.battle.stopAutoTurnTimer()
-	playerUnitID := s.battle.playerUnitID
-	enemyName := s.battle.enemyName
-	npcDef := s.battle.npcDef
-	s.battle.active = false
-	s.battle.pendingEnd = false
-	s.battle.awaitingAck = false
-	s.battle.pendingPlayerCmd = nil
-	s.battle.autoPlayerCmd = nil
-	s.battle.autoBattle = false
+	b := s.battle
+	b.stopAutoTurnTimer()
+	playerUnitID := b.playerUnitID
+	enemyName := b.enemyName
+	npcDef := b.npcDef
+	b.active = false
+	b.pendingEnd = false
+	b.awaitingAck = false
+	b.pendingPlayerCmd = nil
+	b.autoPlayerCmd = nil
+	b.autoBattle = false
+	drainedSpectators := b.drainSpectators()
 	s.battle = nil
 	if s.player != nil {
 		s.player.State = StateNone
@@ -1462,6 +1511,7 @@ func (s *GameSession) finishBattle(outcome int8) {
 	s.suppressNextBattleMapReload = true
 
 	_ = s.SendPacket(newBattleFinishPacket(playerUnitID))
+	broadcastPlayerCombatFlag(playerUnitID, false)
 
 	if outcome == BattleOutcomeVictory && npcDef != nil && npcDef.Battle != nil && s.player != nil {
 		if npcDef.Battle.WinExp > 0 {
@@ -1475,6 +1525,7 @@ func (s *GameSession) finishBattle(outcome int8) {
 
 	s.SyncVitals()
 	_ = s.SavePlayer()
+	return drainedSpectators
 }
 
 // LookupLearnedSkillLevel 查询已学技能等级

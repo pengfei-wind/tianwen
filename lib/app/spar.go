@@ -156,6 +156,7 @@ type SparBattle struct {
 	fledUnitID    int32
 	fledName      string
 	finished      bool
+	spectators    []*spectateSession
 }
 
 func lockSessionsInOrderSlice(sessions []*GameSession) []*GameSession {
@@ -256,9 +257,9 @@ func (s *GameSession) handleSparApply(targetID int32) {
 		s.mu.Unlock()
 		return
 	}
-	if s.battle != nil && s.battle.active {
+	if (s.battle != nil && s.battle.active) || s.spectating != nil {
 		s.mu.Unlock()
-		s.SendSystemNotice("正在战斗中，无法发起切磋。")
+		s.SendSystemNotice("正在战斗或观战中，无法发起切磋。")
 		return
 	}
 	if def, found := npc.GetNPC(targetID); found {
@@ -310,9 +311,9 @@ func (s *GameSession) handleSparApply(targetID int32) {
 		s.SendSystemNotice("对方当前不在线，无法切磋。")
 		return
 	}
-	if targetSession.battle != nil && targetSession.battle.active {
+	if (targetSession.battle != nil && targetSession.battle.active) || targetSession.spectating != nil {
 		targetSession.mu.Unlock()
-		s.SendSystemNotice("对方正在战斗中，请稍后再试。")
+		s.SendSystemNotice("对方正在战斗或观战中，请稍后再试。")
 		return
 	}
 	targetMapID := targetSession.player.MapID
@@ -339,6 +340,7 @@ func (s *GameSession) handleSparApply(targetID int32) {
 				followerSess.stage == StageInWorld &&
 				followerSess.player != nil &&
 				(followerSess.battle == nil || !followerSess.battle.active) &&
+				followerSess.spectating == nil &&
 				followerSess.player.MapID == fromSnap.MapID {
 				if snap, okSnap := followerSess.snapshotFromPlayer(); okSnap {
 					inviteMembers = append(inviteMembers, snap)
@@ -389,9 +391,9 @@ func (s *GameSession) handleSparAccept(inviterID int32) {
 		s.mu.Unlock()
 		return
 	}
-	if s.battle != nil && s.battle.active {
+	if (s.battle != nil && s.battle.active) || s.spectating != nil {
 		s.mu.Unlock()
-		s.SendSystemNotice("正在战斗中，无法接受切磋。")
+		s.SendSystemNotice("正在战斗或观战中，无法接受切磋。")
 		return
 	}
 	selfID := s.player.CharID
@@ -587,10 +589,10 @@ func startPvPSparBattle(host, guest *GameSession) {
 		host.SendSystemNotice("接受切磋的玩家已离开。")
 		return
 	}
-	if (host.battle != nil && host.battle.active) || (guest.battle != nil && guest.battle.active) {
+	if (host.battle != nil && host.battle.active) || host.spectating != nil || (guest.battle != nil && guest.battle.active) || guest.spectating != nil {
 		unlockSessionsInOrderSlice(locked)
-		host.SendSystemNotice("其中一方已进入战斗，无法开始切磋。")
-		guest.SendSystemNotice("其中一方已进入战斗，无法开始切磋。")
+		host.SendSystemNotice("其中一方已进入战斗或观战，无法开始切磋。")
+		guest.SendSystemNotice("其中一方已进入战斗或观战，无法开始切磋。")
 		return
 	}
 	if host.player.MapID != guest.player.MapID {
@@ -620,7 +622,7 @@ func startPvPSparBattle(host, guest *GameSession) {
 			if cs.closed.Load() || cs.stage != StageInWorld || cs.player == nil {
 				continue
 			}
-			if cs.battle != nil && cs.battle.active {
+			if (cs.battle != nil && cs.battle.active) || cs.spectating != nil {
 				continue
 			}
 			if cs.player.MapID != sharedMapID {
@@ -696,6 +698,11 @@ func startPvPSparBattle(host, guest *GameSession) {
 	}
 
 	sb.start()
+	for _, f := range allFighters {
+		if f != nil {
+			broadcastPlayerCombatFlag(f.unitID, true)
+		}
+	}
 	log.Printf("[Spar] 切磋: %s(%d,%d人) vs %s(%d,%d人)",
 		camp1[0].name, camp1[0].unitID, len(camp1), camp2[0].name, camp2[0].unitID, len(camp2))
 }
@@ -719,9 +726,9 @@ func (sb *SparBattle) start() {
 		if !sb.isActiveFighter(viewer) {
 			continue
 		}
-		out = append(out, battleOutboundPacket{viewer.session, newBattleResetPacket(viewer.unitID)})
+		out = append(out, battleOutboundPacket{dst: viewer.session, pkt: newBattleResetPacket(viewer.unitID)})
 		for _, pkt := range unitPackets {
-			out = append(out, battleOutboundPacket{viewer.session, pkt})
+			out = append(out, battleOutboundPacket{dst: viewer.session, pkt: pkt})
 		}
 	}
 
@@ -749,7 +756,7 @@ func (sb *SparBattle) start() {
 
 	for _, viewer := range sb.fighters {
 		if sb.isActiveFighter(viewer) {
-			out = append(out, battleOutboundPacket{viewer.session, newBattleEnterTurnPacket(viewer.unitID, sb.round)})
+			out = append(out, battleOutboundPacket{dst: viewer.session, pkt: newBattleEnterTurnPacket(viewer.unitID, sb.round)})
 		}
 	}
 	sb.mu.Unlock()
@@ -867,9 +874,10 @@ func (sb *SparBattle) emitAllActiveLocked(out *[]battleOutboundPacket, pkt *prot
 	}
 	for _, viewer := range sb.fighters {
 		if sb.isActiveFighter(viewer) && !viewer.session.isClosed() {
-			*out = append(*out, battleOutboundPacket{viewer.session, pkt})
+			*out = append(*out, battleOutboundPacket{dst: viewer.session, pkt: pkt})
 		}
 	}
+	appendSpectatorPacket(out, sb.spectators, pkt)
 }
 
 // ApplyToggleSkill 切磋中开启常驻开关技并同步给双方客户端
@@ -920,10 +928,14 @@ func (sb *SparBattle) queueActionWithEffectsLocked(
 			continue
 		}
 		if effPkt != nil {
-			*out = append(*out, battleOutboundPacket{viewer.session, effPkt})
+			*out = append(*out, battleOutboundPacket{dst: viewer.session, pkt: effPkt})
 		}
-		*out = append(*out, battleOutboundPacket{viewer.session, actPkt})
+		*out = append(*out, battleOutboundPacket{dst: viewer.session, pkt: actPkt})
 	}
+	if effPkt != nil {
+		appendSpectatorPacket(out, sb.spectators, effPkt)
+	}
+	appendSpectatorPacket(out, sb.spectators, actPkt)
 }
 
 func (sb *SparBattle) ReopenTurnForAutoCancel(s *GameSession) {
@@ -1062,6 +1074,7 @@ func releaseSingleSparFighter(f *sparFighter, notice string) {
 	sess.suppressNextBattleMapReload = true
 	alive := !sess.closed.Load()
 	sess.mu.Unlock()
+	broadcastPlayerCombatFlag(f.unitID, false)
 
 	if !alive {
 		return
@@ -1126,6 +1139,7 @@ func (sb *SparBattle) SubmitCommand(s *GameSession, sub *battleSubmittedCommand)
 		var endWinnerCamp int16
 		var endFledID int32
 		var endFledName string
+		appendSpectatorPacket(&out, sb.spectators, newBattleUnitFledPacket(actor.unitID))
 
 		if sb.awaitingAck && sb.allActiveAckedLocked() {
 			sb.stopAckTimerLocked()
@@ -1137,10 +1151,10 @@ func (sb *SparBattle) SubmitCommand(s *GameSession, sub *battleSubmittedCommand)
 				endFledID = sb.fledUnitID
 				endFledName = sb.fledName
 			} else {
-				out = sb.advanceNextRoundLocked()
+				out = append(out, sb.advanceNextRoundLocked()...)
 			}
 		} else if !sb.awaitingAck && !sb.pendingEnd && sb.allLivingReadyLocked() {
-			out = sb.completeRoundLocked()
+			out = append(out, sb.completeRoundLocked()...)
 		}
 		sb.mu.Unlock()
 
@@ -1732,15 +1746,16 @@ func (sb *SparBattle) advanceNextRoundLocked() []battleOutboundPacket {
 		}
 	}
 	sb.turnOpenedAt = time.Now()
-	out := make([]battleOutboundPacket, 0, len(sb.fighters))
+	out := make([]battleOutboundPacket, 0, len(sb.fighters)+len(sb.spectators))
 	for i, f := range sb.fighters {
 		if sb.isActiveFighter(f) && !f.session.isClosed() {
-			out = append(out, battleOutboundPacket{f.session, newBattleEnterTurnPacket(f.unitID, sb.round)})
+			out = append(out, battleOutboundPacket{dst: f.session, pkt: newBattleEnterTurnPacket(f.unitID, sb.round)})
 			if f.hp > 0 && f.autoBattle {
 				sb.scheduleFighterAutoTurnLocked(i, sb.round)
 			}
 		}
 	}
+	appendSpectatorEnterTurn(&out, sb.spectators, sb.round)
 	return out
 }
 
@@ -1857,6 +1872,7 @@ func (sb *SparBattle) HandleDisconnect(s *GameSession) {
 	var endWinnerCamp int16
 	var endFledID int32
 	var endFledName string
+	appendSpectatorPacket(&out, sb.spectators, newBattleUnitFledPacket(dc.unitID))
 	if sb.awaitingAck && sb.allActiveAckedLocked() {
 		sb.stopAckTimerLocked()
 		if sb.pendingEnd {
@@ -1867,10 +1883,10 @@ func (sb *SparBattle) HandleDisconnect(s *GameSession) {
 			endFledID = sb.fledUnitID
 			endFledName = sb.fledName
 		} else {
-			out = sb.advanceNextRoundLocked()
+			out = append(out, sb.advanceNextRoundLocked()...)
 		}
 	} else if !sb.awaitingAck && !sb.pendingEnd && sb.allLivingReadyLocked() {
-		out = sb.completeRoundLocked()
+		out = append(out, sb.completeRoundLocked()...)
 	}
 	sb.mu.Unlock()
 
@@ -1914,6 +1930,7 @@ func (sb *SparBattle) finishWithOutcome(winnerCamp int16, fledUnitID int32, fled
 			}
 		}
 	}
+	drainedSpectators := drainBattleSpectators(&sb.spectators)
 	sb.mu.Unlock()
 
 	locked := lockSessionsInOrderSlice(sessions)
@@ -1931,6 +1948,13 @@ func (sb *SparBattle) finishWithOutcome(winnerCamp int16, fledUnitID int32, fled
 		aliveMap[f] = !f.session.closed.Load()
 	}
 	unlockSessionsInOrderSlice(locked)
+
+	for _, f := range toRestore {
+		broadcastPlayerCombatFlag(f.unitID, false)
+	}
+	if len(drainedSpectators) > 0 {
+		finishSpectators(drainedSpectators, "观战的切磋已结束。")
+	}
 
 	for _, f := range toRestore {
 		if !aliveMap[f] || f.session == nil {

@@ -88,7 +88,7 @@ func (s *GameSession) handleMovement(pkt *protocol.Packet) {
 	)
 
 	s.mu.Lock()
-	if s.stage != StageInWorld || s.player == nil || s.scene == nil || (s.battle != nil && s.battle.active) || len(pkt.Elements) < 5 {
+	if s.stage != StageInWorld || s.player == nil || s.scene == nil || (s.battle != nil && s.battle.active) || s.spectating != nil || len(pkt.Elements) < 5 {
 		s.mu.Unlock()
 		return
 	}
@@ -264,7 +264,7 @@ func (s *GameSession) handleSceneResource(pkt *protocol.Packet) {
 	}
 
 	if subCmd, ok := pkt.GetInteger(0); ok && subCmd == 5 {
-		if (s.battle != nil && s.battle.active) || s.suppressNextBattleMapReload {
+		if (s.battle != nil && s.battle.active) || s.spectating != nil || s.suppressNextBattleMapReload {
 			s.suppressNextBattleMapReload = false
 			return
 		}

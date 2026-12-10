@@ -26,6 +26,7 @@ const (
 	battleActionClientInstant int32 = 4
 	battleActionClientFloat   int32 = 7
 	battleActionGuard         int32 = 9
+	battleActionExitSpectate  int32 = 10
 	battleActionSkill         int32 = 99
 	battleActionFlee          int32 = 201
 
@@ -41,6 +42,8 @@ const (
 	battleSubCmdEnterTurn int8 = 1
 	battleSubCmdPlayRound int8 = 2
 	battleSubCmdFinish    int8 = 4
+	battleSubCmdSpectate  int8 = 5
+	battleSubCmdUnitFled  int8 = 6
 
 	BattleOutcomeContinue int8 = 0
 	BattleOutcomeVictory  int8 = 1
@@ -190,13 +193,21 @@ type battleSubmittedCommand struct {
 
 // battleOutboundPacket 待在战场锁外发送的封包
 type battleOutboundPacket struct {
-	dst *GameSession
-	pkt *protocol.Packet
+	dst  *GameSession
+	spec *spectateSession
+	pkt  *protocol.Packet
 }
 
 func flushBattleOutboundPackets(out []battleOutboundPacket) {
 	for _, item := range out {
-		if item.dst != nil && item.pkt != nil && !item.dst.isClosed() {
+		if item.pkt == nil {
+			continue
+		}
+		if item.spec != nil {
+			item.spec.deliver(item.pkt)
+			continue
+		}
+		if item.dst != nil && !item.dst.isClosed() {
 			_ = item.dst.SendPacket(item.pkt)
 		}
 	}
@@ -1174,6 +1185,28 @@ func newBattleFinishPacket(playerID int32) *protocol.Packet {
 	return protocol.NewPacket(protocol.OpBattleControl).
 		AddByte(battleSubCmdFinish).
 		AddInt(playerID).
+		AddByte(0).
+		AddInt(0).
+		AddInt(0).
+		AddInt(0).
+		AddInt(0)
+}
+
+func newBattleSpectateEnterPacket(spectatorID int32, campID int16) *protocol.Packet {
+	return protocol.NewPacket(protocol.OpBattleControl).
+		AddByte(battleSubCmdSpectate).
+		AddInt(spectatorID).
+		AddByte(0).
+		AddInt(0).
+		AddInt(int32(campID)).
+		AddInt(0).
+		AddInt(0)
+}
+
+func newBattleUnitFledPacket(unitID int32) *protocol.Packet {
+	return protocol.NewPacket(protocol.OpBattleControl).
+		AddByte(battleSubCmdUnitFled).
+		AddInt(unitID).
 		AddByte(0).
 		AddInt(0).
 		AddInt(0).

@@ -72,6 +72,7 @@ const (
 	OpBattleEffect                 = 1059 // 战斗伤害、治疗与状态飘字
 	OpBattleInstant                = 1060 // 战斗开场状态与冷却同步
 	OpSparPacket                   = 1157 // 玩家切磋请求与应答
+	OpBattleInteract               = 1158 // 强杀与观战请求
 	OpTeamControl                  = 1023 // 组队创建、邀请、申请、离队与跟随控制
 	OpTeamRoster                   = 1026 // 队伍成员名单同步
 	OpTeamFollowMove               = 1038 // 队长移动带动跟随队员同步位移

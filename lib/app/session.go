@@ -288,6 +288,7 @@ type GameSession struct {
 	warehouseUI  warehousePanelState
 
 	battle                      *BattleSession
+	spectating                  *spectateSession
 	suppressNextBattleMapReload bool
 	hasSyncedRealmBadge         bool
 	lastSyncedRealmBadge        int8
@@ -497,6 +498,9 @@ func (s *GameSession) Dispatch(pkt *protocol.Packet) {
 	case protocol.OpSparPacket:
 		s.handleSparPacket(pkt)
 
+	case protocol.OpBattleInteract:
+		s.handleBattleInteractPacket(pkt)
+
 	case protocol.OpTeamControl:
 		s.handleTeamPacket(pkt)
 
@@ -535,6 +539,9 @@ func (s *GameSession) Close() {
 
 		var activeSpar *SparBattle
 		var activeTeamBattle *TeamBattle
+		var soloSpectators []*spectateSession
+		activeSpectating := s.spectating
+		s.spectating = nil
 		if s.battle != nil {
 			s.battle.stopAutoTurnTimer()
 			if s.battle.spar != nil {
@@ -543,9 +550,21 @@ func (s *GameSession) Close() {
 			if s.battle.team != nil {
 				activeTeamBattle = s.battle.team
 			}
+			if s.battle.spar == nil && s.battle.team == nil {
+				s.battle.active = false
+				soloSpectators = s.battle.drainSpectators()
+				s.battle = nil
+			}
 		}
 		s.mu.Unlock()
 
+		if activeSpectating != nil {
+			detachSpectateFromBattle(activeSpectating)
+			activeSpectating.exitByViewer(false)
+		}
+		if len(soloSpectators) > 0 {
+			finishSpectators(soloSpectators, "观战的战斗已结束。")
+		}
 		if activeSpar != nil {
 			activeSpar.HandleDisconnect(s)
 		}

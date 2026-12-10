@@ -9,8 +9,11 @@ import (
 )
 
 const (
-	sceneDespawnCoord int16 = 999
-	sceneAOIRange     int16 = 18
+	sceneDespawnCoord    int16 = 999
+	sceneAOIRange        int16 = 18
+	playerFlagInBattle   int32 = 0x10 // 角色战斗中头顶双剑闪烁状态位
+	playerFlagTeamLeader int32 = 0x40 // 角色为队长时头顶队旗状态位
+	playerAttrStatusFlag int32 = 33   // OpPlayerWealth 同步角色状态位掩码的属性编号
 )
 
 func absInt16(v int16) int16 {
@@ -46,6 +49,7 @@ type scenePlayerSnapshot struct {
 	WingMainID     int32
 	WingMirrorID   int32
 	WingAccentID   int32
+	InBattle       bool
 }
 
 type sceneEntry struct {
@@ -114,6 +118,26 @@ func (h *SceneBroadcastHub) UpdateRealmBadge(charID int32, badge int8) (int32, b
 		return entry.snapshot.MapID, false
 	}
 	entry.snapshot.RealmBadge = badge
+	return entry.snapshot.MapID, true
+}
+
+// UpdateInBattle 更新玩家场景战斗状态，返回所在地图及状态是否发生变化
+func (h *SceneBroadcastHub) UpdateInBattle(charID int32, inBattle bool) (int32, bool) {
+	if charID <= 0 {
+		return 0, false
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	entry, ok := h.entries[charID]
+	if !ok {
+		return 0, false
+	}
+	if entry.snapshot.InBattle == inBattle {
+		return entry.snapshot.MapID, false
+	}
+	entry.snapshot.InBattle = inBattle
 	return entry.snapshot.MapID, true
 }
 
@@ -439,7 +463,20 @@ func (s *GameSession) snapshotFromPlayer() (scenePlayerSnapshot, bool) {
 		WingMainID:     wingMainID,
 		WingMirrorID:   wingMirrorID,
 		WingAccentID:   wingAccentID,
+		InBattle:       s.battle != nil && s.battle.active,
 	}, true
+}
+
+// computeScenePlayerFlags 汇总玩家当前在场景中的头顶状态位掩码（队长、战斗中等）
+func computeScenePlayerFlags(charID int32, inBattle bool) int32 {
+	var flags int32
+	if GlobalTeamHub.Leader(charID) == charID {
+		flags |= playerFlagTeamLeader
+	}
+	if inBattle {
+		flags |= playerFlagInBattle
+	}
+	return flags
 }
 
 func newOtherPlayerAppearancePacket(p scenePlayerSnapshot) *protocol.Packet {
@@ -455,10 +492,7 @@ func newOtherPlayerAppearancePacket(p scenePlayerSnapshot) *protocol.Packet {
 	if sectCode <= 0 || sectCode > 8 {
 		sectCode = 1
 	}
-	var flags int32
-	if GlobalTeamHub.Leader(p.CharID) == p.CharID {
-		flags |= 0x40
-	}
+	flags := computeScenePlayerFlags(p.CharID, p.InBattle)
 	return protocol.NewPacket(protocol.OpOtherPlayerAppearance).
 		AddInt(p.CharID).
 		AddInt(modelID).
@@ -820,6 +854,37 @@ func newRealmBadgeUpdatePacket(charID int32, badge int8) *protocol.Packet {
 		AddInt(1).
 		AddInt(39).
 		AddInt(int32(badge))
+}
+
+// newPlayerStatusFlagsPacket 构造场景内其他玩家状态位更新包（OpCode 1017 属性 33）
+func newPlayerStatusFlagsPacket(charID, flags int32) *protocol.Packet {
+	return protocol.NewPacket(protocol.OpPlayerWealth).
+		AddByte(0).
+		AddInt(charID).
+		AddInt(1).
+		AddInt(playerAttrStatusFlag).
+		AddInt(flags)
+}
+
+// broadcastPlayerCombatFlag 在玩家进出战斗时向同地图其他玩家同步头顶双剑闪烁状态
+func broadcastPlayerCombatFlag(charID int32, inBattle bool) {
+	if charID <= 0 {
+		return
+	}
+	mapID, changed := GlobalSceneHub.UpdateInBattle(charID, inBattle)
+	if !changed || mapID <= 0 {
+		return
+	}
+	peers := GlobalSceneHub.ListOtherSessions(mapID, charID)
+	if len(peers) == 0 {
+		return
+	}
+	pkt := newPlayerStatusFlagsPacket(charID, computeScenePlayerFlags(charID, inBattle))
+	for _, peer := range peers {
+		if !peer.isClosed() {
+			_ = peer.SendPacket(pkt)
+		}
+	}
 }
 
 // syncSceneRealmBadge 实力徽章变更时向同图其他玩家广播属性 39
