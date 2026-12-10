@@ -12,6 +12,7 @@ const (
 	PotionLargeHPID  int32 = 2001002620 // 5261616 第 20 帧红色药罐，九转回春丹
 	PotionSmallMPID  int32 = 2001002622 // 5261616 第 22 帧蓝色药罐，回气丹
 	PotionLargeMPID  int32 = 2001002623 // 5261616 第 23 帧深蓝药罐，大回气丹
+	PotionReviveID   int32 = 2001003106 // 5311616 第 6 帧金色灵珠，复活丹
 
 	LegacyPotionHPID int32 = 1000001
 	LegacyPotionMPID int32 = 1000002
@@ -28,6 +29,7 @@ type PotionSpec struct {
 	Name            string
 	RestoreHP       int32
 	RestoreMP       int32
+	IsRevive        bool
 	GainCultivation int32
 	GainAura        int32
 	PriceSilver     int32
@@ -70,6 +72,14 @@ var PotionCatalog = []PotionSpec{
 		RestoreMP:   2000,
 		PriceSilver: 300,
 		Description: "高纯聚灵宝丹，使用后恢复 2000 点法力",
+	},
+	{
+		TemplateID:  PotionReviveID,
+		Name:        "复活丹",
+		RestoreHP:   400,
+		IsRevive:    true,
+		PriceSilver: 1500,
+		Description: "起死回生之仙丹，战斗中可复活倒地队友或宠物并恢复 400 点气血与一半法力",
 	},
 }
 
@@ -156,7 +166,9 @@ func FormatPotionDetailDescription(spec *PotionSpec, count int32) string {
 		spec.Name,
 		"*9位置：*0随身",
 	}
-	if spec.RestoreHP > 0 {
+	if spec.IsRevive {
+		lines = append(lines, fmt.Sprintf("*9功效：*2战斗中复活目标并恢复气血 +%d", spec.RestoreHP))
+	} else if spec.RestoreHP > 0 {
 		lines = append(lines, fmt.Sprintf("*9功效：*2恢复气血 +%d", spec.RestoreHP))
 	}
 	if spec.RestoreMP > 0 {

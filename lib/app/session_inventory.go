@@ -84,8 +84,14 @@ func (s *GameSession) sendItemSyncPacket(item *Item, slot int8, gridSlot int16) 
 	userRule := int16(0)
 	if !isEquip && item.Type == ItemTypeConsumable {
 		userRule = 3140
-		if spec, ok := config.GetPotionSpec(item.TemplateID); ok && spec != nil && spec.RestoreHP <= 0 && spec.RestoreMP <= 0 && (spec.GainCultivation > 0 || spec.GainAura > 0) {
+		if item.TemplateID == StatRespecPillTemplateID {
 			userRule = 1140
+		} else if spec, ok := config.GetPotionSpec(item.TemplateID); ok && spec != nil {
+			if spec.IsRevive {
+				userRule = 2140
+			} else if spec.RestoreHP <= 0 && spec.RestoreMP <= 0 && (spec.GainCultivation > 0 || spec.GainAura > 0) {
+				userRule = 1140
+			}
 		}
 	}
 	pkt.AddShort(userRule) // 使用规则（红蓝药 3140 战内外通用，修为灵气类 1140 仅战外背包可用）
@@ -102,8 +108,11 @@ func (s *GameSession) sendItemSyncPacket(item *Item, slot int8, gridSlot int16) 
 			syncSect = 0
 		}
 		reqPro = int32(syncSect)
+	} else if userRule/1000 == 2 || userRule/1000 == 3 {
+		// 客户端战斗道具栏按 ba.b(reqPro, 门派) 过滤，末位为 9 表示全门派通用
+		reqPro = 9
 	}
-	pkt.AddInt(reqPro) // 门派限制（非装备为 0）
+	pkt.AddInt(reqPro) // 门派限制（战斗可用消耗品为 9，其余非装备为 0）
 	pkt.AddByte(0)
 	pkt.AddInt(0)
 	pkt.AddInt(0)
@@ -830,14 +839,19 @@ func (s *GameSession) handleUseConsumableItem(instanceID int64) {
 	}
 	if item, _, ok := s.player.FindBagItem(instanceID); ok && item != nil &&
 		item.Type == ItemTypeConsumable && item.Slot == EquipSlotNone &&
-		(item.InstanceID == instanceID || int32(item.InstanceID) == int32(instanceID)) &&
-		config.IsCurrencyConsumable(item.TemplateID) {
-		totalCount := s.player.CountBagConsumableByTemplate(item.TemplateID)
-		if totalCount > 1 {
-			s.synthUI.pendingDialog = synthDialogNone
-			s.synthUI.pendingBatchConsumableID = item.InstanceID
-			s.openBatchConsumableDialog(item, totalCount)
+		(item.InstanceID == instanceID || int32(item.InstanceID) == int32(instanceID)) {
+		if item.TemplateID == StatRespecPillTemplateID {
+			s.useStatRespecPill(item.InstanceID)
 			return
+		}
+		if config.IsCurrencyConsumable(item.TemplateID) {
+			totalCount := s.player.CountBagConsumableByTemplate(item.TemplateID)
+			if totalCount > 1 {
+				s.synthUI.pendingDialog = synthDialogNone
+				s.synthUI.pendingBatchConsumableID = item.InstanceID
+				s.openBatchConsumableDialog(item, totalCount)
+				return
+			}
 		}
 	}
 	s.applyBagConsumableUse(instanceID, 1)

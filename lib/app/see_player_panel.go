@@ -903,14 +903,36 @@ func formatSeePlayerPetDetailText(target *Player) string {
 	if target == nil {
 		return ""
 	}
+	target.RecalculatePetStats()
 	cult := target.PetCultivations
 	ms := target.EnsureMohun()
 	lines := []string{
 		fmt.Sprintf("*9【%s】宠物与修炼详情", target.Name),
-		"*9出战宠物：*0暂无出战宠物",
+	}
+	if activePet := target.ActivePet(); activePet != nil {
+		st := activePet.TotalStats
+		lines = append(lines,
+			fmt.Sprintf("*9出战宠物：*6%s（%d级）", activePet.Name, activePet.Level),
+			fmt.Sprintf("*9气血：*2%d / %d", activePet.HP, activePet.MaxHP),
+			fmt.Sprintf("*9物攻 / 法攻：*0%d / %d", st.PhysAtk, st.MagAtk),
+			fmt.Sprintf("*9物防 / 法防：*0%d / %d", st.PhysDef, st.MagDef),
+		)
+	} else if len(target.Pets) > 0 && target.Pets[0] != nil {
+		pet := target.Pets[0]
+		st := pet.TotalStats
+		lines = append(lines,
+			fmt.Sprintf("*9携带宠物：*0%s（休息中，%d级）", pet.Name, pet.Level),
+			fmt.Sprintf("*9气血：*2%d / %d", pet.HP, pet.MaxHP),
+			fmt.Sprintf("*9物攻 / 法攻：*0%d / %d", st.PhysAtk, st.MagAtk),
+			fmt.Sprintf("*9物防 / 法防：*0%d / %d", st.PhysDef, st.MagDef),
+		)
+	} else {
+		lines = append(lines, "*9出战宠物：*0暂无出战宠物")
+	}
+	lines = append(lines,
 		fmt.Sprintf("*9宠物修炼：*0攻法%d级  物防%d级  法防%d级  抗封%d级", cult.AttackLevel, cult.DefenseLevel, cult.MagDefLevel, cult.SealResLevel),
 		"*9宠物魔魂装配：",
-	}
+	)
 	equippedCount := 0
 	for i := 0; i < MohunEquipSlotCount; i++ {
 		orb := ms.PetEquipped[i]
@@ -998,6 +1020,7 @@ func (s *GameSession) populatePetMountSharedView(ids petMountWidgetIDs, target *
 		return
 	}
 
+	target.RecalculatePetStats()
 	ms := target.EnsureMohun()
 	petMohunCount := 0
 	for _, orb := range ms.PetEquipped {
@@ -1006,19 +1029,69 @@ func (s *GameSession) populatePetMountSharedView(ids petMountWidgetIDs, target *
 		}
 	}
 	cult := target.PetCultivations
-	s.sendSeePlayerText(ids.Avatar, "9宠物")
-	s.sendSeePlayerText(ids.Info1, "*9出战宠物：*0暂无出战")
-	s.sendSeePlayerText(ids.Info2, fmt.Sprintf("*9宠物魔魂：*6%d / %d 颗", petMohunCount, MohunEquipSlotCount))
-	s.sendSeePlayerText(ids.Info3, fmt.Sprintf("*9宠物修炼：*0攻%d 防%d 法%d 抗%d", cult.AttackLevel, cult.DefenseLevel, cult.MagDefLevel, cult.SealResLevel))
 	s.sendSeePlayerText(ids.Col1, "9宠物")
 	s.sendSeePlayerText(ids.Col2, "9状态")
 	s.sendSeePlayerText(ids.Col3, "9魔魂/修炼")
-	row := []string{
-		fmt.Sprintf("0出战宠物栏@%d@1", seePlayerEquipClickUpID),
-		fmt.Sprintf("0未出战@%d@1", seePlayerEquipClickUpID),
-		fmt.Sprintf("6魔魂%d颗@%d@1", petMohunCount, seePlayerEquipClickUpID),
+
+	if len(target.Pets) == 0 {
+		s.sendSeePlayerText(ids.Avatar, "9宠物")
+		s.sendSeePlayerText(ids.Info1, "*9出战宠物：*0暂无出战")
+		s.sendSeePlayerText(ids.Info2, fmt.Sprintf("*9宠物魔魂：*6%d / %d 颗", petMohunCount, MohunEquipSlotCount))
+		s.sendSeePlayerText(ids.Info3, fmt.Sprintf("*9宠物修炼：*0攻%d 防%d 法%d 抗%d", cult.AttackLevel, cult.DefenseLevel, cult.MagDefLevel, cult.SealResLevel))
+		row := []string{
+			fmt.Sprintf("0出战宠物栏@%d@1", seePlayerEquipClickUpID),
+			fmt.Sprintf("0未出战@%d@1", seePlayerEquipClickUpID),
+			fmt.Sprintf("6魔魂%d颗@%d@1", petMohunCount, seePlayerEquipClickUpID),
+		}
+		s.sendSeePlayerText(ids.Table, strings.Join(row, "_@"))
+		return
 	}
-	s.sendSeePlayerText(ids.Table, strings.Join(row, "_@"))
+
+	activePet := target.ActivePet()
+	displayPet := activePet
+	if displayPet == nil {
+		displayPet = target.Pets[0]
+	}
+	if displayPet != nil && displayPet.ModelID > 0 {
+		s.sendSeePlayerText(ids.Avatar, fmt.Sprintf("^%d@0@0@0", displayPet.ModelID))
+	} else {
+		s.sendSeePlayerText(ids.Avatar, "9宠物")
+	}
+	if activePet != nil {
+		s.sendSeePlayerText(ids.Info1, fmt.Sprintf("*9出战宠物：*6%s", activePet.Name))
+	} else {
+		s.sendSeePlayerText(ids.Info1, "*9出战宠物：*0休息中")
+	}
+	s.sendSeePlayerText(ids.Info2, fmt.Sprintf("*9宠物魔魂：*6%d / %d 颗", petMohunCount, MohunEquipSlotCount))
+	if displayPet != nil {
+		s.sendSeePlayerText(ids.Info3, fmt.Sprintf("*9气血/攻击：*0%d / %d", displayPet.MaxHP, displayPet.TotalStats.PhysAtk))
+	} else {
+		s.sendSeePlayerText(ids.Info3, fmt.Sprintf("*9宠物修炼：*0攻%d 防%d 法%d 抗%d", cult.AttackLevel, cult.DefenseLevel, cult.MagDefLevel, cult.SealResLevel))
+	}
+
+	limit := len(target.Pets)
+	if limit > petMountMaxVisibleRows {
+		limit = petMountMaxVisibleRows
+	}
+	cells := make([]string, 0, limit*petMountTableCols)
+	for i := 0; i < limit; i++ {
+		pet := target.Pets[i]
+		if pet == nil {
+			continue
+		}
+		colorDigit := "0"
+		stateLabel := "休息"
+		if pet.Active {
+			colorDigit = "6"
+			stateLabel = "出战"
+		}
+		cells = append(cells,
+			fmt.Sprintf("%s%s@%d@%d", colorDigit, pet.Name, seePlayerEquipClickUpID, i+1),
+			fmt.Sprintf("%s%s@%d@%d", colorDigit, stateLabel, seePlayerEquipClickUpID, i+1),
+			fmt.Sprintf("6魔魂%d颗@%d@%d", petMohunCount, seePlayerEquipClickUpID, i+1),
+		)
+	}
+	s.sendSeePlayerText(ids.Table, strings.Join(cells, "_@"))
 }
 
 func (s *GameSession) refreshSeePlayerView(target *Player) {
@@ -1474,6 +1547,38 @@ func (s *GameSession) toggleOwnMountRiding(selectedIdx int) {
 	s.openOwnPetMountView(petMountTabMountIdx, false)
 }
 
+func (s *GameSession) toggleOwnPetActive(selectedIdx int) {
+	if s.player == nil {
+		return
+	}
+	s.player.mu.RLock()
+	pets := append([]*Pet(nil), s.player.Pets...)
+	s.player.mu.RUnlock()
+	if len(pets) == 0 {
+		s.SendFloatingNotice("当前暂未拥有宠物")
+		return
+	}
+	if selectedIdx < 0 || selectedIdx >= len(pets) {
+		selectedIdx = 0
+	}
+	chosen := pets[selectedIdx]
+	if chosen == nil {
+		return
+	}
+	pet, changed := s.player.SetActivePet(chosen.ID, !chosen.Active)
+	if !changed || pet == nil {
+		return
+	}
+	s.sendPlayerPets()
+	_ = s.SavePlayer()
+	if pet.Active {
+		s.SendFloatingNotice(fmt.Sprintf("已出战宠物【%s】", pet.Name))
+	} else {
+		s.SendFloatingNotice(fmt.Sprintf("已召回宠物【%s】休息", pet.Name))
+	}
+	s.openOwnPetMountView(petMountTabPetIdx, false)
+}
+
 func (s *GameSession) handlePetMountUIForm(pkt *protocol.Packet, subCmd, resourceID, extra int32) {
 	if s.player == nil {
 		return
@@ -1505,7 +1610,11 @@ func (s *GameSession) handlePetMountUIForm(pkt *protocol.Packet, subCmd, resourc
 	case PetMountBtnDetail:
 		s.openOwnPetMountView(st.ownTab, true)
 	case PetMountBtnRide:
-		s.toggleOwnMountRiding(st.selectedIndex)
+		if st.ownTab == petMountTabPetIdx {
+			s.toggleOwnPetActive(st.selectedIndex)
+		} else {
+			s.toggleOwnMountRiding(st.selectedIndex)
+		}
 	}
 }
 

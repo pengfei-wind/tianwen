@@ -344,6 +344,7 @@ type Player struct {
 
 	Mounts       []*Mount
 	CurrentMount *Mount
+	Pets         []*Pet
 	Soul         *MartialSoul
 	Mohun        *MohunSystem
 	Wing         *Wing
@@ -591,6 +592,7 @@ func (p *Player) RecalculateStats() {
 	if p.SP > p.TotalStats.MaxSP {
 		p.SP = p.TotalStats.MaxSP
 	}
+	p.recalculatePetsLocked()
 }
 
 // GetTotalStats 返回角色当前总战斗属性

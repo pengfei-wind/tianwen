@@ -255,6 +255,21 @@ func (st *warehousePanelState) reset() {
 	*st = warehousePanelState{}
 }
 
+// bulkAllocPanelState 批量加点界面状态与输入框缓存
+type bulkAllocPanelState struct {
+	pageOpen      bool
+	pendingInputs [5]string
+}
+
+func (st *bulkAllocPanelState) close() {
+	st.pageOpen = false
+	st.pendingInputs = [5]string{}
+}
+
+func (st *bulkAllocPanelState) reset() {
+	st.close()
+}
+
 // GameSession 单个客户端 TCP 会话
 type GameSession struct {
 	id                uint64
@@ -286,6 +301,7 @@ type GameSession struct {
 	synthUI      synthPanelState
 	shopConfirm  shopConfirmState
 	warehouseUI  warehousePanelState
+	bulkAllocUI  bulkAllocPanelState
 
 	battle                      *BattleSession
 	spectating                  *spectateSession
@@ -306,6 +322,7 @@ func (s *GameSession) closeMutuallyExclusivePanels() {
 	s.clearMohunInspectState()
 	s.clearPetMountOwnState()
 	s.warehouseUI.reset()
+	s.bulkAllocUI.close()
 	s.clearSilverFallbackConfirm()
 }
 
@@ -489,6 +506,9 @@ func (s *GameSession) Dispatch(pkt *protocol.Packet) {
 	case protocol.OpMaterialSynth:
 		s.handleMaterialSynth(pkt)
 
+	case protocol.OpStatRespec:
+		s.handleStatRespec(pkt)
+
 	case protocol.OpBattleControl:
 		s.handleBattleControlPacket(pkt)
 
@@ -504,8 +524,14 @@ func (s *GameSession) Dispatch(pkt *protocol.Packet) {
 	case protocol.OpTeamControl:
 		s.handleTeamPacket(pkt)
 
-	case protocol.OpPetData, protocol.OpPetControl:
-		// 宠物系统暂未开放，忽略请求
+	case protocol.OpPetData:
+		s.handlePetDataPacket(pkt)
+
+	case protocol.OpPetControl:
+		s.handlePetControlPacket(pkt)
+
+	case protocol.OpPetAttr:
+		s.handlePetDataPacket(pkt)
 
 	case protocol.OpMallPacket:
 		s.handleMallPacket(pkt)

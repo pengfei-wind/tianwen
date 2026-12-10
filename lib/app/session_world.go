@@ -586,6 +586,9 @@ func (s *GameSession) sendCharacterAttributesPanel() {
 	for _, tabStr := range tabStrings {
 		uiResp.AddString(tabStr)
 	}
+	uiResp.AddInt(8021)
+	uiResp.AddShort(1)
+	uiResp.AddString(headerText)
 	_ = s.SendPacket(uiResp)
 }
 

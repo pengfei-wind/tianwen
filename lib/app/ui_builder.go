@@ -11,6 +11,7 @@ import (
 const (
 	uiWidgetLabel    byte = 2
 	uiWidgetPanel    byte = 4
+	uiWidgetTextBox  byte = 7
 	uiWidgetRichText byte = 11
 	uiWidgetTable    byte = 12
 	uiFlagVisible    byte = 8
@@ -119,6 +120,15 @@ func writeUILabel(buf *bytes.Buffer, id int32, up, down, left, right int8, x, y,
 	_ = buf.WriteByte(0)
 	_ = buf.WriteByte(0)
 	_ = buf.WriteByte(0)
+}
+
+func writeUITextBox(buf *bytes.Buffer, id int32, up, down, left, right int8, x, y, w, h int16, flags, maxLen, modeFlags byte) {
+	writeI32(buf, id)
+	_ = buf.WriteByte(uiWidgetTextBox)
+	writeUIGeometry(buf, up, down, left, right, x, y, w, h, 0, -1, -1, flags)
+	_ = buf.WriteByte(maxLen)
+	writeJavaUTF(buf, "")
+	_ = buf.WriteByte(modeFlags)
 }
 
 func writeUIRichText(buf *bytes.Buffer, id int32, x, y, w, h int16, flags byte, text string) {

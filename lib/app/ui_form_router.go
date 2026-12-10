@@ -30,6 +30,10 @@ func (s *GameSession) handleUIForm(pkt *protocol.Packet) {
 		s.handleUIFormClose(resourceID)
 		return
 	}
+	if subCmd == 9 {
+		s.handleBulkAllocTextBatch(pkt)
+		return
+	}
 	if s.handleUIFormMenuOpen(pkt, resourceID, extra) {
 		return
 	}
@@ -61,6 +65,8 @@ func (s *GameSession) handleUIFormClose(resourceID int32) {
 	case SeePlayerFormID, SeePlayerFormBase:
 		s.seePlayerUI.close()
 		s.clearMohunInspectState()
+	case BulkAllocFormID, BulkAllocFormBase:
+		s.bulkAllocUI.close()
 	default:
 		s.skillUI.close()
 	}
@@ -97,6 +103,12 @@ func (s *GameSession) handleUIFormMenuOpen(pkt *protocol.Packet, resourceID, ext
 			tab = petMountTabMountIdx
 		}
 		s.OpenPetMountPanel(tab)
+	case StatRespecMenuResource:
+		s.closeTransientMenuPanels()
+		s.OpenStatRespecPanel()
+	case BulkAllocFormBase:
+		s.closeTransientMenuPanels()
+		s.OpenBulkAllocPanel()
 	case SeePlayerFormBase:
 		s.closeTransientMenuPanels()
 		s.OpenSeePlayerPanel(extra, extractSeePlayerTargetName(pkt, extra))
@@ -131,6 +143,8 @@ func (s *GameSession) dispatchUIFormByResource(pkt *protocol.Packet, subCmd, res
 	switch {
 	case isSeePlayerFormResource(resourceID):
 		s.handleSeePlayerUIForm(pkt, subCmd, resourceID, extra)
+	case isBulkAllocFormResource(resourceID):
+		s.handleBulkAllocUIForm(pkt, subCmd, resourceID, extra)
 	case isGiftFormResource(resourceID):
 		s.handleGiftUIForm(pkt, subCmd, resourceID, extra)
 	case isPetMountFormResource(resourceID):
@@ -167,6 +181,8 @@ func (s *GameSession) dispatchUIFormByActivePanel(pkt *protocol.Packet, subCmd, 
 	switch {
 	case s.seePlayerUI.pageOpen && !s.mohunUI.pageOpen && !s.isPetMountOwnOpen():
 		s.handleSeePlayerUIForm(pkt, subCmd, resourceID, extra)
+	case s.bulkAllocUI.pageOpen:
+		s.handleBulkAllocUIForm(pkt, subCmd, resourceID, extra)
 	case s.giftUI.pageOpen && !s.mohunUI.pageOpen && !s.isPetMountOwnOpen():
 		s.handleGiftUIForm(pkt, subCmd, resourceID, extra)
 	case s.isPetMountOwnOpen():

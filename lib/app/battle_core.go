@@ -24,12 +24,14 @@ const (
 	battleActionDefend        int32 = 2
 	battleActionUseItem       int32 = 3
 	battleActionClientInstant int32 = 4
+	battleActionClientFlee    int32 = 6
 	battleActionClientFloat   int32 = 7
 	battleActionGuard         int32 = 9
 	battleActionExitSpectate  int32 = 10
 	battleActionSkill         int32 = 99
 	battleActionFlee          int32 = 201
 
+	battleEffectRevive    int32 = 7
 	battleEffectCurrentHP int32 = 22
 	battleEffectCurrentMP int32 = 31
 	battleEffectMaxMP     int32 = 32
@@ -179,16 +181,158 @@ type BattleEffect struct {
 	Trailing   int32  // 尾部标志（通常为 1）
 }
 
+// battlePetCombatant 战场中的参战宠物状态
+type battlePetCombatant struct {
+	ID            int32
+	OwnerID       int32
+	Name          string
+	ModelID       int32
+	Level         int16
+	Camp          int16
+	Position      int16
+	HP            int32
+	MaxHP         int32
+	MP            int32
+	MaxMP         int32
+	Stats         CombatStats
+	Buffs         []ActiveBuff
+	defending     bool
+	guardTargetID int32
+}
+
+// newBattlePetCombatantFromPlayer 从玩家当前出战宠物构造参战实体，无出战宠物返回 nil
+func newBattlePetCombatantFromPlayer(p *Player, camp, ownerPos int16, fullHP bool) *battlePetCombatant {
+	if p == nil {
+		return nil
+	}
+	pet := p.ActivePet()
+	if pet == nil {
+		return nil
+	}
+	p.RecalculatePetStats()
+
+	p.mu.RLock()
+	active := p.activePetLocked()
+	if active == nil {
+		p.mu.RUnlock()
+		return nil
+	}
+	hp := active.HP
+	maxHP := active.MaxHP
+	mp := active.MP
+	maxMP := active.MaxMP
+	if fullHP || hp <= 0 {
+		hp = maxHP
+		mp = maxMP
+	}
+	if hp > maxHP {
+		hp = maxHP
+	}
+	if mp > maxMP {
+		mp = maxMP
+	}
+	pos := ownerPos + 5
+	if pos < 6 {
+		pos = 6
+	}
+	unit := &battlePetCombatant{
+		ID:       active.ID,
+		OwnerID:  p.CharID,
+		Name:     active.Name,
+		ModelID:  active.ModelID,
+		Level:    active.Level,
+		Camp:     camp,
+		Position: pos,
+		HP:       hp,
+		MaxHP:    maxHP,
+		MP:       mp,
+		MaxMP:    maxMP,
+		Stats:    active.TotalStats,
+	}
+	p.mu.RUnlock()
+	return unit
+}
+
+// buildPetConfigBattleStats 将宠物当前属性（含宠物魔魂加成）转为战斗公式输入结构
+func buildPetConfigBattleStats(pet *battlePetCombatant, isMagical bool) config.BattleStats {
+	if pet == nil {
+		return config.BattleStats{}
+	}
+	snap := battleCombatantStats{
+		UnitID:           pet.ID,
+		Level:            pet.Level,
+		HP:               pet.HP,
+		MaxHP:            pet.MaxHP,
+		MP:               pet.MP,
+		MaxMP:            pet.MaxMP,
+		PhysAtk:          pet.Stats.PhysAtk,
+		MagAtk:           pet.Stats.MagAtk,
+		PhysDef:          pet.Stats.PhysDef,
+		MagDef:           pet.Stats.MagDef,
+		PhysCrit:         pet.Stats.PhysCrit,
+		MagCrit:          pet.Stats.MagCrit,
+		CritDamage:       pet.Stats.CritDamage,
+		PhysCritResist:   pet.Stats.PhysCritResist,
+		MagCritResist:    pet.Stats.MagCritResist,
+		DamageBonus:      pet.Stats.DamageBonus,
+		PhysDamageBonus:  pet.Stats.PhysDamageBonus,
+		MagDamageBonus:   pet.Stats.MagDamageBonus,
+		DamageReduce:     pet.Stats.DamageReduce,
+		PhysDamageReduce: pet.Stats.PhysDamageReduce,
+		MagDamageReduce:  pet.Stats.MagDamageReduce,
+		PhysFlatDamage:   pet.Stats.PhysFlatDamage,
+		MagFlatDamage:    pet.Stats.MagFlatDamage,
+	}
+	return buildConfigBattleStats(snap, pet.Buffs, isMagical)
+}
+
+// calcPetPvENormalAttackDamage 计算宠物对 PvE 怪物的普通攻击伤害
+func calcPetPvENormalAttackDamage(pet *battlePetCombatant, enemy *BattleEnemyCombatant) int32 {
+	if pet == nil {
+		return defaultBattlePlayerHitDamage
+	}
+	buffed := buildPetConfigBattleStats(pet, false)
+	return calcPvENormalAttackDamage(buffed, pet.Level, pet.Stats.PhysFlatDamage, enemy)
+}
+
+// newBattlePetCombatantPacket 构造宠物参战封包（OpCode 1048，combatantType=2，controlMarker=101）
+func newBattlePetCombatantPacket(pet *battlePetCombatant) *protocol.Packet {
+	if pet == nil {
+		return nil
+	}
+	modelID := pet.ModelID
+	if modelID <= 0 {
+		modelID = DefaultPetModelID
+	}
+	return newBattleCombatantPacket(
+		pet.OwnerID,
+		modelID,
+		pet.Level,
+		0,
+		pet.Camp,
+		pet.HP,
+		pet.MaxHP,
+		pet.MP,
+		pet.MaxMP,
+		pet.ID,
+		pet.Name,
+		0,
+		2,
+		pet.Position,
+	)
+}
+
 // battleSubmittedCommand 同步战场（切磋/组队战）中已解析的玩家回合指令
 type battleSubmittedCommand struct {
-	cmd       BattleCommand
-	logic     *config.SkillLogic
-	skillName string
-	skillLvl  int16
-	itemHeal  int32
-	itemMana  int32
-	itemName  string
-	isAuto    bool
+	cmd          BattleCommand
+	logic        *config.SkillLogic
+	skillName    string
+	skillLvl     int16
+	itemHeal     int32
+	itemMana     int32
+	itemName     string
+	itemIsRevive bool
+	isAuto       bool
 }
 
 // battleOutboundPacket 待在战场锁外发送的封包
@@ -861,6 +1005,45 @@ func healingBattleEffect(targetID, heal int32) BattleEffect {
 	}
 }
 
+// reviveBattleEffect 构造客户端倒地复活飘字与起身效果（EffectType = 7）
+func reviveBattleEffect(targetID, heal int32) BattleEffect {
+	return BattleEffect{
+		EntityID:   targetID,
+		Display:    0,
+		Code:       0,
+		EffectType: battleEffectRevive,
+		Delta:      heal,
+		Text:       fmt.Sprintf("+%d", heal),
+		Trailing:   1,
+	}
+}
+
+// isBattleFleeAction 判断是否为客户端或兼容测试提交的撤退指令
+func isBattleFleeAction(action int32) bool {
+	return action == battleActionClientFlee || action == battleActionFlee
+}
+
+// calcGuardShareDamage 计算护卫者需要承担的 30% 伤害
+func calcGuardShareDamage(rawDamage int32) int32 {
+	if rawDamage <= 0 {
+		return 1
+	}
+	share := int32(math.Round(float64(rawDamage) * 0.30))
+	if share < 1 {
+		share = 1
+	}
+	return share
+}
+
+// isReviveConsumable 判断物品是否为战斗复活道具
+func isReviveConsumable(item *Item) bool {
+	if item == nil {
+		return false
+	}
+	spec, ok := config.GetPotionSpec(item.TemplateID)
+	return ok && spec != nil && spec.IsRevive
+}
+
 func manaRestoreBattleEffect(targetID, amount int32) BattleEffect {
 	return BattleEffect{
 		EntityID:   targetID,
@@ -925,8 +1108,45 @@ func resolveBattleConsumableEffects(item *Item) (healAmount, manaAmount int32) {
 }
 
 func applyConsumableRestoreEffects(targetID int32, hp *int32, maxHP int32, mp *int32, maxMP int32, itemHeal, itemMana int32) []BattleEffect {
+	return applyConsumableReviveOrRestoreEffects(targetID, hp, maxHP, mp, maxMP, itemHeal, itemMana, false)
+}
+
+// applyConsumableReviveOrRestoreEffects 根据道具类型执行战斗内复活或回血回蓝结算
+func applyConsumableReviveOrRestoreEffects(targetID int32, hp *int32, maxHP int32, mp *int32, maxMP int32, itemHeal, itemMana int32, isRevive bool) []BattleEffect {
 	if itemHeal <= 0 && itemMana <= 0 {
 		itemHeal = defaultBattleHealAmount
+	}
+	if isRevive {
+		if *hp <= 0 {
+			heal := itemHeal
+			if maxHP > 0 && heal > maxHP {
+				heal = maxHP
+			}
+			if heal < 1 {
+				heal = 1
+			}
+			*hp = heal
+			effects := make([]BattleEffect, 0, 2)
+			effects = append(effects, reviveBattleEffect(targetID, heal))
+			if mp != nil && maxMP > 0 {
+				halfMP := maxMP / 2
+				if halfMP > 0 {
+					mana := applyBattleHealToHP(mp, maxMP, halfMP)
+					if mana > 0 {
+						effects = append(effects, manaRestoreBattleEffect(targetID, mana))
+					}
+				}
+			}
+			return effects
+		}
+		if itemHeal > 0 {
+			heal := applyBattleHealToHP(hp, maxHP, itemHeal)
+			return []BattleEffect{healingBattleEffect(targetID, heal)}
+		}
+		return []BattleEffect{textBattleEffect(targetID, "目标未倒地")}
+	}
+	if *hp <= 0 {
+		return []BattleEffect{textBattleEffect(targetID, "目标已倒地")}
 	}
 	effects := make([]BattleEffect, 0, 2)
 	if itemHeal > 0 {
@@ -1099,6 +1319,89 @@ func defendBattleEffect(targetID int32, spGain int16) BattleEffect {
 	}
 }
 
+// guardTextBattleEffect 护卫飘字效果，使用 SP 类型 33 仅浮现文字而不触发 0 伤害数字
+func guardTextBattleEffect(targetID int32) BattleEffect {
+	return BattleEffect{
+		EntityID:   targetID,
+		Display:    0,
+		Code:       battleNormalEffectCode,
+		EffectType: battleEffectCurrentSP,
+		Delta:      0,
+		Text:       "护卫",
+		Trailing:   0,
+	}
+}
+
+// guardBlockBattleEffects 构造护卫者冲至被护卫者身前格挡的效果列表
+// 目标条目使用 0 血量复活动作码触发客户端冲锋位移动画，并由瞬时动作类型立即释放双方忙碌锁，
+// 使紧随其后的敌方攻击无需等待 800ms 即可在同帧冲锋碰撞并结算双份受击
+func guardBlockBattleEffects(guardID, targetID int32) []BattleEffect {
+	return []BattleEffect{
+		{
+			EntityID:   targetID,
+			Display:    0,
+			Code:       battleNormalEffectCode,
+			EffectType: battleEffectRevive,
+			Delta:      0,
+			Text:       "",
+			Trailing:   0,
+		},
+		guardTextBattleEffect(guardID),
+	}
+}
+
+// resolveGuardedAttackVisuals 将触发护卫分摊的普攻动作转为技能近身冲锋编码，使客户端同步展示目标与护卫者的双份受击与扣血
+func resolveGuardedAttackVisuals(actionType, attackerEffect int32) (int32, int32) {
+	if actionType == battleActionNormal {
+		if attackerEffect == 0 {
+			return battleActionSkill, 2
+		}
+		return battleActionSkill, attackerEffect
+	}
+	return actionType, attackerEffect
+}
+
+// collectSkillHitTargetSet 收集本次攻击命中的所有去重目标单位编号
+func collectSkillHitTargetSet(hits []config.SkillHitResult, fallbackTargetID int32) map[int32]bool {
+	set := make(map[int32]bool, len(hits))
+	for _, hit := range hits {
+		if hit.IsHeal {
+			continue
+		}
+		tid := hit.TargetID
+		if tid == 0 {
+			tid = fallbackTargetID
+		}
+		if tid != 0 {
+			set[tid] = true
+		}
+	}
+	return set
+}
+
+// isGroupSkillAttack 判断本次技能攻击是否属于群体攻击
+func isGroupSkillAttack(logic *config.SkillLogic, hitTargets map[int32]bool) bool {
+	if len(hitTargets) > 1 {
+		return true
+	}
+	if logic == nil {
+		return false
+	}
+	return logic.TargetMode == config.SkillTargetMulti || logic.TargetMode == config.SkillTargetAll
+}
+
+// canGuardApplyToHit 判断指定护卫者是否可对本次受击触发护卫
+// 群体攻击若已直接命中护卫者自身则无法护卫，其余情况均可正常护卫
+func canGuardApplyToHit(isGroupAttack bool, hitTargets map[int32]bool, guardID int32) bool {
+	if guardID <= 0 {
+		return false
+	}
+	if isGroupAttack && hitTargets[guardID] {
+		return false
+	}
+	return true
+}
+
 func actionMarkerBattleEffect(targetID int32) BattleEffect {
 	return BattleEffect{
 		EntityID:   targetID,
@@ -1248,7 +1551,9 @@ func newBattleCombatantPacket(
 ) *protocol.Packet {
 	controlMarker := int8(1)
 	if combatantType == 2 {
-		controlMarker = 102
+		// 参战宠物的状态标志需大于 99 以禁止手动捕捉，同时避免对 100 取模等于 2，
+		// 防止勾选“捕捉宝宝”时客户端将出战宠物误判为野生宝宝而改发自动捕捉包
+		controlMarker = 101
 	}
 	return protocol.NewPacket(protocol.OpBattleUnit).
 		AddInt(entityID).
@@ -1421,6 +1726,7 @@ func (s *GameSession) buildBattleSubmittedCommandLocked(cmd BattleCommand) *batt
 				s.syncConsumedBagItem(item, remaining, gridSlot)
 				sub.itemName = item.Name
 				sub.itemHeal, sub.itemMana = resolveBattleConsumableEffects(item)
+				sub.itemIsRevive = isReviveConsumable(item)
 			}
 		}
 	}
@@ -1447,7 +1753,13 @@ func (st *battleAutoSkillState) recordClientSelection(cmd BattleCommand) {
 			st.autoSkillCleared = false
 		} else if (cmd.Action == battleActionNormal || cmd.Action == 0) && st.lastAutoClientAction == battleActionSkill {
 			st.autoSkillCleared = true
+		} else if cmd.Action == battleActionDefend {
+			st.autoSkillCleared = false
 		}
+	} else if !st.hasAutoClientCmd && cmd.Action == battleActionSkill && cmd.SkillID > 0 {
+		// 首次收到客户端自动设置窗口显式选定的技能时，不被战前或面板残余清空标记覆盖
+		st.preferPanelAutoSkill = false
+		st.autoSkillCleared = false
 	}
 	st.hasAutoClientCmd = true
 	st.lastAutoClientAction = cmd.Action
@@ -1457,6 +1769,10 @@ func (st *battleAutoSkillState) recordClientSelection(cmd BattleCommand) {
 // applyConfiguredSkill 将面板勾选的自动招式应用到战斗指令
 func (st battleAutoSkillState) applyConfiguredSkill(s *GameSession, cmd *BattleCommand, selfID, fallbackEnemyID int32) {
 	if s == nil || cmd == nil {
+		return
+	}
+	// 防御、护卫与使用道具属于明确指令，不能被自动攻击招式覆盖
+	if cmd.Action != battleActionNormal && cmd.Action != 0 && cmd.Action != battleActionSkill {
 		return
 	}
 	if !st.preferPanelAutoSkill && (cmd.Action != battleActionNormal && cmd.Action != 0 || st.autoSkillCleared) {

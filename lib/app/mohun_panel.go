@@ -255,7 +255,12 @@ func clampMohunQuality(quality int8) int8 {
 	return quality
 }
 
-// MohunExpRequiredForQuality 返回指定品阶魔魂升至下一级所需经验（仙品 1->2 为 2000 且逐级翻倍，低阶逐阶减半）
+// MohunImmortalUpgradeExp 仙品魔魂 1~9 级升至下一级所需经验曲线
+var MohunImmortalUpgradeExp = [MohunMaxLevel - 1]int32{
+	2000, 4000, 8000, 16000, 28000, 44000, 66000, 94000, 128000,
+}
+
+// MohunExpRequiredForQuality 返回指定品阶魔魂升至下一级所需经验（按阶递减半）
 func MohunExpRequiredForQuality(quality int8, level int16) int32 {
 	if level < 1 {
 		level = 1
@@ -265,7 +270,7 @@ func MohunExpRequiredForQuality(quality int8, level int16) int32 {
 	}
 	q := clampMohunQuality(quality)
 	shift := uint(config.QualityImmortal - q)
-	return (MohunImmortalLv1UpExp << uint(level-1)) >> shift
+	return MohunImmortalUpgradeExp[level-1] >> shift
 }
 
 func MohunExpRequired(level int16) int32 {
@@ -379,6 +384,20 @@ func ComputeMohunEquippedBonus(ms *MohunSystem) CombatStats {
 	}
 	var total CombatStats
 	for _, orb := range ms.Equipped {
+		if orb != nil {
+			total.Add(orb.ToCombatStats())
+		}
+	}
+	return total
+}
+
+// ComputePetMohunEquippedBonus 汇总宠物已佩戴六颗魔魂的属性加成，算法与人物魔魂保持一致
+func ComputePetMohunEquippedBonus(ms *MohunSystem) CombatStats {
+	if ms == nil {
+		return CombatStats{}
+	}
+	var total CombatStats
+	for _, orb := range ms.PetEquipped {
 		if orb != nil {
 			total.Add(orb.ToCombatStats())
 		}
@@ -596,6 +615,8 @@ func (p *Player) EquipMohunOrb(tab int, instanceID int64) (*MohunOrb, int, error
 	arr[emptySlot] = removed
 	if tab == mohunTabPlayerIdx {
 		p.RecalculateStats()
+	} else {
+		p.RecalculatePetStats()
 	}
 	return removed, emptySlot, nil
 }
@@ -618,6 +639,8 @@ func (p *Player) UnequipMohunSlot(tab int, slot int) (*MohunOrb, error) {
 	ms.Bag = append(ms.Bag, orb)
 	if tab == mohunTabPlayerIdx {
 		p.RecalculateStats()
+	} else {
+		p.RecalculatePetStats()
 	}
 	return orb, nil
 }
@@ -659,8 +682,12 @@ func (p *Player) UpgradeMohun(tab int, equipped bool, slotOrID int64) (*MohunOrb
 	target.Level++
 	target.Exp = 0
 
-	if equipped && tab == mohunTabPlayerIdx {
-		p.RecalculateStats()
+	if equipped {
+		if tab == mohunTabPlayerIdx {
+			p.RecalculateStats()
+		} else {
+			p.RecalculatePetStats()
+		}
 	}
 	return target, needExp, nil
 }
@@ -1831,13 +1858,35 @@ func (s *GameSession) OpenMohunPanelOnTab(tab int) bool {
 	return true
 }
 
+// resolveMohunPetModelID 获取目标角色在宠物魔魂页签展示的宠物造型编号
+func resolveMohunPetModelID(target *Player) int32 {
+	if target == nil {
+		return DefaultPetModelID
+	}
+	target.mu.RLock()
+	defer target.mu.RUnlock()
+	for _, pet := range target.Pets {
+		if pet != nil && pet.Active && pet.ModelID > 0 {
+			return pet.ModelID
+		}
+	}
+	for _, pet := range target.Pets {
+		if pet != nil && pet.ModelID > 0 {
+			return pet.ModelID
+		}
+	}
+	return DefaultPetModelID
+}
+
 func (s *GameSession) refreshMohunAvatarAndEquip(target *Player, tab int, readOnly bool) {
 	if target == nil {
 		return
 	}
 	ms := target.EnsureMohun()
 	if tab == mohunTabPetIdx {
-		s.sendMohunText(MohunAvatarWidget, "9宠物魔魂")
+		petModelID := resolveMohunPetModelID(target)
+		// 末位传 0 让客户端清空旧人物纸娃娃与光环并按宠物造型渲染动画
+		s.sendMohunText(MohunAvatarWidget, fmt.Sprintf("^%d@0@0@0", petModelID))
 	} else if readOnly {
 		spriteID := target.SpriteID
 		if spriteID <= 0 {
@@ -2792,6 +2841,9 @@ func (s *GameSession) handleMohunUIForm(pkt *protocol.Packet, subCmd, resourceID
 				return
 			}
 			s.SyncVitals()
+			if s.mohunUI.tab == mohunTabPetIdx {
+				s.syncActivePetVitals()
+			}
 			s.sendCharacterAttributesPanel()
 			_ = s.SavePlayer()
 			s.sendMohunNotice(fmt.Sprintf("已卸下【%s】至魔魂背包", unequipped.Name))
@@ -2803,6 +2855,9 @@ func (s *GameSession) handleMohunUIForm(pkt *protocol.Packet, subCmd, resourceID
 				return
 			}
 			s.SyncVitals()
+			if s.mohunUI.tab == mohunTabPetIdx {
+				s.syncActivePetVitals()
+			}
 			s.sendCharacterAttributesPanel()
 			_ = s.SavePlayer()
 			s.sendMohunNotice(formatMohunUpgradeNotice(upgraded, spentExp, s.player.EnsureMohun().ExpPool))
@@ -2841,6 +2896,9 @@ func (s *GameSession) handleMohunUIForm(pkt *protocol.Packet, subCmd, resourceID
 				return
 			}
 			s.SyncVitals()
+			if s.mohunUI.tab == mohunTabPetIdx {
+				s.syncActivePetVitals()
+			}
 			s.sendCharacterAttributesPanel()
 			_ = s.SavePlayer()
 			s.sendMohunNotice(fmt.Sprintf("已将【%s】佩戴至槽位 %d", eq.Name, slotPos+1))

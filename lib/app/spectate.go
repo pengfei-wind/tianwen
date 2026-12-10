@@ -333,6 +333,10 @@ func (tb *TeamBattle) attachSpectator(sp *spectateSession) (unitPackets []*proto
 			tf.name, tf.sp, tf.position, tf.player,
 		)
 		immEffects = append(immEffects, collectSpectateUnitImmediateEffects(tf.charID, tf.hp, tf.buffs)...)
+		if tf.pet != nil {
+			unitPackets = append(unitPackets, newBattlePetCombatantPacket(tf.pet))
+			immEffects = append(immEffects, collectSpectateUnitImmediateEffects(tf.pet.ID, tf.pet.HP, tf.pet.Buffs)...)
+		}
 	}
 	for i, enemy := range tb.enemies {
 		unitPackets = append(unitPackets, newBattleEnemyCombatantPacket(enemy, int16(i+1)))
@@ -380,6 +384,10 @@ func (sb *SparBattle) attachSpectator(sp *spectateSession, targetID int32) (unit
 			f.name, f.sp, f.position, f.player,
 		)
 		immEffects = append(immEffects, collectSpectateUnitImmediateEffects(f.unitID, f.hp, f.buffs)...)
+		if f.pet != nil {
+			unitPackets = append(unitPackets, newBattlePetCombatantPacket(f.pet))
+			immEffects = append(immEffects, collectSpectateUnitImmediateEffects(f.pet.ID, f.pet.HP, f.pet.Buffs)...)
+		}
 	}
 	addBattleSpectator(&sb.spectators, sp)
 	return unitPackets, immEffects, sb.round, sb.awaitingAck, true
@@ -566,6 +574,9 @@ func (s *GameSession) startSpectate(targetID int32) {
 		spec.solo = solo
 		unitPackets = targetSess.buildSoloBattleCombatantPacketsLocked()
 		immEffects = append(immEffects, collectSpectateUnitImmediateEffects(solo.playerUnitID, p.HP, solo.playerBuffs)...)
+		if solo.pet != nil {
+			immEffects = append(immEffects, collectSpectateUnitImmediateEffects(solo.pet.ID, solo.pet.HP, solo.pet.Buffs)...)
+		}
 		for _, enemy := range solo.enemies {
 			immEffects = append(immEffects, collectSpectateUnitImmediateEffects(enemy.ID, enemy.HP, enemy.Buffs)...)
 		}

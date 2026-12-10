@@ -42,6 +42,7 @@ const (
 	OpAllocatePoints               = 1128 // 分配自由潜能点
 	OpManualLevelUp                = 1129 // 手动升级
 	OpPetControl                   = 1130 // 宠物与坐骑状态及跟随控制
+	OpPetAttr                      = 1134 // 宠物属性与状态详情同步
 	OpMailPoll                     = 1303 // 邮件轮询
 	OpMapAssets                    = 1407 // 地图图元矩阵与网格数据下发
 	OpMallPacket                   = 1508 // 仙晶商城与贵宾商店
@@ -58,6 +59,7 @@ const (
 	OpNPCData                      = 2030 // 场景常驻 NPC 下发
 	OpTaskDialog                   = 2032 // 原生任务与批量输入弹窗（Form 6）
 	OpWarehouseMeta                = 1107 // 仓库容量与权限元数据同步
+	OpStatRespec                   = 2403 // 人物洗点面板与潜能重置
 	OpNPCInteract                  = 2405 // NPC 点击交互
 	OpNPCDialog                    = 1176 // NPC 对话弹窗
 	OpShopPacket                   = 1033 // NPC 商店购买

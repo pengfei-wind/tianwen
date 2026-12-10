@@ -380,6 +380,8 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 	s.sendMapNPCs()
 	s.sendPlayerEquips()
 	s.sendPlayerAppearance()
+	player.EnsureDefaultPet()
+	s.sendPlayerPets()
 	s.sendMovement(player.CharID, player.X, player.Y, scene.MapID)
 	s.registerAndSyncSceneEntry()
 }

@@ -32,13 +32,16 @@ type teamFighter struct {
 	baseStats      battleCombatantStats
 	speed          int16
 	curseResist    int16
-	guardedBy      *teamFighter
+	guardTargetID  int32
+	pet            *battlePetCombatant
 	buffs          []ActiveBuff
 	cooldowns      map[int32]*skillCooldownState
 	toggleSkill    string
 	pendingCmd     *battleSubmittedCommand
+	pendingPetCmd  *battleSubmittedCommand
 	autoBattle     bool
 	autoCmd        *BattleCommand
+	autoPetCmd     *BattleCommand
 	autoTimer      *time.Timer
 	ackReceived    bool
 	defending      bool
@@ -127,6 +130,7 @@ func newTeamFighterFromPlayer(sess *GameSession, p *Player, pos int16) *teamFigh
 		baseStats:   baseStats,
 		speed:       speed,
 		curseResist: p.TotalStats.CurseResist,
+		pet:         newBattlePetCombatantFromPlayer(p, 1, pos, false),
 		cooldowns:   make(map[int32]*skillCooldownState),
 	}
 }
@@ -256,6 +260,9 @@ func (s *GameSession) startTeamBattleWithEnemies(npcDef *npc.Definition, enemies
 			tf.hp, tf.maxHP, tf.mp, tf.maxMP,
 			tf.name, tf.sp, tf.position, tf.player,
 		)
+		if tf.pet != nil {
+			unitPackets = append(unitPackets, newBattlePetCombatantPacket(tf.pet))
+		}
 	}
 	for i, enemy := range normEnemies {
 		unitPackets = append(unitPackets, newBattleEnemyCombatantPacket(enemy, int16(i+1)))
@@ -356,6 +363,9 @@ func (tb *TeamBattle) allPlayersDeadLocked() bool {
 		if f.hp > 0 {
 			return false
 		}
+		if f.pet != nil && f.pet.HP > 0 {
+			return false
+		}
 	}
 	return true
 }
@@ -363,15 +373,30 @@ func (tb *TeamBattle) allPlayersDeadLocked() bool {
 func (tb *TeamBattle) allLivingReadyLocked() bool {
 	hasActiveLiving := false
 	for _, f := range tb.activeFightersLocked() {
-		if f.hp <= 0 {
-			continue
+		if f.hp > 0 {
+			hasActiveLiving = true
+			if f.pendingCmd == nil {
+				return false
+			}
 		}
-		hasActiveLiving = true
-		if f.pendingCmd == nil {
-			return false
+		if f.pet != nil && f.pet.HP > 0 {
+			hasActiveLiving = true
+			if f.pendingPetCmd == nil {
+				return false
+			}
 		}
 	}
 	return hasActiveLiving
+}
+
+func (tb *TeamBattle) hasLivingPetForSession(sess *GameSession) bool {
+	if tb == nil || sess == nil {
+		return false
+	}
+	tb.mu.Lock()
+	defer tb.mu.Unlock()
+	_, f := tb.fighterBySessionLocked(sess)
+	return f != nil && !f.fled && !f.disconnected && f.pet != nil && f.pet.HP > 0
 }
 
 func (tb *TeamBattle) emitAllLocked(out *[]battleOutboundPacket, pkt *protocol.Packet) {
@@ -422,8 +447,10 @@ func (tb *TeamBattle) ReopenTurnForAutoCancel(sess *GameSession) {
 		f.stopAutoTimer()
 		f.autoBattle = false
 		f.autoCmd = nil
+		f.autoPetCmd = nil
 		if !tb.finished && !tb.awaitingAck && !tb.pendingEnd {
 			f.pendingCmd = nil
+			f.pendingPetCmd = nil
 			out = append(out, battleOutboundPacket{dst: sess, pkt: newBattleEnterTurnPacket(f.charID, tb.round)})
 		}
 	}
@@ -463,6 +490,14 @@ func (s *GameSession) dispatchTeamBattleCommandLocked(pkt *protocol.Packet, b *B
 		return
 	}
 
+	if cmd.Action == battleActionClientFlee {
+		s.mu.Unlock()
+		tb.SubmitPlayerCommand(s, &battleSubmittedCommand{cmd: cmd})
+		return
+	}
+
+	isPetCmd := cmd.ActorPosition == 2 || cmd.ActorID == DefaultPetUnitID(b.playerUnitID)
+
 	if cmd.Action == battleActionFlee {
 		if cmd.Manual || cmd.Legacy || cmd.TargetID < 0 {
 			s.mu.Unlock()
@@ -482,11 +517,27 @@ func (s *GameSession) dispatchTeamBattleCommandLocked(pkt *protocol.Packet, b *B
 			s.applyAutoConfigForTeamFighterLocked(tb, &autoCmd)
 			sub := s.buildBattleSubmittedCommandLocked(autoCmd)
 			sub.isAuto = true
+			var petSub *battleSubmittedCommand
+			if tb.hasLivingPetForSession(s) {
+				autoPet := BattleCommand{
+					Action:         battleActionNormal,
+					Side:           int8(tb.round),
+					ActorPosition:  2,
+					TargetID:       b.enemyUnitID,
+					TargetPosition: 4,
+					Confirmed:      1,
+				}
+				petSub = s.buildBattleSubmittedCommandLocked(autoPet)
+				petSub.isAuto = true
+			}
 			s.mu.Unlock()
 			tb.SubmitPlayerCommand(s, sub)
+			if petSub != nil {
+				tb.SubmitPetCommand(s, petSub)
+			}
 			return
 		}
-		if cmd.ActorPosition == 2 {
+		if isPetCmd {
 			s.mu.Unlock()
 			return
 		}
@@ -495,8 +546,17 @@ func (s *GameSession) dispatchTeamBattleCommandLocked(pkt *protocol.Packet, b *B
 		return
 	}
 
-	if cmd.ActorPosition == 2 {
+	if isPetCmd {
+		if !tb.hasLivingPetForSession(s) {
+			s.mu.Unlock()
+			return
+		}
+		cmd.ActorPosition = 2
+		isAuto := !cmd.Manual && !cmd.Legacy
+		sub := s.buildBattleSubmittedCommandLocked(cmd)
+		sub.isAuto = isAuto
 		s.mu.Unlock()
+		tb.SubmitPetCommand(s, sub)
 		return
 	}
 
@@ -531,7 +591,7 @@ func (tb *TeamBattle) scheduleFighterAutoTurnLocked(idx int, expectedRound int32
 		return
 	}
 	f := tb.fighters[idx]
-	if f == nil || f.fled || f.disconnected || f.hp <= 0 || !f.autoBattle || f.session == nil || f.session.isClosed() {
+	if f == nil || f.fled || f.disconnected || (f.hp <= 0 && (f.pet == nil || f.pet.HP <= 0)) || !f.autoBattle || f.session == nil || f.session.isClosed() {
 		return
 	}
 	f.stopAutoTimer()
@@ -554,13 +614,14 @@ func (tb *TeamBattle) executeScheduledAutoTurn(idx int, expectedRound int32) {
 		return
 	}
 	f := tb.fighters[idx]
-	if f == nil || f.fled || f.disconnected || f.hp <= 0 || !f.autoBattle || f.session == nil || f.session.isClosed() {
+	if f == nil || f.fled || f.disconnected || (f.hp <= 0 && (f.pet == nil || f.pet.HP <= 0)) || !f.autoBattle || f.session == nil || f.session.isClosed() {
 		tb.mu.Unlock()
 		return
 	}
 	f.stopAutoTimer()
 
-	needPlayer := f.pendingCmd == nil
+	needPlayer := f.hp > 0 && f.pendingCmd == nil
+	needPet := f.pet != nil && f.pet.HP > 0 && f.pendingPetCmd == nil
 
 	var autoCmd BattleCommand
 	if f.pendingCmd != nil {
@@ -582,23 +643,47 @@ func (tb *TeamBattle) executeScheduledAutoTurn(idx int, expectedRound int32) {
 	autoCmd.ActorPosition = 1
 	autoCmd.Manual = false
 	autoCmd.Legacy = false
+
+	var autoPetCmd BattleCommand
+	if needPet {
+		if f.autoPetCmd != nil {
+			autoPetCmd = *f.autoPetCmd
+		} else {
+			autoPetCmd = BattleCommand{
+				Action:         battleActionNormal,
+				Side:           int8(tb.round),
+				ActorID:        f.pet.ID,
+				ActorPosition:  2,
+				TargetPosition: 4,
+				Confirmed:      1,
+			}
+		}
+		autoPetCmd.Side = int8(tb.round)
+		autoPetCmd.ActorID = f.pet.ID
+		autoPetCmd.ActorPosition = 2
+	}
 	sess := f.session
 	tb.mu.Unlock()
 
-	if !needPlayer {
+	if !needPlayer && !needPet {
 		return
 	}
 
-	sess.mu.Lock()
-	if sess.closed.Load() || sess.player == nil || sess.battle == nil || sess.battle.team != tb {
+	if needPlayer {
+		sess.mu.Lock()
+		if sess.closed.Load() || sess.player == nil || sess.battle == nil || sess.battle.team != tb {
+			sess.mu.Unlock()
+			return
+		}
+		sess.applyAutoConfigForTeamFighterLocked(tb, &autoCmd)
+		sub := sess.buildBattleSubmittedCommandLocked(autoCmd)
+		sub.isAuto = true
 		sess.mu.Unlock()
-		return
+		tb.SubmitPlayerCommand(sess, sub)
 	}
-	sess.applyAutoConfigForTeamFighterLocked(tb, &autoCmd)
-	sub := sess.buildBattleSubmittedCommandLocked(autoCmd)
-	sub.isAuto = true
-	sess.mu.Unlock()
-	tb.SubmitPlayerCommand(sess, sub)
+	if needPet {
+		tb.SubmitPetCommand(sess, &battleSubmittedCommand{cmd: autoPetCmd, isAuto: true})
+	}
 }
 
 func (tb *TeamBattle) SubmitPlayerCommand(sess *GameSession, sub *battleSubmittedCommand) {
@@ -612,7 +697,7 @@ func (tb *TeamBattle) SubmitPlayerCommand(sess *GameSession, sub *battleSubmitte
 	var fledFighter *teamFighter
 
 	tb.mu.Lock()
-	if tb.finished || tb.awaitingAck || tb.pendingEnd {
+	if tb.finished {
 		tb.mu.Unlock()
 		return
 	}
@@ -622,7 +707,7 @@ func (tb *TeamBattle) SubmitPlayerCommand(sess *GameSession, sub *battleSubmitte
 		return
 	}
 
-	if sub.cmd.Action == battleActionFlee {
+	if isBattleFleeAction(sub.cmd.Action) {
 		f.stopAutoTimer()
 		if f.charID == tb.leaderID {
 			finishedOutcome = BattleOutcomeFled
@@ -636,7 +721,9 @@ func (tb *TeamBattle) SubmitPlayerCommand(sess *GameSession, sub *battleSubmitte
 		f.fled = true
 		f.autoBattle = false
 		f.autoCmd = nil
+		f.autoPetCmd = nil
 		f.pendingCmd = nil
+		f.pendingPetCmd = nil
 		fledFighter = f
 		out = append(out, battleOutboundPacket{dst: sess, pkt: newBattleFinishPacket(f.charID)})
 
@@ -651,7 +738,32 @@ func (tb *TeamBattle) SubmitPlayerCommand(sess *GameSession, sub *battleSubmitte
 			return
 		}
 		appendSpectatorPacket(&out, tb.spectators, newBattleUnitFledPacket(f.charID))
-		if tb.allLivingReadyLocked() {
+		if f.pet != nil {
+			tb.emitAllLocked(&out, newBattleUnitFledPacket(f.pet.ID))
+		}
+		if tb.awaitingAck {
+			allAcked := true
+			for _, af := range active {
+				if !af.ackReceived {
+					allAcked = false
+					break
+				}
+			}
+			if allAcked {
+				tb.stopAckTimerLocked()
+				tb.awaitingAck = false
+				if tb.pendingEnd {
+					finishedOutcome = tb.outcome
+					participants = tb.finishLocked(&out, finishedOutcome)
+					tb.mu.Unlock()
+					flushBattleOutboundPackets(out)
+					tb.releaseSingleFighterSession(fledFighter)
+					tb.postFinishRewardAndCleanup(finishedOutcome, participants)
+					return
+				}
+				tb.advanceRoundLocked(&out)
+			}
+		} else if !tb.pendingEnd && tb.allLivingReadyLocked() {
 			tb.resolveRoundLocked(&out)
 		}
 		tb.mu.Unlock()
@@ -660,7 +772,7 @@ func (tb *TeamBattle) SubmitPlayerCommand(sess *GameSession, sub *battleSubmitte
 		return
 	}
 
-	if f.hp <= 0 {
+	if tb.pendingEnd {
 		tb.mu.Unlock()
 		return
 	}
@@ -675,6 +787,34 @@ func (tb *TeamBattle) SubmitPlayerCommand(sess *GameSession, sub *battleSubmitte
 	}
 	sub.cmd = cmd
 
+	if tb.awaitingAck || f.hp <= 0 {
+		// 动画播放期间在自动设定窗口修改配置时保留新指令到下一回合生效
+		if sub.isAuto {
+			f.autoBattle = true
+			cp := cmd
+			f.autoCmd = &cp
+		}
+		tb.mu.Unlock()
+		return
+	}
+
+	if f.pendingCmd != nil {
+		if sub.isAuto {
+			f.autoBattle = true
+			cp := cmd
+			f.autoCmd = &cp
+			f.pendingCmd = sub
+			if tb.allLivingReadyLocked() {
+				tb.resolveRoundLocked(&out)
+			}
+			tb.mu.Unlock()
+			flushBattleOutboundPackets(out)
+			return
+		}
+		tb.mu.Unlock()
+		return
+	}
+
 	if sub.isAuto {
 		f.autoBattle = true
 		cp := cmd
@@ -683,10 +823,76 @@ func (tb *TeamBattle) SubmitPlayerCommand(sess *GameSession, sub *battleSubmitte
 		f.stopAutoTimer()
 		f.autoBattle = false
 		f.autoCmd = nil
+		f.autoPetCmd = nil
 	}
 
 	f.pendingCmd = sub
-	tb.emitAllLocked(&out, newBattleReadyPacket(f.charID))
+	if f.pet == nil || f.pet.HP <= 0 || f.pendingPetCmd != nil {
+		tb.emitAllLocked(&out, newBattleReadyPacket(f.charID))
+	}
+
+	if tb.allLivingReadyLocked() {
+		tb.resolveRoundLocked(&out)
+	}
+	tb.mu.Unlock()
+
+	flushBattleOutboundPackets(out)
+}
+
+// SubmitPetCommand 提交组队战斗中出战宠物的回合指令
+func (tb *TeamBattle) SubmitPetCommand(sess *GameSession, sub *battleSubmittedCommand) {
+	if tb == nil || sess == nil || sub == nil {
+		return
+	}
+	var out []battleOutboundPacket
+
+	tb.mu.Lock()
+	if tb.finished || tb.pendingEnd {
+		tb.mu.Unlock()
+		return
+	}
+	_, f := tb.fighterBySessionLocked(sess)
+	if f == nil || f.fled || f.disconnected || f.pet == nil {
+		tb.mu.Unlock()
+		return
+	}
+
+	cmd := sub.cmd
+	if (cmd.Action == battleActionNormal || cmd.Action == battleActionSkill || cmd.Action == 0) &&
+		(cmd.TargetID == f.charID || cmd.TargetID == f.pet.ID || cmd.TargetID == 0) {
+		if enemy := tb.firstLivingEnemyLocked(); enemy != nil {
+			cmd.TargetID = enemy.ID
+			cmd.TargetPosition = 4
+		}
+	}
+	cmd.ActorID = f.pet.ID
+	cmd.ActorPosition = 2
+	sub.cmd = cmd
+
+	if tb.awaitingAck || f.pet.HP <= 0 {
+		if sub.isAuto {
+			f.autoBattle = true
+			cp := cmd
+			f.autoPetCmd = &cp
+		}
+		tb.mu.Unlock()
+		return
+	}
+
+	if sub.isAuto {
+		f.autoBattle = true
+		cp := cmd
+		f.autoPetCmd = &cp
+	} else if cmd.Manual {
+		f.stopAutoTimer()
+		f.autoBattle = false
+		f.autoPetCmd = nil
+	}
+	wasReady := f.pendingPetCmd != nil
+	f.pendingPetCmd = sub
+	if !wasReady && (f.hp <= 0 || f.pendingCmd != nil) {
+		tb.emitAllLocked(&out, newBattleReadyPacket(f.charID))
+	}
 
 	if tb.allLivingReadyLocked() {
 		tb.resolveRoundLocked(&out)
@@ -700,69 +906,140 @@ func (tb *TeamBattle) resolveRoundLocked(out *[]battleOutboundPacket) {
 	for _, f := range tb.fighters {
 		f.stopAutoTimer()
 		f.defending = false
-		f.guardedBy = nil
+		f.guardTargetID = 0
+		if f.pet != nil {
+			f.pet.defending = false
+			f.pet.guardTargetID = 0
+		}
 	}
 
-	// 护卫在回合伤害结算前建立保护关系（被冰冻跳过）
+	// 护卫在回合伤害结算前建立保护关系（支持队友或宠物护卫任一己方存活单位，被冰冻跳过）
 	for _, f := range tb.activeFightersLocked() {
-		if f.hp <= 0 || f.pendingCmd == nil || f.pendingCmd.cmd.Action != battleActionGuard {
-			continue
+		if f.hp > 0 && f.pendingCmd != nil && f.pendingCmd.cmd.Action == battleActionGuard {
+			if isFrozenBuffs(f.buffs) {
+				f.pendingCmd = nil
+				tb.emitActionWithEffectsLocked(
+					out, f.charID, battleActionClientInstant, 0, 0, 0, "冰冻",
+					actionMarkerBattleEffect(f.charID),
+				)
+			} else {
+				targetID := f.pendingCmd.cmd.TargetID
+				if targetID != f.charID && tb.isLivingAllyUnitLocked(targetID) {
+					f.guardTargetID = targetID
+				}
+				f.pendingCmd = nil
+			}
 		}
-		if isFrozenBuffs(f.buffs) {
-			f.pendingCmd = nil
-			tb.emitActionWithEffectsLocked(
-				out, f.charID, battleActionClientInstant, 0, 0, 0, "冰冻",
-				actionMarkerBattleEffect(f.charID),
-			)
-			continue
+		if f.pet != nil && f.pet.HP > 0 && f.pendingPetCmd != nil && f.pendingPetCmd.cmd.Action == battleActionGuard {
+			if isFrozenBuffs(f.pet.Buffs) {
+				f.pendingPetCmd = nil
+				tb.emitActionWithEffectsLocked(
+					out, f.pet.ID, battleActionClientInstant, 0, 0, 0, "冰冻",
+					actionMarkerBattleEffect(f.pet.ID),
+				)
+			} else {
+				targetID := f.pendingPetCmd.cmd.TargetID
+				if targetID == 0 || targetID == f.pet.ID {
+					targetID = f.charID
+				}
+				if targetID != f.pet.ID && tb.isLivingAllyUnitLocked(targetID) {
+					f.pet.guardTargetID = targetID
+				}
+				f.pendingPetCmd = nil
+			}
 		}
-		target := tb.findFighterByCharIDLocked(f.pendingCmd.cmd.TargetID)
-		if target != nil && target.hp > 0 && target != f {
-			target.guardedBy = f
-			tb.emitActionWithEffectsLocked(
-				out, f.charID, battleActionClientInstant, 0, target.charID, 0, "护卫",
-				actionMarkerBattleEffect(target.charID),
-			)
-		}
-		f.pendingCmd = nil
 	}
 
 	// 防御在双方攻击前立即生效并播放姿态与飘字
 	for _, f := range tb.activeFightersLocked() {
-		if f.hp <= 0 || f.pendingCmd == nil || f.pendingCmd.cmd.Action != battleActionDefend || isFrozenBuffs(f.buffs) {
-			continue
+		if f.hp > 0 && f.pendingCmd != nil && f.pendingCmd.cmd.Action == battleActionDefend && !isFrozenBuffs(f.buffs) {
+			f.defending = true
+			f.sp = clampInt16(int32(f.sp)+int32(defaultBattleDefendSPGain), 0, int32(f.maxSP))
+			tb.emitActionWithEffectsLocked(
+				out, f.charID, battleActionClientFloat, 0, 0, 0, "防御",
+				defendBattleEffect(f.charID, defaultBattleDefendSPGain),
+			)
+			f.pendingCmd = nil
 		}
-		f.defending = true
-		f.sp = clampInt16(int32(f.sp)+int32(defaultBattleDefendSPGain), 0, int32(f.maxSP))
-		tb.emitActionWithEffectsLocked(
-			out, f.charID, battleActionClientFloat, 0, 0, 0, "防御",
-			defendBattleEffect(f.charID, defaultBattleDefendSPGain),
-		)
-		f.pendingCmd = nil
+		if f.pet != nil && f.pet.HP > 0 && f.pendingPetCmd != nil && f.pendingPetCmd.cmd.Action == battleActionDefend && !isFrozenBuffs(f.pet.Buffs) {
+			f.pet.defending = true
+			tb.emitActionWithEffectsLocked(
+				out, f.pet.ID, battleActionClientFloat, 0, 0, 0, "防御",
+				defendBattleEffect(f.pet.ID, 0),
+			)
+			f.pendingPetCmd = nil
+		}
 	}
 
-	actors := make([]*teamFighter, 0, len(tb.fighters))
+	type teamActionEntry struct {
+		fighter *teamFighter
+		isPet   bool
+		speed   int16
+		pos     int16
+	}
+	entries := make([]teamActionEntry, 0, len(tb.fighters)*2)
 	for _, f := range tb.activeFightersLocked() {
 		if f.hp > 0 && f.pendingCmd != nil {
-			actors = append(actors, f)
+			entries = append(entries, teamActionEntry{fighter: f, isPet: false, speed: f.speed, pos: f.position})
+		}
+		if f.pet != nil && f.pet.HP > 0 && f.pendingPetCmd != nil {
+			entries = append(entries, teamActionEntry{fighter: f, isPet: true, speed: f.pet.Stats.Speed, pos: f.pet.Position})
 		}
 	}
-	sort.SliceStable(actors, func(i, j int) bool {
-		if actors[i].speed != actors[j].speed {
-			return actors[i].speed > actors[j].speed
+	sort.SliceStable(entries, func(i, j int) bool {
+		if entries[i].speed != entries[j].speed {
+			return entries[i].speed > entries[j].speed
 		}
-		return actors[i].position < actors[j].position
+		return entries[i].pos < entries[j].pos
 	})
 
-	for _, f := range actors {
+	// 按速度动态选取下一个存活且尚未出手的单位，保证同回合复活后仍可执行原定指令
+	acted := make([]bool, len(entries))
+	for {
 		if tb.allEnemiesDeadLocked() {
 			break
+		}
+		nextIdx := -1
+		for idx, entry := range entries {
+			if acted[idx] {
+				continue
+			}
+			candidate := entry.fighter
+			if entry.isPet {
+				if candidate.pet != nil && candidate.pet.HP > 0 && candidate.pendingPetCmd != nil {
+					nextIdx = idx
+					break
+				}
+			} else if candidate.hp > 0 && candidate.pendingCmd != nil {
+				nextIdx = idx
+				break
+			}
+		}
+		if nextIdx < 0 {
+			break
+		}
+		acted[nextIdx] = true
+		entry := entries[nextIdx]
+		f := entry.fighter
+		if entry.isPet {
+			if f.pet == nil || f.pet.HP <= 0 || f.pendingPetCmd == nil {
+				continue
+			}
+			tb.executePetCommandLocked(out, f, f.pendingPetCmd)
+			f.pendingPetCmd = nil
+			continue
 		}
 		if f.hp <= 0 || f.pendingCmd == nil {
 			continue
 		}
 		tb.executeFighterCommandLocked(out, f, f.pendingCmd)
 		f.pendingCmd = nil
+	}
+	for _, f := range tb.fighters {
+		if f != nil {
+			f.pendingCmd = nil
+			f.pendingPetCmd = nil
+		}
 	}
 
 	if !tb.allEnemiesDeadLocked() && !tb.allPlayersDeadLocked() {
@@ -797,18 +1074,58 @@ func (tb *TeamBattle) findFighterByCharIDLocked(charID int32) *teamFighter {
 	return nil
 }
 
-func (tb *TeamBattle) resolveGuardReceiverLocked(target *teamFighter, hitIndex int, breakGuardAfterFirst bool) *teamFighter {
-	if target == nil {
-		return nil
+func (tb *TeamBattle) isLivingAllyUnitLocked(unitID int32) bool {
+	if unitID <= 0 {
+		return false
 	}
-	if hitIndex > 0 && breakGuardAfterFirst {
-		return target
+	for _, f := range tb.activeFightersLocked() {
+		if f.charID == unitID && f.hp > 0 {
+			return true
+		}
+		if f.pet != nil && f.pet.ID == unitID && f.pet.HP > 0 {
+			return true
+		}
 	}
-	guard := target.guardedBy
-	if guard != nil && guard.hp > 0 && !guard.fled && !guard.disconnected && !isFrozenBuffs(guard.buffs) {
-		return guard
+	return false
+}
+
+// findActiveGuardForTargetLocked 查找正在护卫目标且存活未冰冻的己方单位（队友或宠物）
+func (tb *TeamBattle) findActiveGuardForTargetLocked(targetID int32, hitIndex int, breakGuardAfterFirst bool) (int32, *int32, bool) {
+	return tb.findActiveGuardForTargetWithExclusionsLocked(targetID, hitIndex, breakGuardAfterFirst, false, nil)
+}
+
+func (tb *TeamBattle) findActiveGuardForTargetWithExclusionsLocked(
+	targetID int32,
+	hitIndex int,
+	breakGuardAfterFirst bool,
+	isGroupAttack bool,
+	hitTargets map[int32]bool,
+) (int32, *int32, bool) {
+	if targetID <= 0 || (hitIndex > 0 && breakGuardAfterFirst) {
+		return 0, nil, false
 	}
-	return target
+	for _, f := range tb.activeFightersLocked() {
+		if f.hp > 0 && f.guardTargetID == targetID && f.charID != targetID && !isFrozenBuffs(f.buffs) &&
+			canGuardApplyToHit(isGroupAttack, hitTargets, f.charID) {
+			return f.charID, &f.hp, true
+		}
+		if f.pet != nil && f.pet.HP > 0 && f.pet.guardTargetID == targetID && f.pet.ID != targetID && !isFrozenBuffs(f.pet.Buffs) &&
+			canGuardApplyToHit(isGroupAttack, hitTargets, f.pet.ID) {
+			return f.pet.ID, &f.pet.HP, true
+		}
+	}
+	return 0, nil, false
+}
+
+// emitGuardInterceptLocked 在组队战受击瞬间下发护卫者冲到目标身前格挡的同步动作
+func (tb *TeamBattle) emitGuardInterceptLocked(out *[]battleOutboundPacket, guardID, targetID int32) {
+	if guardID <= 0 || targetID <= 0 {
+		return
+	}
+	tb.emitActionWithEffectsLocked(
+		out, guardID, battleActionClientInstant, 2, targetID, 0, "护卫",
+		guardBlockBattleEffects(guardID, targetID)...,
+	)
 }
 
 // ApplyGuardedMultiHitSkillLocked 组队战中执行支持护卫挡首段、后续无视护卫与防御的多段连击
@@ -828,29 +1145,232 @@ func (tb *TeamBattle) ApplyGuardedMultiHitSkillLocked(
 		if target.hp <= 0 {
 			break
 		}
-		receiver := tb.resolveGuardReceiverLocked(target, hitIdx, logic.BreakGuardAfterFirstHit)
-		if receiver == nil || receiver.hp <= 0 {
-			break
-		}
-		defenderStats := receiver.toCombatStats(isMagical)
+		guardID, guardHP, guarded := tb.findActiveGuardForTargetLocked(target.charID, hitIdx, logic.BreakGuardAfterFirstHit)
+		defenderStats := target.toCombatStats(isMagical)
 		hit, stepTargetEffect := calcMultiHitStepDamage(logic, hitIdx, caster, defenderStats, skillLevel)
 		var stepEffects []BattleEffect
 		if hit.IsDodged {
-			stepEffects = append(stepEffects, textBattleEffect(receiver.charID, "闪避"))
+			stepEffects = append(stepEffects, textBattleEffect(target.charID, "闪避"))
 		} else {
-			dmg := hit.Amount
+			rawDmg := hit.Amount
+			if rawDmg < 1 {
+				rawDmg = 1
+			}
+			targetDmg := rawDmg
 			if hitIdx == 0 || !logic.BreakGuardAfterFirstHit {
-				if receiver.defending {
-					dmg = int32(math.Max(1, math.Round(float64(dmg)*0.3)))
+				if target.defending || guarded {
+					targetDmg = int32(math.Max(1, math.Round(float64(rawDmg)*0.3)))
 				}
 			}
-			if dmg < 1 {
-				dmg = 1
+			stepEffects = append(stepEffects, applyBattleDamageToHP(target.charID, &target.hp, targetDmg))
+			if guarded && guardHP != nil {
+				tb.emitGuardInterceptLocked(out, guardID, target.charID)
+				guardDmg := calcGuardShareDamage(rawDmg)
+				stepEffects = append(stepEffects, applyBattleDamageToHP(guardID, guardHP, guardDmg))
 			}
-			stepEffects = append(stepEffects, applyBattleDamageToHP(receiver.charID, &receiver.hp, dmg))
 		}
 		tb.emitActionWithEffectsLocked(
-			out, attackerID, battleActionSkill, logic.ClientAttackerEffect(), receiver.charID, stepTargetEffect, logic.Name, stepEffects...,
+			out, attackerID, battleActionSkill, logic.ClientAttackerEffect(), target.charID, stepTargetEffect, logic.Name, stepEffects...,
+		)
+	}
+}
+
+// applyEnemyGroupOrSingleSkillLocked 组队战中执行怪物单体或群体攻击技能并按群攻波及规则判定护卫
+func (tb *TeamBattle) applyEnemyGroupOrSingleSkillLocked(
+	out *[]battleOutboundPacket,
+	attackerID int32,
+	logic *config.SkillLogic,
+	caster config.BattleStats,
+	primaryTarget *teamFighter,
+	isMagical bool,
+) {
+	if primaryTarget == nil || logic == nil {
+		return
+	}
+	var candidates []config.BattleStats
+	for _, f := range tb.activeFightersLocked() {
+		if f.hp > 0 {
+			candidates = append(candidates, f.toCombatStats(isMagical))
+		}
+		if f.pet != nil && f.pet.HP > 0 {
+			candidates = append(candidates, buildPetConfigBattleStats(f.pet, isMagical))
+		}
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	plan := logic.Execute(caster, 1, primaryTarget.charID, candidates)
+	hitTargets := collectSkillHitTargetSet(plan.Hits, primaryTarget.charID)
+	isGroupAttack := isGroupSkillAttack(logic, hitTargets)
+
+	type guardBlockPair struct {
+		guardID  int32
+		targetID int32
+	}
+	var guardBlocks []guardBlockPair
+	seenGuardBlock := make(map[guardBlockPair]bool)
+	recordGuardBlock := func(guardID, targetID int32) {
+		pair := guardBlockPair{guardID: guardID, targetID: targetID}
+		if seenGuardBlock[pair] {
+			return
+		}
+		seenGuardBlock[pair] = true
+		guardBlocks = append(guardBlocks, pair)
+	}
+
+	var effects []BattleEffect
+	for _, hit := range plan.Hits {
+		var ht *teamFighter
+		var hpPet *battlePetCombatant
+		for _, f := range tb.activeFightersLocked() {
+			if f.charID == hit.TargetID {
+				ht = f
+				break
+			}
+			if f.pet != nil && f.pet.ID == hit.TargetID {
+				hpPet = f.pet
+				break
+			}
+		}
+		if ht == nil && hpPet == nil {
+			ht = primaryTarget
+		}
+		if hit.IsDodged {
+			tid := primaryTarget.charID
+			if ht != nil {
+				tid = ht.charID
+			} else if hpPet != nil {
+				tid = hpPet.ID
+			}
+			effects = append(effects, textBattleEffect(tid, "闪避"))
+			continue
+		}
+		rawDmg := hit.Amount
+		if rawDmg < 1 {
+			rawDmg = 1
+		}
+		if ht != nil {
+			guardID, guardHP, guarded := tb.findActiveGuardForTargetWithExclusionsLocked(ht.charID, 0, false, isGroupAttack, hitTargets)
+			if guarded && guardHP != nil {
+				recordGuardBlock(guardID, ht.charID)
+				defendedDmg := int32(math.Max(1, math.Round(float64(rawDmg)*0.3)))
+				guardDmg := calcGuardShareDamage(rawDmg)
+				effects = append(effects,
+					applyBattleDamageToHP(ht.charID, &ht.hp, defendedDmg),
+					applyBattleDamageToHP(guardID, guardHP, guardDmg),
+				)
+			} else {
+				dmg := rawDmg
+				if ht.defending {
+					dmg = int32(math.Max(1, math.Round(float64(rawDmg)*0.3)))
+				}
+				effects = append(effects, applyBattleDamageToHP(ht.charID, &ht.hp, dmg))
+			}
+		} else if hpPet != nil {
+			guardID, guardHP, guarded := tb.findActiveGuardForTargetWithExclusionsLocked(hpPet.ID, 0, false, isGroupAttack, hitTargets)
+			if guarded && guardHP != nil {
+				recordGuardBlock(guardID, hpPet.ID)
+				defendedDmg := int32(math.Max(1, math.Round(float64(rawDmg)*0.3)))
+				guardDmg := calcGuardShareDamage(rawDmg)
+				effects = append(effects,
+					applyBattleDamageToHP(hpPet.ID, &hpPet.HP, defendedDmg),
+					applyBattleDamageToHP(guardID, guardHP, guardDmg),
+				)
+			} else {
+				dmg := rawDmg
+				if hpPet.defending {
+					dmg = int32(math.Max(1, math.Round(float64(rawDmg)*0.3)))
+				}
+				effects = append(effects, applyBattleDamageToHP(hpPet.ID, &hpPet.HP, dmg))
+			}
+		}
+	}
+
+	for _, pair := range guardBlocks {
+		tb.emitGuardInterceptLocked(out, pair.guardID, pair.targetID)
+	}
+	actionTarget := primaryTarget.charID
+	if len(plan.Hits) > 0 && plan.Hits[0].TargetID != 0 {
+		actionTarget = plan.Hits[0].TargetID
+	}
+	tb.emitActionWithEffectsLocked(
+		out, attackerID, battleActionSkill, plan.AttackerEffect, actionTarget, plan.TargetEffect, logic.Name, effects...,
+	)
+}
+
+// applyTeamItemConsumableLocked 组队战中对指定己方角色或宠物执行回血、回蓝或复活丹结算
+func (tb *TeamBattle) applyTeamItemConsumableLocked(out *[]battleOutboundPacket, actorID, requestedTargetID int32, fallbackFighter *teamFighter, sub *battleSubmittedCommand) {
+	if sub == nil || sub.itemName == "" {
+		return
+	}
+	var (
+		resolvedID int32
+		hpPtr      *int32
+		maxHP      int32
+		mpPtr      *int32
+		maxMP      int32
+	)
+	for _, ally := range tb.activeFightersLocked() {
+		if ally.charID == requestedTargetID {
+			resolvedID = ally.charID
+			hpPtr, maxHP = &ally.hp, ally.maxHP
+			mpPtr, maxMP = &ally.mp, ally.maxMP
+			break
+		}
+		if ally.pet != nil && ally.pet.ID == requestedTargetID {
+			resolvedID = ally.pet.ID
+			hpPtr, maxHP = &ally.pet.HP, ally.pet.MaxHP
+			mpPtr, maxMP = &ally.pet.MP, ally.pet.MaxMP
+			break
+		}
+	}
+	if hpPtr == nil && fallbackFighter != nil {
+		resolvedID = fallbackFighter.charID
+		hpPtr, maxHP = &fallbackFighter.hp, fallbackFighter.maxHP
+		mpPtr, maxMP = &fallbackFighter.mp, fallbackFighter.maxMP
+	}
+	if hpPtr == nil {
+		return
+	}
+	effects := applyConsumableReviveOrRestoreEffects(resolvedID, hpPtr, maxHP, mpPtr, maxMP, sub.itemHeal, sub.itemMana, sub.itemIsRevive)
+	tb.emitActionWithEffectsLocked(
+		out, actorID, battleActionClientInstant, 0, resolvedID, 0, sub.itemName,
+		effects...,
+	)
+}
+
+// executePetCommandLocked 执行组队战中出战宠物的单回合指令
+func (tb *TeamBattle) executePetCommandLocked(out *[]battleOutboundPacket, owner *teamFighter, sub *battleSubmittedCommand) {
+	if owner == nil || owner.pet == nil || owner.pet.HP <= 0 || sub == nil {
+		return
+	}
+	pet := owner.pet
+	if isFrozenBuffs(pet.Buffs) {
+		tb.emitActionWithEffectsLocked(
+			out, pet.ID, battleActionClientInstant, 0, 0, 0, "冰冻",
+			actionMarkerBattleEffect(pet.ID),
+		)
+		return
+	}
+
+	switch sub.cmd.Action {
+	case battleActionDefend, battleActionGuard:
+		return
+	case battleActionUseItem:
+		tb.applyTeamItemConsumableLocked(out, pet.ID, sub.cmd.TargetID, owner, sub)
+		return
+	default:
+		enemy := tb.findEnemyLocked(sub.cmd.TargetID)
+		if enemy == nil {
+			enemy = tb.firstLivingEnemyLocked()
+		}
+		if enemy == nil {
+			return
+		}
+		dmg := calcPetPvENormalAttackDamage(pet, enemy)
+		dmgEff := applyBattleDamageToHP(enemy.ID, &enemy.HP, dmg)
+		tb.emitActionWithEffectsLocked(
+			out, pet.ID, battleActionNormal, 0, enemy.ID, 0, trialNormalAttackName, dmgEff,
 		)
 	}
 }
@@ -874,15 +1394,7 @@ func (tb *TeamBattle) executeFighterCommandLocked(out *[]battleOutboundPacket, f
 		)
 
 	case battleActionUseItem:
-		if sub.itemName == "" {
-			return
-		}
-		targetID := f.charID
-		effects := applyConsumableRestoreEffects(targetID, &f.hp, f.maxHP, &f.mp, f.maxMP, sub.itemHeal, sub.itemMana)
-		tb.emitActionWithEffectsLocked(
-			out, f.charID, battleActionClientInstant, 0, targetID, 0, sub.itemName,
-			effects...,
-		)
+		tb.applyTeamItemConsumableLocked(out, f.charID, cmd.TargetID, f, sub)
 
 	case battleActionSkill:
 		logic := sub.logic
@@ -1130,39 +1642,103 @@ func (tb *TeamBattle) executeEnemiesTurnLocked(out *[]battleOutboundPacket) {
 			}
 		}
 		if len(livingTargets) == 0 {
-			return
+			var livingPets []*battlePetCombatant
+			for _, f := range tb.activeFightersLocked() {
+				if f.pet != nil && f.pet.HP > 0 {
+					livingPets = append(livingPets, f.pet)
+				}
+			}
+			if len(livingPets) == 0 {
+				return
+			}
+			pet := livingPets[idx%len(livingPets)]
+			buffedPet := buildPetConfigBattleStats(pet, false)
+			guardID, guardHP, guarded := tb.findActiveGuardForTargetLocked(pet.ID, 0, false)
+			var effects []BattleEffect
+			actType, attEff := battleActionNormal, int32(0)
+			if guarded && guardHP != nil {
+				tb.emitGuardInterceptLocked(out, guardID, pet.ID)
+				rawDmg := calcEnemyNormalAttackDamage(enemy.PhysAtk, buffedPet, false, pet.Stats.PhysDamageReduce, pet.Stats.DamageReduce)
+				petDmg := calcEnemyNormalAttackDamage(enemy.PhysAtk, buffedPet, true, pet.Stats.PhysDamageReduce, pet.Stats.DamageReduce)
+				guardDmg := calcGuardShareDamage(rawDmg)
+				effects = append(effects,
+					applyBattleDamageToHP(pet.ID, &pet.HP, petDmg),
+					applyBattleDamageToHP(guardID, guardHP, guardDmg),
+				)
+				actType, attEff = resolveGuardedAttackVisuals(actType, attEff)
+			} else {
+				petDmg := calcEnemyNormalAttackDamage(enemy.PhysAtk, buffedPet, pet.defending, pet.Stats.PhysDamageReduce, pet.Stats.DamageReduce)
+				effects = append(effects, applyBattleDamageToHP(pet.ID, &pet.HP, petDmg))
+			}
+			tb.emitActionWithEffectsLocked(
+				out, enemy.ID, actType, attEff, pet.ID, 0, trialNormalAttackName, effects...,
+			)
+			continue
 		}
 		rawTarget := livingTargets[idx%len(livingTargets)]
 		if enemy.SkillName != "" {
-			if enemyLogic := config.GetSkillLogic(enemy.SkillName); enemyLogic != nil && len(enemyLogic.HitRates) > 1 {
-				casterStats := buildEnemyConfigBattleStats(*enemy, enemyLogic.Formula.EffectType != config.EffectTypePhysicalDamage)
-				tb.ApplyGuardedMultiHitSkillLocked(out, enemy.ID, enemyLogic, casterStats, rawTarget, 1)
-				continue
+			if enemyLogic := config.GetSkillLogic(enemy.SkillName); enemyLogic != nil {
+				isMagical := enemyLogic.Formula.EffectType != config.EffectTypePhysicalDamage
+				casterStats := buildEnemyConfigBattleStats(*enemy, isMagical)
+				if len(enemyLogic.HitRates) > 1 {
+					tb.ApplyGuardedMultiHitSkillLocked(out, enemy.ID, enemyLogic, casterStats, rawTarget, 1)
+					continue
+				}
+				if enemyLogic.Scope == config.SkillScopeEnemy && enemyLogic.Formula.EffectType != 0 {
+					tb.applyEnemyGroupOrSingleSkillLocked(out, enemy.ID, enemyLogic, casterStats, rawTarget, isMagical)
+					continue
+				}
 			}
 		}
-		target := tb.resolveGuardReceiverLocked(rawTarget, 0, false)
-		buffedTarget := target.toCombatStats(false)
-		playerDmg := calcEnemyNormalAttackDamage(
-			enemy.PhysAtk,
-			buffedTarget,
-			target.defending,
-			target.baseStats.PhysDamageReduce,
-			target.baseStats.DamageReduce,
-		)
-		dmgEff := applyBattleDamageToHP(target.charID, &target.hp, playerDmg)
+		buffedTarget := rawTarget.toCombatStats(false)
+		guardID, guardHP, guarded := tb.findActiveGuardForTargetLocked(rawTarget.charID, 0, false)
+		var effects []BattleEffect
+		actType, attEff := battleActionNormal, int32(0)
+		if guarded && guardHP != nil {
+			tb.emitGuardInterceptLocked(out, guardID, rawTarget.charID)
+			rawDmg := calcEnemyNormalAttackDamage(
+				enemy.PhysAtk,
+				buffedTarget,
+				false,
+				rawTarget.baseStats.PhysDamageReduce,
+				rawTarget.baseStats.DamageReduce,
+			)
+			playerDmg := calcEnemyNormalAttackDamage(
+				enemy.PhysAtk,
+				buffedTarget,
+				true,
+				rawTarget.baseStats.PhysDamageReduce,
+				rawTarget.baseStats.DamageReduce,
+			)
+			guardDmg := calcGuardShareDamage(rawDmg)
+			effects = append(effects,
+				applyBattleDamageToHP(rawTarget.charID, &rawTarget.hp, playerDmg),
+				applyBattleDamageToHP(guardID, guardHP, guardDmg),
+			)
+			actType, attEff = resolveGuardedAttackVisuals(actType, attEff)
+		} else {
+			playerDmg := calcEnemyNormalAttackDamage(
+				enemy.PhysAtk,
+				buffedTarget,
+				rawTarget.defending,
+				rawTarget.baseStats.PhysDamageReduce,
+				rawTarget.baseStats.DamageReduce,
+			)
+			effects = append(effects, applyBattleDamageToHP(rawTarget.charID, &rawTarget.hp, playerDmg))
+		}
 
 		tb.emitActionWithEffectsLocked(
-			out, enemy.ID, battleActionNormal, 0, target.charID, 0, trialNormalAttackName, dmgEff,
+			out, enemy.ID, actType, attEff, rawTarget.charID, 0, trialNormalAttackName, effects...,
 		)
 
-		if target.hp > 0 && !isFrozenBuffs(target.buffs) {
-			if ok, cRate, atkRate, flatBonus, cName, cLvl, cVis := resolveEffectiveCounterSpec(target.player, nil, target.buffs); ok && battleRandFloat() < cRate {
+		if rawTarget.hp > 0 && !isFrozenBuffs(rawTarget.buffs) {
+			if ok, cRate, atkRate, flatBonus, cName, cLvl, cVis := resolveEffectiveCounterSpec(rawTarget.player, nil, rawTarget.buffs); ok && battleRandFloat() < cRate {
 				enemyStats := buildEnemyConfigBattleStats(*enemy, false)
 				cDmg, _ := calcCounterAttackDamage(buffedTarget, enemyStats, atkRate, flatBonus, cLvl)
 				cEff := applyBattleDamageToHP(enemy.ID, &enemy.HP, cDmg)
-				cActType, cAttEff, cTgtEff := resolveCounterAttackVisuals(target.player, cVis)
+				cActType, cAttEff, cTgtEff := resolveCounterAttackVisuals(rawTarget.player, cVis)
 				tb.emitActionWithEffectsLocked(
-					out, target.charID, cActType, cAttEff, enemy.ID, cTgtEff, cName,
+					out, rawTarget.charID, cActType, cAttEff, enemy.ID, cTgtEff, cName,
 					cEff,
 				)
 				if tb.allEnemiesDeadLocked() {
@@ -1324,11 +1900,17 @@ func (tb *TeamBattle) advanceRoundLocked(out *[]battleOutboundPacket) {
 	tb.turnOpenedAt = time.Now()
 	for i, f := range tb.fighters {
 		f.pendingCmd = nil
+		f.pendingPetCmd = nil
 		f.defending = false
+		f.guardTargetID = 0
 		f.ackReceived = false
+		if f.pet != nil {
+			f.pet.defending = false
+			f.pet.guardTargetID = 0
+		}
 		if !f.fled && !f.disconnected && f.session != nil && !f.session.isClosed() {
 			*out = append(*out, battleOutboundPacket{dst: f.session, pkt: newBattleEnterTurnPacket(f.charID, tb.round)})
-			if f.autoBattle && f.hp > 0 {
+			if f.autoBattle && (f.hp > 0 || (f.pet != nil && f.pet.HP > 0)) {
 				tb.scheduleFighterAutoTurnLocked(i, tb.round)
 			}
 		}
@@ -1358,7 +1940,9 @@ func (tb *TeamBattle) HandleDisconnect(sess *GameSession) {
 	f.disconnected = true
 	f.stopAutoTimer()
 	f.pendingCmd = nil
+	f.pendingPetCmd = nil
 	f.autoBattle = false
+	f.autoPetCmd = nil
 	dcFighter = f
 
 	active := tb.activeFightersLocked()
@@ -1372,6 +1956,9 @@ func (tb *TeamBattle) HandleDisconnect(sess *GameSession) {
 		return
 	}
 	appendSpectatorPacket(&out, tb.spectators, newBattleUnitFledPacket(dcFighter.charID))
+	if dcFighter.pet != nil {
+		appendSpectatorPacket(&out, tb.spectators, newBattleUnitFledPacket(dcFighter.pet.ID))
+	}
 
 	if tb.awaitingAck {
 		allAcked := true
@@ -1421,7 +2008,9 @@ func (tb *TeamBattle) finishLocked(out *[]battleOutboundPacket, outcome int8) []
 		}
 		f.stopAutoTimer()
 		f.pendingCmd = nil
+		f.pendingPetCmd = nil
 		f.autoBattle = false
+		f.autoPetCmd = nil
 		if !f.fled {
 			participants = append(participants, f)
 			if !f.disconnected && f.session != nil && !f.session.isClosed() {
@@ -1451,6 +2040,9 @@ func (tb *TeamBattle) releaseSingleFighterSession(f *teamFighter) {
 		}
 		sess.player.MP = f.mp
 		sess.player.SP = f.sp
+		if f.pet != nil {
+			sess.player.RestoreActivePetAfterBattle(f.pet.HP, false)
+		}
 	}
 	sess.suppressNextBattleMapReload = true
 	closed := sess.closed.Load()
@@ -1460,6 +2052,9 @@ func (tb *TeamBattle) releaseSingleFighterSession(f *teamFighter) {
 	if !closed {
 		sess.SyncWealth()
 		sess.SyncVitals()
+		if f.pet != nil {
+			sess.syncActivePetVitals()
+		}
 		_ = sess.SavePlayer()
 		if f.fled {
 			sess.SendSystemNotice(fmt.Sprintf("已脱离与【%s】的战斗。", tb.enemies[0].Name))
@@ -1496,6 +2091,9 @@ func (tb *TeamBattle) postFinishRewardAndCleanup(outcome int8, participants []*t
 			}
 			sess.player.MP = f.mp
 			sess.player.SP = f.sp
+			if f.pet != nil {
+				sess.player.RestoreActivePetAfterBattle(f.pet.HP, false)
+			}
 			if outcome == BattleOutcomeVictory && tb.npcDef != nil && tb.npcDef.Battle != nil {
 				if tb.npcDef.Battle.WinExp > 0 {
 					sess.player.AddExp(tb.npcDef.Battle.WinExp)
@@ -1516,6 +2114,9 @@ func (tb *TeamBattle) postFinishRewardAndCleanup(outcome int8, participants []*t
 
 		sess.sendPvEBattleOutcomeNotices(outcome, enemyName, tb.npcDef)
 		sess.SyncVitals()
+		if f.pet != nil {
+			sess.syncActivePetVitals()
+		}
 		_ = sess.SavePlayer()
 	}
 

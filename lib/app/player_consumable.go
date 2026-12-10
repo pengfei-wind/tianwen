@@ -505,6 +505,9 @@ func (p *Player) UseBagConsumableCount(instanceID int64, count int32) (Consumabl
 	if usedCount > 1 {
 		return res, fmt.Errorf("【%s】暂不支持批量使用", targetItem.Name)
 	}
+	if spec, ok := config.GetPotionSpec(targetItem.TemplateID); ok && spec != nil && spec.IsRevive {
+		return res, fmt.Errorf("【%s】仅可在战斗中对倒地目标使用", targetItem.Name)
+	}
 	hpGain, mpGain := resolveConsumableRestore(targetItem)
 	if hpGain <= 0 && mpGain <= 0 {
 		return res, fmt.Errorf("【%s】无法直接使用", targetItem.Name)
