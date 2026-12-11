@@ -89,15 +89,18 @@ func (st *skillPanelState) close() {
 	st.detailOpen = false
 }
 
-// forgePanelState 锻造面板选中状态
+// forgePanelState 锻造与装备融合面板选中状态
 type forgePanelState struct {
-	pageOpen   bool
-	tab        int
-	page       int
-	detailOpen bool
-	targetID   int64
-	gemID      int64
-	npcID      int32
+	pageOpen      bool
+	pendingDialog int8
+	subView       int8
+	tab           int
+	page          int
+	detailOpen    bool
+	targetID      int64
+	gemID         int64
+	sacrificeID   int64
+	npcID         int32
 }
 
 func (st *forgePanelState) reset() {
@@ -106,9 +109,12 @@ func (st *forgePanelState) reset() {
 
 func (st *forgePanelState) close() {
 	st.pageOpen = false
+	st.pendingDialog = 0
+	st.subView = 0
 	st.detailOpen = false
 	st.targetID = 0
 	st.gemID = 0
+	st.sacrificeID = 0
 }
 
 // wingExpertPanelState 羽翼合成与分解界面状态
@@ -127,6 +133,35 @@ func (st *wingExpertPanelState) close() {
 	st.pageOpen = false
 	st.leftID = 0
 	st.inspectID = 0
+}
+
+// equipCraftPanelState 装备锻造大师目录与配方界面状态
+type equipCraftPanelState struct {
+	pageOpen           bool
+	pendingDialog      int8
+	subView            int8
+	bagTab             int8
+	npcID              int32
+	groupIdx           int
+	tabIdx             int
+	page               int
+	selectedTemplateID int32
+	targetTemplateID   int32
+	matItemID          int64
+}
+
+func (st *equipCraftPanelState) reset() {
+	*st = equipCraftPanelState{}
+}
+
+func (st *equipCraftPanelState) close() {
+	st.pageOpen = false
+	st.pendingDialog = equipCraftDialogNone
+	st.subView = 0
+	st.bagTab = 0
+	st.selectedTemplateID = 0
+	st.targetTemplateID = 0
+	st.matItemID = 0
 }
 
 // giftPanelState 赠送界面状态
@@ -293,6 +328,7 @@ type GameSession struct {
 	skillUI      skillPanelState
 	forgeUI      forgePanelState
 	wingExpertUI wingExpertPanelState
+	equipCraftUI equipCraftPanelState
 	giftUI       giftPanelState
 	wuhunUI      wuhunPanelState
 	mohunUI      mohunPanelState
@@ -314,6 +350,7 @@ func (s *GameSession) closeMutuallyExclusivePanels() {
 	s.skillUI.close()
 	s.forgeUI.close()
 	s.wingExpertUI.close()
+	s.equipCraftUI.close()
 	s.giftUI.reset()
 	s.wuhunUI.close()
 	s.mohunUI.close()

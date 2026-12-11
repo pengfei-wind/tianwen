@@ -228,6 +228,9 @@ func resolveItemDetail(viewer *Player, itemID int32) (int32, string) {
 	if gemTpl, ok := config.GetGemTemplate(itemID); ok && gemTpl != nil {
 		return gemTpl.TemplateID, config.FormatGemDetailDescription(gemTpl, 0)
 	}
+	if matTpl, ok := config.GetMaterialTemplate(itemID); ok && matTpl != nil {
+		return matTpl.TemplateID, config.FormatMaterialDetailDescription(matTpl, 0)
+	}
 	if featherTpl, ok := config.GetFeatherTemplate(itemID); ok && featherTpl != nil {
 		return featherTpl.TemplateID, config.FormatFeatherDetailDescription(featherTpl, 0)
 	}
@@ -821,6 +824,9 @@ func (s *GameSession) handleDropBagItem(instanceID int64) {
 	if s.forgeUI.gemID == droppedItem.InstanceID || int32(s.forgeUI.gemID) == int32(droppedItem.InstanceID) {
 		s.forgeUI.gemID = 0
 	}
+	if s.forgeUI.sacrificeID == droppedItem.InstanceID || int32(s.forgeUI.sacrificeID) == int32(droppedItem.InstanceID) {
+		s.forgeUI.sacrificeID = 0
+	}
 
 	ackPkt := protocol.NewPacket(protocol.OpInventoryAction)
 	ackPkt.AddShort(3)
@@ -911,6 +917,16 @@ func (s *GameSession) handleTaskDialog(pkt *protocol.Packet) {
 
 	if s.warehouseUI.menuOpen {
 		s.handleWarehouseDialog(int8(idxTaskVal))
+		return
+	}
+
+	if s.forgeUI.pendingDialog != forgeDialogNone {
+		s.handleForgeDialog(int8(idxTaskVal))
+		return
+	}
+
+	if s.equipCraftUI.pendingDialog != equipCraftDialogNone {
+		s.handleEquipCraftDialog(int8(idxTaskVal))
 		return
 	}
 

@@ -43,6 +43,46 @@ type QualificationEntry struct {
 	Percent  int16  `json:"percent"`   // 百分比数值，如 18 表示 +18%
 }
 
+// EquipmentBonusPoints 装备附加五维属性点（力量、防御、体力、智力、敏捷）
+type EquipmentBonusPoints struct {
+	Strength  int16
+	Defense   int16
+	Vitality  int16
+	Intellect int16
+	Agility   int16
+}
+
+// HasAny 返回是否包含任意非零附加五维属性点
+func (b EquipmentBonusPoints) HasAny() bool {
+	return b.Strength != 0 || b.Defense != 0 || b.Vitality != 0 || b.Intellect != 0 || b.Agility != 0
+}
+
+// FormatDetailLines 将附加五维属性格式化为详情文本行（如“力量+5”）
+func (b EquipmentBonusPoints) FormatDetailLines() []string {
+	entries := []struct {
+		name string
+		val  int16
+	}{
+		{name: "力量", val: b.Strength},
+		{name: "防御", val: b.Defense},
+		{name: "体力", val: b.Vitality},
+		{name: "智力", val: b.Intellect},
+		{name: "敏捷", val: b.Agility},
+	}
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if e.val == 0 {
+			continue
+		}
+		if e.val > 0 {
+			out = append(out, fmt.Sprintf("%s+%d", e.name, e.val))
+		} else {
+			out = append(out, fmt.Sprintf("%s%d", e.name, e.val))
+		}
+	}
+	return out
+}
+
 // EquipmentComputedStats 按品质与强化折算后的装备战斗属性
 type EquipmentComputedStats struct {
 	PhysAtk                int32
@@ -283,6 +323,11 @@ func (t *EquipmentTemplate) CanAppraise() bool {
 
 // RollQualifications 为装备的所有非零基础属性抽取同一档位的鉴定资质
 func (t *EquipmentTemplate) RollQualifications(qualityTier int8) []QualificationEntry {
+	return t.RollQualificationsWithRand(qualityTier, nil)
+}
+
+// RollQualificationsWithRand 按指定随机源为装备非零基础属性抽取同一档位的鉴定资质
+func (t *EquipmentTemplate) RollQualificationsWithRand(qualityTier int8, r *rand.Rand) []QualificationEntry {
 	if !t.CanAppraise() {
 		return nil
 	}
@@ -290,14 +335,35 @@ func (t *EquipmentTemplate) RollQualifications(qualityTier int8) []Qualification
 	if len(descriptors) == 0 {
 		return nil
 	}
-	sharedTier := RollQualificationTier(qualityTier)
+	sharedTier := RollQualificationTierWithRand(qualityTier, r)
 	result := make([]QualificationEntry, 0, len(descriptors))
 	for _, desc := range descriptors {
 		result = append(result, QualificationEntry{
 			StatKey:  desc.key,
 			StatName: desc.name,
 			TierName: sharedTier,
-			Percent:  RollQualificationPercentForTier(sharedTier),
+			Percent:  RollQualificationPercentForTierWithRand(sharedTier, r),
+		})
+	}
+	return result
+}
+
+// RollPerfectQualificationsWithRand 为装备的所有非零基础属性生成完美档位资质（17%~20%）
+func (t *EquipmentTemplate) RollPerfectQualificationsWithRand(qualityTier int8, r *rand.Rand) []QualificationEntry {
+	if !t.CanAppraise() {
+		return nil
+	}
+	descriptors := collectQualBaseStats(t.ComputeStats(qualityTier, 0))
+	if len(descriptors) == 0 {
+		return nil
+	}
+	result := make([]QualificationEntry, 0, len(descriptors))
+	for _, desc := range descriptors {
+		result = append(result, QualificationEntry{
+			StatKey:  desc.key,
+			StatName: desc.name,
+			TierName: QualTierPerfect,
+			Percent:  RollQualificationPercentForTierWithRand(QualTierPerfect, r),
 		})
 	}
 	return result
@@ -661,6 +727,11 @@ func (t *EquipmentTemplate) FormatDetailDescriptionForViewer(qualityTier int8, e
 
 // FormatDetailDescriptionForViewerWithWingLayer 按查看者门派与羽翼层数生成详情文本
 func (t *EquipmentTemplate) FormatDetailDescriptionForViewerWithWingLayer(qualityTier int8, enhanceLevel int16, currentDurability int16, isIdentified bool, qualifications []QualificationEntry, socketCount int8, sockets []SocketEntry, viewerSect int8, wingLayer int8) string {
+	return t.FormatDetailDescriptionComplete(qualityTier, enhanceLevel, currentDurability, isIdentified, qualifications, socketCount, sockets, viewerSect, wingLayer, EquipmentBonusPoints{}, "")
+}
+
+// FormatDetailDescriptionComplete 按查看者门派、羽翼层数、附加五维属性与制造者生成完整详情文本
+func (t *EquipmentTemplate) FormatDetailDescriptionComplete(qualityTier int8, enhanceLevel int16, currentDurability int16, isIdentified bool, qualifications []QualificationEntry, socketCount int8, sockets []SocketEntry, viewerSect int8, wingLayer int8, bonusPoints EquipmentBonusPoints, creatorName string) string {
 	if qualityTier < QualityCommon {
 		qualityTier = ParseQualityTier(t.Quality)
 	}
@@ -814,6 +885,16 @@ func (t *EquipmentTemplate) FormatDetailDescriptionForViewerWithWingLayer(qualit
 		}
 	}
 
+	if bonusLines := bonusPoints.FormatDetailLines(); len(bonusLines) > 0 {
+		for i, bl := range bonusLines {
+			if i == 0 {
+				lines = append(lines, "*9附加属性：*4"+bl)
+			} else {
+				lines = append(lines, "　　　　　*4"+bl)
+			}
+		}
+	}
+
 	if t.Description != "" {
 		descText := t.Description
 		if qualityTier != QualityCommon && strings.Contains(descText, "凡品") {
@@ -823,6 +904,10 @@ func (t *EquipmentTemplate) FormatDetailDescriptionForViewerWithWingLayer(qualit
 			descText += "_*0羽翼升级至映月境后外观会变化。"
 		}
 		lines = append(lines, "*9描述：*0"+descText)
+	}
+
+	if creator := strings.TrimSpace(creatorName); creator != "" {
+		lines = append(lines, "*5由"+creator+"制造")
 	}
 
 	if t.PriceCrystal > 0 || qualityTier >= QualityImmortal {
@@ -949,6 +1034,85 @@ func FindNextLevelTemplate(tpl *EquipmentTemplate, playerSectCode int8) (*Equipm
 			continue
 		}
 		if cand.RequiredLevel == best.RequiredLevel && ParseQualityTier(cand.Quality) == QualityCommon && ParseQualityTier(best.Quality) != QualityCommon {
+			best = cand
+		}
+	}
+	if best != nil {
+		return best, true
+	}
+	return nil, false
+}
+
+// FindPrevLevelTemplate 根据当前装备模板检索上一穿戴等级段（降级目标）的装备模板
+func FindPrevLevelTemplate(tpl *EquipmentTemplate, playerSectCode int8) (*EquipmentTemplate, bool) {
+	if tpl == nil {
+		return nil, false
+	}
+
+	targetSect := ParseSectCode(tpl.RequiredSect)
+	isWing := IsWingTemplate(tpl)
+	wingType := WingTypeNone
+	if isWing {
+		wingType = ResolveWingType(tpl.TemplateID, tpl.Name)
+	}
+
+	matchesCandidate := func(cand *EquipmentTemplate) bool {
+		if cand == nil || cand.Slot != tpl.Slot || cand.RequiredLevel >= tpl.RequiredLevel {
+			return false
+		}
+		if isWing {
+			if !IsWingTemplate(cand) || ResolveWingType(cand.TemplateID, cand.Name) != wingType {
+				return false
+			}
+		}
+		candSect := ParseSectCode(cand.RequiredSect)
+		if targetSect != 0 {
+			return candSect == targetSect
+		}
+		if tpl.Slot == 13 && playerSectCode > 0 {
+			return candSect == 0 || candSect == playerSectCode
+		}
+		return candSect == 0
+	}
+
+	isPreferredCommon := func(cand *EquipmentTemplate) bool {
+		return cand != nil && ParseQualityTier(cand.Quality) == QualityCommon && cand.PriceCrystal == 0
+	}
+
+	equipMu.RLock()
+	defer equipMu.RUnlock()
+
+	var linkedBest *EquipmentTemplate
+	for _, cand := range equipmentTemplateList {
+		if !matchesCandidate(cand) || cand.NextTemplateID != tpl.TemplateID {
+			continue
+		}
+		if linkedBest == nil {
+			linkedBest = cand
+			continue
+		}
+		if cand.RequiredLevel > linkedBest.RequiredLevel {
+			linkedBest = cand
+			continue
+		}
+		if cand.RequiredLevel == linkedBest.RequiredLevel && isPreferredCommon(cand) && !isPreferredCommon(linkedBest) {
+			linkedBest = cand
+		}
+	}
+	if linkedBest != nil {
+		return linkedBest, true
+	}
+
+	var best *EquipmentTemplate
+	for _, cand := range equipmentTemplateList {
+		if !matchesCandidate(cand) {
+			continue
+		}
+		if best == nil || cand.RequiredLevel > best.RequiredLevel {
+			best = cand
+			continue
+		}
+		if cand.RequiredLevel == best.RequiredLevel && isPreferredCommon(cand) && !isPreferredCommon(best) {
 			best = cand
 		}
 	}

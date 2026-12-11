@@ -8,7 +8,7 @@ import (
 	"tw_wind/config"
 )
 
-// AddBagConsumable 将消耗品或杂货堆叠放入随身背包
+// AddBagConsumable 将消耗品、杂货或打造材料堆叠放入对应背包
 func (p *Player) AddBagConsumable(prototypeID int32, name string, count int32, description string) error {
 	if count <= 0 {
 		return nil
@@ -18,6 +18,10 @@ func (p *Player) AddBagConsumable(prototypeID int32, name string, count int32, d
 	}
 
 	prototypeID = config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(prototypeID))
+	if config.IsMaterialTemplateID(prototypeID) {
+		_, err := p.AddMaterialStack(prototypeID, name, count, false)
+		return err
+	}
 	const defaultMaxStack int32 = 99
 	p.Bag.mu.Lock()
 	defer p.Bag.mu.Unlock()

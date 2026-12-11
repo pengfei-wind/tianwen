@@ -92,36 +92,37 @@ func (g *InlaidGem) UnmarshalJSON(data []byte) error {
 
 // Item 物品实例
 type Item struct {
-	InstanceID     int64
-	TemplateID     int32
-	Name           string
-	Type           ItemType
-	Slot           EquipSlot
-	RequiredLevel  int16
-	RequiredSect   int8 // 0 为通用
-	RequiredGender int8 // 0:通用, 1:男, 2:女
-	Quality        int8 // 1:凡品..5:仙品
-	FeatherTier    int8 `json:"feather_tier,omitempty"` // 成品羽毛成色 (1..5)
-	Score          int32
-	Count          int32
-	MaxStack       int32
-	IsBind         bool
-	Durability     int16
-	MaxDurability  int16
-	EnhanceLevel   int16
-	WingLayer      int8 // 羽翼在当前境界内的层数 (1..5)
-	IsIdentified   bool
-	Qualifications []config.QualificationEntry
-	BonusPoints    StatPoints
-	Stats          CombatStats
-	SocketCount    int8 // 已开凹槽数 (0..6)
-	InlaidGems     []InlaidGem
-	AppraisalStats CombatStats
-	AppraisalBonus StatPoints
-	SpecialSkills  []int32
-	SpecialEffects []int32
-	CreatorName    string
-	Ext            map[string]any
+	InstanceID         int64
+	TemplateID         int32
+	Name               string
+	Type               ItemType
+	Slot               EquipSlot
+	RequiredLevel      int16
+	RequiredSect       int8 // 0 为通用
+	RequiredGender     int8 // 0:通用, 1:男, 2:女
+	Quality            int8 // 1:凡品..5:仙品
+	FeatherTier        int8 `json:"feather_tier,omitempty"` // 成品羽毛成色 (1..5)
+	Score              int32
+	Count              int32
+	MaxStack           int32
+	IsBind             bool
+	Durability         int16
+	MaxDurability      int16
+	EnhanceLevel       int16
+	WingLayer          int8 // 羽翼在当前境界内的层数 (1..5)
+	IsIdentified       bool
+	GuaranteedQualTier string `json:"guaranteed_qual_tier,omitempty"` // 鉴定时保底产出的资质档位（如六等青铜锻造为“完美”）
+	Qualifications     []config.QualificationEntry
+	BonusPoints        StatPoints
+	Stats              CombatStats
+	SocketCount        int8 // 已开凹槽数 (0..6)
+	InlaidGems         []InlaidGem
+	AppraisalStats     CombatStats
+	AppraisalBonus     StatPoints
+	SpecialSkills      []int32
+	SpecialEffects     []int32
+	CreatorName        string
+	Ext                map[string]any
 }
 
 func normalizeLegacyWingTemplateID(templateID int32) (int32, int8, bool) {
@@ -634,6 +635,171 @@ func (p *Player) UpgradeItemLevelTier(instanceID int64) (*Item, string, int16, e
 	return item, oldName, item.RequiredLevel, nil
 }
 
+// DowngradeItemLevelTier 将背包装备降级至上一穿戴等级段（羽翼先降层再降境界）
+func (p *Player) DowngradeItemLevelTier(instanceID int64) (*Item, string, int16, error) {
+	if p == nil {
+		return nil, "", 0, fmt.Errorf("角色未就绪")
+	}
+	if _, _, inEquip := p.FindEquippedItem(instanceID); inEquip {
+		return nil, "", 0, fmt.Errorf("仅限随身背包中的装备可降级，请先卸下至背包")
+	}
+	item, _, ok := p.FindBagItem(instanceID)
+	if !ok || item == nil {
+		return nil, "", 0, fmt.Errorf("仅限随身背包中的装备可降级，未在背包中找到该装备")
+	}
+
+	item.SyncMetaFromTemplate()
+	tpl, hasTpl := config.GetEquipmentTemplate(item.TemplateID)
+	if !hasTpl || tpl == nil {
+		return nil, item.Name, item.RequiredLevel, fmt.Errorf("%s 暂不支持降级", item.Name)
+	}
+
+	if item.Slot == EquipSlotWing || config.IsWingTemplate(tpl) {
+		curLayer := config.NormalizeWingLayer(item.WingLayer)
+		oldName := item.Name
+		if curLayer > config.WingMinLayer {
+			item.WingLayer = curLayer - 1
+			item.SyncMetaFromTemplate()
+			item.CalculateScore()
+			p.RecalculateStats()
+			return item, oldName, item.RequiredLevel, nil
+		}
+		prevTpl, hasPrev := config.FindPrevLevelTemplate(tpl, p.SectCode)
+		if !hasPrev || prevTpl == nil {
+			return nil, item.Name, item.RequiredLevel, fmt.Errorf("%s 已达到最低境界（%s），无法继续降级", item.Name, config.WingRealmLayerText(item.RequiredLevel, curLayer))
+		}
+		item.TemplateID = prevTpl.TemplateID
+		item.Name = prevTpl.Name
+		item.Slot = EquipSlot(prevTpl.Slot)
+		item.RequiredLevel = prevTpl.RequiredLevel
+		item.RequiredSect = config.ParseSectCode(prevTpl.RequiredSect)
+		item.EnhanceLevel = 0
+		item.WingLayer = config.WingMaxLayer
+		if prevTpl.MaxDurability > 0 {
+			item.MaxDurability = prevTpl.MaxDurability
+			item.Durability = prevTpl.MaxDurability
+		}
+		item.SyncMetaFromTemplate()
+		item.CalculateScore()
+		p.RecalculateStats()
+		return item, oldName, item.RequiredLevel, nil
+	}
+
+	prevTpl, hasPrev := config.FindPrevLevelTemplate(tpl, p.SectCode)
+	if !hasPrev || prevTpl == nil {
+		return nil, item.Name, item.RequiredLevel, fmt.Errorf("%s 已是最低等级装备，无法继续降级", item.Name)
+	}
+
+	oldName := item.Name
+	item.TemplateID = prevTpl.TemplateID
+	item.Name = prevTpl.Name
+	item.Slot = EquipSlot(prevTpl.Slot)
+	item.RequiredLevel = prevTpl.RequiredLevel
+	item.RequiredSect = config.ParseSectCode(prevTpl.RequiredSect)
+	item.EnhanceLevel = 0
+	if prevTpl.MaxDurability > 0 {
+		item.MaxDurability = prevTpl.MaxDurability
+		item.Durability = prevTpl.MaxDurability
+	}
+	item.SyncMetaFromTemplate()
+	if item.IsIdentified {
+		item.Qualifications = prevTpl.AdaptQualifications(item.Quality, item.Qualifications)
+	}
+	item.CalculateScore()
+	p.RecalculateStats()
+	return item, oldName, item.RequiredLevel, nil
+}
+
+// FuseEquipmentBonusPoints 将背包中被融合装备的附加五维属性转移到主装备上，并销毁被融合装备
+func (p *Player) FuseEquipmentBonusPoints(mainInstanceID, sacrificeInstanceID int64) (mainItem *Item, sacrificeName string, transferred StatPoints, err error) {
+	if p == nil || p.Bag == nil {
+		return nil, "", StatPoints{}, fmt.Errorf("角色背包系统未就绪")
+	}
+	if mainInstanceID <= 0 {
+		return nil, "", StatPoints{}, fmt.Errorf("请先放入要融合的主装备")
+	}
+	if sacrificeInstanceID <= 0 {
+		return nil, "", StatPoints{}, fmt.Errorf("请先放入被融合的装备")
+	}
+	if mainInstanceID == sacrificeInstanceID || int32(mainInstanceID) == int32(sacrificeInstanceID) {
+		return nil, "", StatPoints{}, fmt.Errorf("主装备与被融合装备不能为同一件装备")
+	}
+	if _, _, inEq := p.FindEquippedItem(mainInstanceID); inEq {
+		return nil, "", StatPoints{}, fmt.Errorf("仅限随身背包中的装备可进行融合，请先卸下主装备")
+	}
+	if _, _, inEq := p.FindEquippedItem(sacrificeInstanceID); inEq {
+		return nil, "", StatPoints{}, fmt.Errorf("仅限随身背包中的装备可进行融合，请先卸下被融合装备")
+	}
+
+	p.Bag.mu.Lock()
+	var (
+		mainSlot int16
+		sacSlot  int16
+		sacItem  *Item
+	)
+	for slot, it := range p.Bag.Slots {
+		if it == nil {
+			continue
+		}
+		if it.InstanceID == mainInstanceID || int32(it.InstanceID) == int32(mainInstanceID) {
+			mainItem = it
+			mainSlot = slot
+		} else if it.InstanceID == sacrificeInstanceID || int32(it.InstanceID) == int32(sacrificeInstanceID) {
+			sacItem = it
+			sacSlot = slot
+		}
+	}
+	if mainItem == nil || mainSlot == 0 {
+		p.Bag.mu.Unlock()
+		return nil, "", StatPoints{}, fmt.Errorf("未在随身背包中找到主装备，请重新放入")
+	}
+	if sacItem == nil || sacSlot == 0 {
+		p.Bag.mu.Unlock()
+		return nil, "", StatPoints{}, fmt.Errorf("未在随身背包中找到被融合装备，请重新放入")
+	}
+	if mainItem.Type != ItemTypeEquip && mainItem.Slot == EquipSlotNone {
+		p.Bag.mu.Unlock()
+		return nil, "", StatPoints{}, fmt.Errorf("主槽位中不是可融合的装备")
+	}
+	if sacItem.Type != ItemTypeEquip && sacItem.Slot == EquipSlotNone {
+		p.Bag.mu.Unlock()
+		return nil, "", StatPoints{}, fmt.Errorf("被融合槽位中不是可融合的装备")
+	}
+	if mainItem.IsWing() || mainItem.Slot == EquipSlotTalisman {
+		p.Bag.mu.Unlock()
+		return nil, "", StatPoints{}, fmt.Errorf("羽翼与法宝暂不支持装备融合")
+	}
+	if sacItem.IsWing() || sacItem.Slot == EquipSlotTalisman {
+		p.Bag.mu.Unlock()
+		return nil, "", StatPoints{}, fmt.Errorf("羽翼与法宝不可作为被融合装备")
+	}
+	mainItem.SyncMetaFromTemplate()
+	sacItem.SyncMetaFromTemplate()
+	if mainItem.RequiredLevel != sacItem.RequiredLevel {
+		p.Bag.mu.Unlock()
+		return nil, "", StatPoints{}, fmt.Errorf("装备融合要求两件装备等级相同（主装备 %d 级，被融合装备 %d 级）", mainItem.RequiredLevel, sacItem.RequiredLevel)
+	}
+
+	transferred = sacItem.GetTotalBonusPoints()
+	if transferred.Strength <= 0 && transferred.Defense <= 0 && transferred.Vitality <= 0 && transferred.Intellect <= 0 && transferred.Agility <= 0 {
+		p.Bag.mu.Unlock()
+		return nil, "", StatPoints{}, fmt.Errorf("被融合装备【%s】没有附加属性，无法进行融合", sacItem.Name)
+	}
+
+	sacrificeName = sacItem.Name
+	mainItem.BonusPoints = transferred
+	mainItem.AppraisalBonus = StatPoints{}
+	if sacItem.IsBind {
+		mainItem.IsBind = true
+	}
+	delete(p.Bag.Slots, sacSlot)
+	p.Bag.mu.Unlock()
+
+	mainItem.CalculateScore()
+	p.RecalculateStats()
+	return mainItem, sacrificeName, transferred, nil
+}
+
 // AppraiseBagItem 对背包未鉴定装备进行首次资质鉴定
 func (p *Player) AppraiseBagItem(instanceID int64) (*Item, []config.QualificationEntry, error) {
 	if p == nil {
@@ -663,7 +829,11 @@ func (p *Player) AppraiseBagItem(instanceID int64) (*Item, []config.Qualificatio
 
 	var quals []config.QualificationEntry
 	if tpl, hasTpl := config.GetEquipmentTemplate(item.TemplateID); hasTpl && tpl != nil {
-		quals = tpl.RollQualifications(item.Quality)
+		if item.GuaranteedQualTier == config.QualTierPerfect {
+			quals = tpl.RollPerfectQualificationsWithRand(item.Quality, nil)
+		} else {
+			quals = tpl.RollQualifications(item.Quality)
+		}
 	} else {
 		fallbackStats := []struct {
 			key  string
@@ -681,7 +851,10 @@ func (p *Player) AppraiseBagItem(instanceID int64) (*Item, []config.Qualificatio
 			{key: "dodge", name: "闪避", val: int32(item.Stats.Dodge)},
 			{key: "crit", name: "暴击", val: int32(item.Stats.PhysCrit)},
 		}
-		sharedTier := config.RollQualificationTier(item.Quality)
+		sharedTier := item.GuaranteedQualTier
+		if sharedTier == "" {
+			sharedTier = config.RollQualificationTier(item.Quality)
+		}
 		for _, fs := range fallbackStats {
 			if fs.val <= 0 {
 				continue
@@ -696,6 +869,7 @@ func (p *Player) AppraiseBagItem(instanceID int64) (*Item, []config.Qualificatio
 	}
 
 	item.IsIdentified = true
+	item.GuaranteedQualTier = ""
 	item.Qualifications = quals
 	item.CalculateScore()
 	p.RecalculateStats()
@@ -1704,7 +1878,8 @@ func formatItemDetailSnapshot(item *Item, viewerSect int8) (int32, string) {
 		}
 	}
 	if ok && tpl != nil {
-		return protoID, tpl.FormatDetailDescriptionForViewerWithWingLayer(
+		bp := item.GetTotalBonusPoints()
+		return protoID, tpl.FormatDetailDescriptionComplete(
 			item.Quality,
 			item.EnhanceLevel,
 			item.Durability,
@@ -1714,6 +1889,14 @@ func formatItemDetailSnapshot(item *Item, viewerSect int8) (int32, string) {
 			item.BuildSocketEntries(),
 			viewerSect,
 			item.WingLayer,
+			config.EquipmentBonusPoints{
+				Strength:  bp.Strength,
+				Defense:   bp.Defense,
+				Vitality:  bp.Vitality,
+				Intellect: bp.Intellect,
+				Agility:   bp.Agility,
+			},
+			item.CreatorName,
 		)
 	}
 	return protoID, formatItemFallbackForViewer(item, viewerSect)

@@ -198,9 +198,11 @@ func (s *GameSession) refreshBulkAllocPanelInPlace(clearInputs bool) {
 
 	s.player.mu.RLock()
 	sp := *s.player.ActiveStatPoints()
+	eqBonus := s.player.Build.EquipmentBonus
 	s.player.mu.RUnlock()
 
 	currentStats := [5]int16{sp.Strength, sp.Defense, sp.Vitality, sp.Intellect, sp.Agility}
+	bonusStats := [5]int16{eqBonus.Strength, eqBonus.Defense, eqBonus.Vitality, eqBonus.Intellect, eqBonus.Agility}
 
 	pkt := protocol.NewPacket(protocol.OpUITextInjector)
 	pkt.AddByte(0)
@@ -215,7 +217,11 @@ func (s *GameSession) refreshBulkAllocPanelInPlace(clearInputs bool) {
 	for i, statVal := range currentStats {
 		pkt.AddInt(bulkAllocStatLabels[i].widgetID)
 		pkt.AddShort(1)
-		pkt.AddString(fmt.Sprintf("9%s(当前:%d)", bulkAllocStatLabels[i].title, statVal))
+		if bonusStats[i] > 0 {
+			pkt.AddString(fmt.Sprintf("9%s(当前:%d+%d)", bulkAllocStatLabels[i].title, statVal, bonusStats[i]))
+		} else {
+			pkt.AddString(fmt.Sprintf("9%s(当前:%d)", bulkAllocStatLabels[i].title, statVal))
+		}
 	}
 
 	pkt.AddInt(BulkAllocHintLabel)

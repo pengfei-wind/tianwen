@@ -27,6 +27,15 @@ const (
 	GemHitLevel3ID     int32 = -1991335191 // 无符号 2303632105，三等命中石
 	GemDodgeLevel3ID   int32 = -1991235191 // 无符号 2303732105，三等闪避石
 
+	GemSpeedLevel4ID   int32 = -1991925191 // 无符号 2303042105，四等速度石
+	GemPhysAtkLevel4ID int32 = -1991825191 // 无符号 2303142105，四等攻击石
+	GemMagAtkLevel4ID  int32 = -1991725191 // 无符号 2303242105，四等法攻石
+	GemMaxHPLevel4ID   int32 = -1991625191 // 无符号 2303342105，四等生命石
+	GemPhysDefLevel4ID int32 = -1991525191 // 无符号 2303442105，四等物防石
+	GemMagDefLevel4ID  int32 = -1991425191 // 无符号 2303542105，四等法防石
+	GemHitLevel4ID     int32 = -1991325191 // 无符号 2303642105，四等命中石
+	GemDodgeLevel4ID   int32 = -1991225191 // 无符号 2303742105，四等闪避石
+
 	GemSpeedLevel5ID   int32 = -1991915191 // 无符号 2303052105，五等速度石
 	GemPhysAtkLevel5ID int32 = -1991815191 // 无符号 2303152105，五等攻击石
 	GemMagAtkLevel5ID  int32 = -1991715191 // 无符号 2303252105，五等法攻石

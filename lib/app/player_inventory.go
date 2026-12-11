@@ -569,17 +569,27 @@ func (p *Player) CheckBagCapacityForPurchase(prototypeID int32, isGear bool, qua
 		return false, 0, 0, 0
 	}
 
-	p.Bag.mu.RLock()
-	defer p.Bag.mu.RUnlock()
+	inv := p.Bag
+	defaultCap := DefaultBagCapacity
+	if !isGear && config.IsMaterialTemplateID(prototypeID) {
+		inv = p.EnsureMaterialBag()
+		defaultCap = p.expectedMaterialBagCapacity()
+	}
+	if inv == nil {
+		return false, 0, 0, 0
+	}
 
-	capacity := p.Bag.Capacity
+	inv.mu.RLock()
+	defer inv.mu.RUnlock()
+
+	capacity := inv.Capacity
 	if capacity <= 0 {
-		capacity = DefaultBagCapacity
+		capacity = defaultCap
 	}
 
 	if isGear {
 		for slot := int16(1); slot <= capacity; slot++ {
-			if it, exists := p.Bag.Slots[slot]; !exists || it == nil {
+			if it, exists := inv.Slots[slot]; !exists || it == nil {
 				freeSlots++
 			}
 		}
@@ -592,7 +602,7 @@ func (p *Player) CheckBagCapacityForPurchase(prototypeID int32, isGear bool, qua
 	normProto := config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(prototypeID))
 	var partialRoom int64
 	for slot := int16(1); slot <= capacity; slot++ {
-		it, exists := p.Bag.Slots[slot]
+		it, exists := inv.Slots[slot]
 		if !exists || it == nil {
 			freeSlots++
 			continue

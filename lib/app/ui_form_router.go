@@ -51,6 +51,8 @@ func (s *GameSession) handleUIFormClose(resourceID int32) {
 	case WingExpertFormID, WingExpertFormBase:
 		s.wingExpertUI.close()
 		s.clearSilverFallbackConfirm()
+	case EquipCraftFormID, EquipCraftFormBase:
+		s.equipCraftUI.close()
 	case GiftFormID, GiftFormBase:
 		s.giftUI.reset()
 	case WuhunFormID, WuhunFormBase:
@@ -74,6 +76,7 @@ func (s *GameSession) handleUIFormClose(resourceID int32) {
 
 func (s *GameSession) closeTransientMenuPanels() {
 	s.wingExpertUI.pageOpen = false
+	s.equipCraftUI.pageOpen = false
 	s.giftUI.pageOpen = false
 	s.clearSilverFallbackConfirm()
 }
@@ -157,6 +160,8 @@ func (s *GameSession) dispatchUIFormByResource(pkt *protocol.Packet, subCmd, res
 		s.handleWuhunUIForm(pkt, subCmd, resourceID, extra)
 	case isWingExpertFormResource(resourceID):
 		s.handleWingExpertUIForm(pkt, subCmd, resourceID, extra)
+	case isEquipCraftFormResource(resourceID):
+		s.handleEquipCraftUIForm(pkt, subCmd, resourceID, extra)
 	case isForgeFormResource(resourceID):
 		s.handleForgeUIForm(pkt, subCmd, resourceID, extra)
 	case resourceID == SkillSoftRight:
@@ -195,6 +200,8 @@ func (s *GameSession) dispatchUIFormByActivePanel(pkt *protocol.Packet, subCmd, 
 		s.handleWuhunUIForm(pkt, subCmd, resourceID, extra)
 	case s.wingExpertUI.pageOpen:
 		s.handleWingExpertUIForm(pkt, subCmd, resourceID, extra)
+	case s.equipCraftUI.pageOpen:
+		s.handleEquipCraftUIForm(pkt, subCmd, resourceID, extra)
 	case s.forgeUI.pageOpen:
 		s.handleForgeUIForm(pkt, subCmd, resourceID, extra)
 	case s.skillUI.pageOpen:

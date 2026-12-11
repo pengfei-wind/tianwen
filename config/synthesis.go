@@ -12,6 +12,14 @@ const (
 	MaterialWoodTier1ID    int32 = -1884755194 // 无符号 2410212102，一等灵木
 	MaterialSilkTier1ID    int32 = -1884655193 // 无符号 2410312103，一等云锦
 	MaterialLeatherTier1ID int32 = -1884555192 // 无符号 2410412104，一等兽皮
+
+	// 青铜锻造材料模板编号（对应 5211616.png 第 0 帧，支持一至六等融合与 1 拆 3 分解）
+	MaterialBronzeTier1ID int32 = -1884455196 // 无符号 2410512100，一等青铜
+	MaterialBronzeTier2ID int32 = -1884445196 // 无符号 2410522100，二等青铜
+	MaterialBronzeTier3ID int32 = -1884435196 // 无符号 2410532100，三等青铜
+	MaterialBronzeTier4ID int32 = -1884425196 // 无符号 2410542100，四等青铜
+	MaterialBronzeTier5ID int32 = -1884415196 // 无符号 2410552100，五等青铜
+	MaterialBronzeTier6ID int32 = -1884405196 // 无符号 2410562100，六等青铜
 )
 
 // MaterialTemplate 可合成与分解的打造材料模板配置
@@ -19,6 +27,7 @@ type MaterialTemplate struct {
 	TemplateID  int32
 	Family      string
 	Tier        int8
+	MaxTier     int8
 	Name        string
 	Description string
 }
@@ -26,6 +35,7 @@ type MaterialTemplate struct {
 type materialFamilySpec struct {
 	baseU32 uint32
 	family  string
+	maxTier int8
 	usage   string
 }
 
@@ -34,42 +44,74 @@ var materialTierLabels = [7]string{
 }
 
 var materialFamilySpecs = []materialFamilySpec{
-	{baseU32: 2410002100, family: "纯银", usage: "精炼饰品与兵刃的银质灵材"},
-	{baseU32: 2410102101, family: "玄铁", usage: "锻造重甲与神兵的玄铁矿材"},
-	{baseU32: 2410202102, family: "灵木", usage: "雕琢法杖与长弓的灵木良材"},
-	{baseU32: 2410302103, family: "云锦", usage: "缝制法袍与披风的云锦织材"},
-	{baseU32: 2410402104, family: "兽皮", usage: "鞣制护腕与战靴的坚韧皮材"},
+	{baseU32: 2410002100, family: "纯银", maxTier: 7, usage: "精炼饰品与兵刃的银质灵材"},
+	{baseU32: 2410102101, family: "玄铁", maxTier: 7, usage: "锻造重甲与神兵的玄铁矿材"},
+	{baseU32: 2410202102, family: "灵木", maxTier: 7, usage: "雕琢法杖与长弓的灵木良材"},
+	{baseU32: 2410302103, family: "云锦", maxTier: 7, usage: "缝制法袍与披风的云锦织材"},
+	{baseU32: 2410402104, family: "兽皮", maxTier: 7, usage: "鞣制护腕与战靴的坚韧皮材"},
+	{baseU32: 2410502100, family: "青铜", maxTier: 6, usage: "在装备锻造大师处锻造各部位神装的青铜灵材"},
 }
 
 var (
 	materialTemplateList []*MaterialTemplate
 	materialTemplateMap  map[int32]*MaterialTemplate
+	bronzeByTierMap      map[int8]*MaterialTemplate
 )
 
 func init() {
 	materialTemplateList = make([]*MaterialTemplate, 0, len(materialFamilySpecs)*7)
 	materialTemplateMap = make(map[int32]*MaterialTemplate, len(materialFamilySpecs)*7)
+	bronzeByTierMap = make(map[int8]*MaterialTemplate, 6)
 
 	for _, fam := range materialFamilySpecs {
-		for idx := 0; idx < 7; idx++ {
+		maxTier := fam.maxTier
+		if maxTier <= 0 || maxTier > int8(len(materialTierLabels)) {
+			maxTier = int8(len(materialTierLabels))
+		}
+		for idx := 0; idx < int(maxTier); idx++ {
 			tier := int8(idx + 1)
 			tierLabel := materialTierLabels[idx]
 			tplID := int32(fam.baseU32 + uint32(tier)*10000)
 			desc := fmt.Sprintf("%s%s，%s，可在长安材料合成处合成为更高一等", tierLabel, fam.family, fam.usage)
-			if tier == 7 {
+			if tier >= maxTier {
 				desc = fmt.Sprintf("%s%s，%s，已达最高等阶，可在长安材料合成处分解为低一等材料", tierLabel, fam.family, fam.usage)
 			}
 			tpl := &MaterialTemplate{
 				TemplateID:  tplID,
 				Family:      fam.family,
 				Tier:        tier,
+				MaxTier:     maxTier,
 				Name:        tierLabel + fam.family,
 				Description: desc,
 			}
 			materialTemplateList = append(materialTemplateList, tpl)
 			materialTemplateMap[tplID] = tpl
+			if fam.family == "青铜" {
+				bronzeByTierMap[tier] = tpl
+			}
 		}
 	}
+}
+
+// GetBronzeTemplateByTier 按青铜等阶（1~6）查询对应青铜模板
+func GetBronzeTemplateByTier(tier int8) (*MaterialTemplate, bool) {
+	tpl, ok := bronzeByTierMap[tier]
+	return tpl, ok
+}
+
+// IsBronzeTemplateID 判断模板编号是否属于青铜锻造材料
+func IsBronzeTemplateID(templateID int32) bool {
+	tpl, ok := materialTemplateMap[templateID]
+	return ok && tpl != nil && tpl.Family == "青铜"
+}
+
+// BronzeTierOfTemplateID 返回青铜模板对应的等阶（1~6）
+func BronzeTierOfTemplateID(templateID int32) (int8, bool) {
+	tpl, ok := materialTemplateMap[templateID]
+	if !ok || tpl == nil || tpl.Family != "青铜" {
+		return 0, false
+	}
+	return tpl.Tier, true
 }
 
 // GetMaterialTemplate 按模板编号查询打造材料配置
@@ -137,7 +179,11 @@ func GetSynthNextTemplate(templateID int32) (nextID int32, nextName string, isMa
 	}
 
 	if matTpl, found := GetMaterialTemplate(templateID); found && matTpl != nil {
-		if matTpl.Tier < 1 || matTpl.Tier >= 7 {
+		maxTier := matTpl.MaxTier
+		if maxTier <= 0 {
+			maxTier = 7
+		}
+		if matTpl.Tier < 1 || matTpl.Tier >= maxTier {
 			return 0, "", true, false
 		}
 		candidateID := int32(uint32(matTpl.TemplateID) + 10000)
@@ -150,10 +196,17 @@ func GetSynthNextTemplate(templateID int32) (nextID int32, nextName string, isMa
 	return 0, "", false, false
 }
 
-// GetDecompPrevTemplate 查询二至七等打造材料分解后的低一等目标模板编号与名称
+// GetDecompPrevTemplate 查询二至最高等打造材料分解后的低一等目标模板编号与名称
 func GetDecompPrevTemplate(templateID int32) (prevID int32, prevName string, ok bool) {
 	matTpl, found := GetMaterialTemplate(templateID)
-	if !found || matTpl == nil || matTpl.Tier < 2 || matTpl.Tier > 7 {
+	if !found || matTpl == nil {
+		return 0, "", false
+	}
+	maxTier := matTpl.MaxTier
+	if maxTier <= 0 {
+		maxTier = 7
+	}
+	if matTpl.Tier < 2 || matTpl.Tier > maxTier {
 		return 0, "", false
 	}
 	candidateID := int32(uint32(matTpl.TemplateID) - 10000)

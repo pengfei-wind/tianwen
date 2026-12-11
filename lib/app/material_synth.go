@@ -143,6 +143,8 @@ func (s *GameSession) OpenMaterialSynthMenu(npcID int32) {
 	}
 	s.synthUI.pendingBatchConsumableID = 0
 	s.warehouseUI.reset()
+	s.equipCraftUI.pendingDialog = equipCraftDialogNone
+	s.forgeUI.pendingDialog = forgeDialogNone
 	s.clearSilverFallbackConfirm()
 	s.synthUI.pendingDialog = synthDialogMain
 	s.synthUI.pendingNPCID = npcID
@@ -164,7 +166,7 @@ func (s *GameSession) openMaterialSynthHelpMenu() {
 	s.synthUI.pendingBatchConsumableID = 0
 	s.synthUI.pendingDialog = synthDialogHelp
 
-	s.sendTaskDialogPacket(0, 0, 1, "放入 3/4/5 个同等级材料或灵石合成更高一等，成功率分别为 60%/80%/100%；随身背包灵石可由 1~8 等逐级合成至 9 等，材料背包材料可由 1~6 等逐级合成至 7 等，且支持将高阶材料 1 拆 3 分解为低一等材料。")
+	s.sendTaskDialogPacket(0, 0, 1, "放入 3/4/5 个同等级材料或灵石合成更高一等，成功率分别为 60%/80%/100%；随身背包灵石可由 1~8 等逐级合成至 9 等，材料背包普通材料可由 1~6 等合成至 7 等，青铜可由 1~5 等合成至 6 等，且均支持高阶材料 1 拆 3 分解为低一等材料。")
 	s.sendTaskDialogPacket(0, 1, 2, "返回上一页")
 	s.sendTaskDialogPacket(0, 2, 2, "再见。")
 	s.sendTaskDialogPacket(0, 0, 100, "")

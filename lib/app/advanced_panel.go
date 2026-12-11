@@ -200,11 +200,28 @@ func ComputePlayerPowerBreakdown(p *Player) PlayerPowerBreakdown {
 	}
 
 	var equippedWingItem *Item
+	totalEquipExtraAttrs := 0
 	if p.Equipment != nil {
 		p.Equipment.mu.RLock()
 		for slotKey, item := range p.Equipment.Slots {
 			if item == nil {
 				continue
+			}
+			bp := item.GetTotalBonusPoints()
+			if bp.Strength > 0 {
+				totalEquipExtraAttrs += int(bp.Strength)
+			}
+			if bp.Defense > 0 {
+				totalEquipExtraAttrs += int(bp.Defense)
+			}
+			if bp.Vitality > 0 {
+				totalEquipExtraAttrs += int(bp.Vitality)
+			}
+			if bp.Intellect > 0 {
+				totalEquipExtraAttrs += int(bp.Intellect)
+			}
+			if bp.Agility > 0 {
+				totalEquipExtraAttrs += int(bp.Agility)
 			}
 			slot := item.Slot
 			if slot == EquipSlotNone {
@@ -231,6 +248,7 @@ func ComputePlayerPowerBreakdown(p *Player) PlayerPowerBreakdown {
 		}
 		p.Equipment.mu.RUnlock()
 	}
+	pb.EquipExtraAttrPower = totalEquipExtraAttrs / 5
 
 	for _, lvl := range []int8{
 		p.Cultivations.AttackLevel,

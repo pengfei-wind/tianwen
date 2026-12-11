@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"tw_wind/config"
 	"tw_wind/lib/protocol"
 )
 
@@ -42,6 +43,16 @@ type MaterialSynthBridge interface {
 // WarehouseBridge 打开仓库管家菜单的会话扩展接口
 type WarehouseBridge interface {
 	OpenWarehouseMenu(npcID int32)
+}
+
+// EquipCraftBridge 打开装备锻造大师目录菜单的会话扩展接口
+type EquipCraftBridge interface {
+	OpenEquipCraftMenu(npcID int32)
+}
+
+// ForgeMenuBridge 打开天工铸造师功能选择菜单的会话扩展接口
+type ForgeMenuBridge interface {
+	OpenForgeMenu(npcID int32)
 }
 
 // PlayerBridge NPC 交互所需的玩家数据读写接口
@@ -249,13 +260,18 @@ func (h *ShopActionHandler) OnPurchase(ctx *ActionContext, prototypeID int32, qu
 		return nil
 	}
 
+	bagLabel := "随身背包"
+	if targetGoods.Slot <= 0 && config.IsMaterialTemplateID(targetGoods.PrototypeID) {
+		bagLabel = "材料背包"
+	}
+
 	if checker, ok := ctx.Player.(BagCapacityChecker); ok {
 		canFit, maxCanFit, neededSlots, freeSlots := checker.CheckBagCapacityForPurchase(targetGoods.PrototypeID, targetGoods.Slot > 0, quantity)
 		if !canFit {
 			if targetGoods.Slot > 0 {
-				ctx.Session.SendNotice(fmt.Sprintf("购买失败：背包空间不足！购买【%s】x%d 需要 %d 个空位，当前仅剩 %d 格。", targetGoods.Name, quantity, neededSlots, freeSlots))
+				ctx.Session.SendNotice(fmt.Sprintf("购买失败：%s空间不足！购买【%s】x%d 需要 %d 个空位，当前仅剩 %d 格。", bagLabel, targetGoods.Name, quantity, neededSlots, freeSlots))
 			} else {
-				ctx.Session.SendNotice(fmt.Sprintf("购买失败：背包空间不足！购买【%s】x%d 需要 %d 个空位，当前空余 %d 格（最多还可容纳 %d 个）。", targetGoods.Name, quantity, neededSlots, freeSlots, maxCanFit))
+				ctx.Session.SendNotice(fmt.Sprintf("购买失败：%s空间不足！购买【%s】x%d 需要 %d 个空位，当前空余 %d 格（最多还可容纳 %d 个）。", bagLabel, targetGoods.Name, quantity, neededSlots, freeSlots, maxCanFit))
 			}
 			return nil
 		}
@@ -302,15 +318,15 @@ func (h *ShopActionHandler) OnPurchase(ctx *ActionContext, prototypeID int32, qu
 		} else {
 			if err := ctx.Player.AddBagConsumable(targetGoods.PrototypeID, targetGoods.Name, quantity, targetGoods.Description); err != nil {
 				ctx.Player.AddCrystals(totalCrystal)
-				ctx.Session.SendNotice("购买失败：随身背包已满，未能容纳购买的道具！")
+				ctx.Session.SendNotice(fmt.Sprintf("购买失败：%s已满，未能容纳购买的道具！", bagLabel))
 				return nil
 			}
 		}
 
 		ctx.Session.SyncWealth()
 		_ = ctx.Session.SavePlayer()
-		ctx.Session.SendNotice(fmt.Sprintf("购买成功：消耗 %d 仙晶购得【%s】x%d 并放入随身背包！", totalCrystal, targetGoods.Name, purchasedQty))
-		ctx.Session.SendSysMsg(fmt.Sprintf("你在 %s 处消耗 %d 仙晶购得【%s】x%d，已放入随身背包。", ctx.NPC.Name, totalCrystal, targetGoods.Name, purchasedQty))
+		ctx.Session.SendNotice(fmt.Sprintf("购买成功：消耗 %d 仙晶购得【%s】x%d 并放入%s！", totalCrystal, targetGoods.Name, purchasedQty, bagLabel))
+		ctx.Session.SendSysMsg(fmt.Sprintf("你在 %s 处消耗 %d 仙晶购得【%s】x%d，已放入%s。", ctx.NPC.Name, totalCrystal, targetGoods.Name, purchasedQty, bagLabel))
 		return nil
 	}
 
@@ -714,10 +730,15 @@ func NewCraftMasterActionHandler() *CraftMasterActionHandler {
 	return &CraftMasterActionHandler{BaseHandler: BaseHandler{cat: CategoryFunction}}
 }
 
-// OnClick 优先打开 Form 188 锻造工坊，无对应界面时回退确认框
+// OnClick 优先打开天工铸造师功能选择菜单（装备升级 / 装备融合），未实现菜单接口时直接打开锻造工坊
 func (h *CraftMasterActionHandler) OnClick(ctx *ActionContext) error {
 	if err := sendInteractionReceipt(ctx.Session); err != nil {
 		return err
+	}
+
+	if bridge, ok := ctx.Session.(ForgeMenuBridge); ok {
+		bridge.OpenForgeMenu(ctx.NPC.ID)
+		return nil
 	}
 
 	if ctx.Session.OpenForgeWorkshop(ctx.NPC) {
@@ -730,16 +751,20 @@ func (h *CraftMasterActionHandler) OnClick(ctx *ActionContext) error {
 		return sendConfirmationDialog(ctx.Session, ctx.NPC.ID, prompt)
 	}
 
-	prompt := fmt.Sprintf("天工铸造师：可为【%s】进行升阶、提品、鉴定、开孔或镶嵌灵石，请在锻造界面中选择操作。", gear.Name)
+	prompt := fmt.Sprintf("天工铸造师：可为【%s】进行升阶、降级、提品、鉴定、开孔、镶嵌灵石或装备融合，请在锻造界面中选择操作。", gear.Name)
 	return sendConfirmationDialog(ctx.Session, ctx.NPC.ID, prompt)
 }
 
-// OnConfirm 打开锻造工坊或提示前往界面操作
+// OnConfirm 打开功能菜单或锻造工坊
 func (h *CraftMasterActionHandler) OnConfirm(ctx *ActionContext) error {
+	if bridge, ok := ctx.Session.(ForgeMenuBridge); ok {
+		bridge.OpenForgeMenu(ctx.NPC.ID)
+		return nil
+	}
 	if ctx.Session.OpenForgeWorkshop(ctx.NPC) {
 		return nil
 	}
-	ctx.Session.SendNotice("请在长安天工铸造师锻造界面中选择升阶、提品、鉴定、开凹槽或镶嵌灵石！")
+	ctx.Session.SendNotice("请在长安天工铸造师锻造界面中选择装备升级或装备融合！")
 	return nil
 }
 
@@ -808,6 +833,41 @@ func (h *WarehouseActionHandler) OnClick(ctx *ActionContext) error {
 	}
 	if prompt == "" {
 		prompt = "在我这里存放东西是最安全的！"
+	}
+	ctx.Session.SendNotice(prompt)
+	return nil
+}
+
+// EquipCraftActionHandler 装备锻造大师处理器，打开装备锻造目录菜单
+type EquipCraftActionHandler struct {
+	BaseHandler
+}
+
+func NewEquipCraftActionHandler() *EquipCraftActionHandler {
+	return &EquipCraftActionHandler{BaseHandler: BaseHandler{cat: CategoryFunction}}
+}
+
+func (h *EquipCraftActionHandler) Category() Category {
+	return CategoryFunction
+}
+
+// OnClick 发送交互确认并打开装备锻造大师菜单
+func (h *EquipCraftActionHandler) OnClick(ctx *ActionContext) error {
+	if err := sendInteractionReceipt(ctx.Session); err != nil {
+		return err
+	}
+
+	if bridge, ok := ctx.Session.(EquipCraftBridge); ok {
+		bridge.OpenEquipCraftMenu(ctx.NPC.ID)
+		return nil
+	}
+
+	prompt := ""
+	if ctx.NPC != nil {
+		prompt = ctx.NPC.Greeting
+	}
+	if prompt == "" {
+		prompt = "炉火燃千载，青铜铸神兵！少侠可在此消耗青铜亲手锻造各部位神装！"
 	}
 	ctx.Session.SendNotice(prompt)
 	return nil
