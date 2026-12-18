@@ -2,18 +2,110 @@ package app
 
 import (
 	"context"
+	"errors"
 	"log"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+
 	"tw_wind/config"
+	"tw_wind/lib/skill"
 	"tw_wind/lib/storage"
+	"tw_wind/lib/user"
 )
 
 // GlobalStore 全局数据库存储实例
 var GlobalStore storage.Store
+
+// Runtime 服务端运行时依赖集合
+type Runtime struct {
+	mu            sync.RWMutex
+	Store         storage.Store
+	Players       *PlayerManager
+	Maps          *MapManager
+	SceneHub      *SceneBroadcastHub
+	SparHub       *SparInviteHub
+	TeamHub       *TeamHub
+	ChatItemLinks *chatItemLinkStore
+}
+
+// DefaultRuntime 默认运行时实例，指向包级共享组件
+var DefaultRuntime = &Runtime{
+	Players:       OnlinePlayers,
+	Maps:          GlobalMaps,
+	SceneHub:      GlobalSceneHub,
+	SparHub:       GlobalSparHub,
+	TeamHub:       GlobalTeamHub,
+	ChatItemLinks: GlobalChatItemLinks,
+}
+
+// SetStore 设置存储后端；为默认运行时时同步更新全局存储
+func (r *Runtime) SetStore(s storage.Store) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.Store = s
+	r.mu.Unlock()
+
+	if r == DefaultRuntime {
+		GlobalStore = s
+		user.SetDefaultStore(s)
+	}
+}
+
+// ResetHubs 清空场景、切磋、组队与聊天物品链接缓存
+func (r *Runtime) ResetHubs() {
+	if r == nil {
+		return
+	}
+	if r.SceneHub != nil {
+		r.SceneHub.Reset()
+	}
+	if r.SparHub != nil {
+		r.SparHub.Reset()
+	}
+	if r.TeamHub != nil {
+		r.TeamHub.Reset()
+	}
+	if r.ChatItemLinks != nil {
+		r.ChatItemLinks.Reset()
+	}
+}
+
+// Close 断开所有在线会话并关闭存储连接
+func (r *Runtime) Close() error {
+	if r == nil {
+		return nil
+	}
+	if r.Players != nil {
+		r.Players.CloseAllSessions()
+	}
+
+	r.mu.Lock()
+	store := r.Store
+	if store == nil && r == DefaultRuntime {
+		store = GlobalStore
+	}
+	r.Store = nil
+	if r == DefaultRuntime {
+		GlobalStore = nil
+	}
+	r.mu.Unlock()
+
+	if r == DefaultRuntime {
+		user.SetDefaultStore(nil)
+	}
+	if store != nil {
+		return store.Close()
+	}
+	return nil
+}
 
 func envOrDefault(key, fallback string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
@@ -29,7 +121,7 @@ func Run() error {
 	if err := config.InitSkills(); err != nil {
 		log.Printf("[config] 加载技能配置失败: %v", err)
 	}
-	SyncCatalogFromConfig()
+	skill.SyncCatalogFromConfig()
 
 	dbPath := envOrDefault("TW_DB_PATH", "data/tianwen.db")
 	store, err := storage.OpenSQLite(dbPath)
@@ -65,4 +157,104 @@ func Run() error {
 		log.Printf("[db] 关闭失败: %v", err)
 	}
 	return nil
+}
+
+// parseListenAddrs 拆分逗号分隔的监听地址，去除首尾空白并忽略重复项
+func parseListenAddrs(raw string) []string {
+	parts := strings.Split(raw, ",")
+	addrs := make([]string, 0, len(parts))
+	seen := make(map[string]struct{}, len(parts))
+	for _, part := range parts {
+		addr := strings.TrimSpace(part)
+		if addr == "" {
+			continue
+		}
+		// 端口为 0 时每次监听都会分配随机端口，不参与去重
+		_, port, err := net.SplitHostPort(addr)
+		if err != nil || port != "0" {
+			if _, ok := seen[addr]; ok {
+				continue
+			}
+			seen[addr] = struct{}{}
+		}
+		addrs = append(addrs, addr)
+	}
+	return addrs
+}
+
+func closeListeners(lns []net.Listener) {
+	for _, ln := range lns {
+		if ln != nil {
+			_ = ln.Close()
+		}
+	}
+}
+
+// StartCommunicationServers 监听指定 HTTP 与 TCP 地址并启动服务；httpAddr 支持逗号分隔多个监听地址
+func StartCommunicationServers(httpAddr, tcpAddr string) (*http.Server, net.Listener, error) {
+	httpAddrs := parseListenAddrs(httpAddr)
+	if len(httpAddrs) == 0 {
+		return nil, nil, errors.New("HTTP 监听地址不能为空")
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", user.HandleLogin)
+	mux.HandleFunc("/signup", user.HandleSignup)
+	mux.HandleFunc("/register", user.HandleSignup)
+
+	httpSrv := &http.Server{
+		Addr:              httpAddrs[0],
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	httpLns := make([]net.Listener, 0, len(httpAddrs))
+	for _, addr := range httpAddrs {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			closeListeners(httpLns)
+			return nil, nil, err
+		}
+		httpLns = append(httpLns, ln)
+	}
+
+	tcpLn, err := net.Listen("tcp", strings.TrimSpace(tcpAddr))
+	if err != nil {
+		closeListeners(httpLns)
+		return nil, nil, err
+	}
+
+	for i, ln := range httpLns {
+		addr := httpAddrs[i]
+		log.Printf("[http %s] 已启动", addr)
+		go func(listener net.Listener, listenAddr string) {
+			if err := httpSrv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("[http %s] 异常退出: %v", listenAddr, err)
+			}
+		}(ln, addr)
+	}
+
+	log.Printf("[tcp %s] 已启动", tcpAddr)
+	go func() {
+		for {
+			conn, err := tcpLn.Accept()
+			if err != nil {
+				if errors.Is(err, net.ErrClosed) {
+					return
+				}
+				log.Printf("[tcp %s] accept 失败: %v", tcpAddr, err)
+				continue
+			}
+			go handleTCPConn(conn)
+		}
+	}()
+
+	return httpSrv, tcpLn, nil
+}
+
+func handleTCPConn(conn net.Conn) {
+	HandleGameConnection(conn)
 }

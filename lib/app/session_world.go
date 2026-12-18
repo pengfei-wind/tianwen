@@ -6,6 +6,7 @@ import (
 	tw_map "tw_wind/lib/map"
 	"tw_wind/lib/npc"
 	"tw_wind/lib/protocol"
+	"tw_wind/lib/ui"
 )
 
 // sendMapNPCs 下发当前地图的常驻 NPC（OpCode 2030）
@@ -54,18 +55,6 @@ func (s *GameSession) sendMovement(charID int32, x, y int16, mapID int32) {
 	moveResp.AddInt(charID)
 	moveResp.AddByte(0)
 	moveResp.AddByte(0)
-	moveResp.AddShort(x)
-	moveResp.AddShort(y)
-	moveResp.AddInt(mapID)
-	_ = s.SendPacket(moveResp)
-}
-
-// sendMovementCorrection 下发强制坐标修正包（OpCode 1005 mode=3）
-func (s *GameSession) sendMovementCorrection(charID int32, x, y int16, mapID int32) {
-	moveResp := protocol.NewPacket(protocol.OpMovement)
-	moveResp.AddInt(charID)
-	moveResp.AddByte(0)
-	moveResp.AddByte(3)
 	moveResp.AddShort(x)
 	moveResp.AddShort(y)
 	moveResp.AddInt(mapID)
@@ -664,7 +653,7 @@ func (s *GameSession) handleNPCDialog(pkt *protocol.Packet) {
 	}
 	npcID := int32(npcIDVal)
 
-	if npcID == MohunHuntConfirmDialogID {
+	if npcID == ui.MohunHuntConfirmDialogID {
 		s.handleMohunHuntCrystalConfirm()
 		return
 	}

@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"fmt"
 	"math/rand/v2"
 	"sort"
@@ -10,42 +9,12 @@ import (
 	"tw_wind/config"
 	"tw_wind/lib/npc"
 	"tw_wind/lib/protocol"
+	"tw_wind/lib/ui"
 )
 
 var _ npc.EquipCraftBridge = (*GameSession)(nil)
 
-// Form 192 装备锻造大师配方列表与材料放入界面控件编号
 const (
-	EquipCraftFormID   int32 = 192
-	EquipCraftFormBase int32 = 192000
-
-	EquipCraftPagePrev int32 = 192003
-	EquipCraftPageNext int32 = 192004
-
-	EquipCraftTabBase int32 = 192031
-
-	EquipCraftListTable int32 = 192061
-
-	EquipCraftTargetLabel      int32 = 192071
-	EquipCraftMatSlotTable     int32 = 192072
-	EquipCraftBtnDoCraft       int32 = 192073
-	EquipCraftBtnClearMat      int32 = 192074
-	EquipCraftMatStatusLabel   int32 = 192075
-	EquipCraftMatBagTable      int32 = 192076
-	EquipCraftBtnInspectTarget int32 = 192077
-	EquipCraftBtnBackList      int32 = 192078
-	EquipCraftTabMainBag       int32 = 192079
-	EquipCraftTabMatBag        int32 = 192080
-
-	EquipCraftSoftLeft  int32 = 192097
-	EquipCraftSoftRight int32 = 192098
-
-	EquipCraftPageSize  = 7
-	EquipCraftTableCols = 1
-	EquipCraftRowHeight = int16(24)
-	EquipCraftTableX    = int16(12)
-	EquipCraftTableW    = int16(216)
-
 	equipCraftDialogNone int8 = 0
 	equipCraftDialogMain int8 = 1
 	equipCraftDialogHelp int8 = 2
@@ -57,22 +26,7 @@ const (
 	equipCraftBagTabMain     int8 = 1
 
 	equipCraftEmptySlotIconID int32 = 5610000
-
-	equipCraftRowPopupMenuSpec     = "锻造@1_查看属性@2"
-	equipCraftMatSlotPopupMenuSpec = "查看@1_取下@2"
-	equipCraftMatBagPopupMenuSpec  = "放入@1_查看@2"
-	equipCraftMainBagPopupMenuSpec = "查看@1"
-	equipCraftTableSelectFlag      = 256 | 4
-	equipCraftTableMaskFlag        = 8 | 1
 )
-
-func equipCraftRel(id int32) int8 {
-	return int8(id - EquipCraftFormBase)
-}
-
-func isEquipCraftFormResource(resourceID int32) bool {
-	return resourceID == EquipCraftFormID || (resourceID >= EquipCraftFormBase && resourceID < EquipCraftFormBase+1000)
-}
 
 // CountBronzeByTier 统计材料背包中指定等阶（1~6）青铜的总数量（含绑定与非绑定）
 func (p *Player) CountBronzeByTier(tier int8) int32 {
@@ -433,7 +387,7 @@ func (s *GameSession) renderEquipCraftListForm() {
 	recipes, group := s.currentEquipCraftRecipes()
 	totalPages := 1
 	if len(recipes) > 0 {
-		totalPages = (len(recipes) + EquipCraftPageSize - 1) / EquipCraftPageSize
+		totalPages = (len(recipes) + ui.EquipCraftPageSize - 1) / ui.EquipCraftPageSize
 	}
 	if s.equipCraftUI.page < 0 {
 		s.equipCraftUI.page = 0
@@ -442,8 +396,8 @@ func (s *GameSession) renderEquipCraftListForm() {
 		s.equipCraftUI.page = totalPages - 1
 	}
 
-	start := s.equipCraftUI.page * EquipCraftPageSize
-	end := start + EquipCraftPageSize
+	start := s.equipCraftUI.page * ui.EquipCraftPageSize
+	end := start + ui.EquipCraftPageSize
 	if end > len(recipes) {
 		end = len(recipes)
 	}
@@ -467,143 +421,17 @@ func (s *GameSession) renderEquipCraftListForm() {
 		s.equipCraftUI.selectedTemplateID = 0
 	}
 
-	closeOld := protocol.NewPacket(protocol.OpUIForm)
-	closeOld.AddShort(5)
-	closeOld.AddInt(EquipCraftFormID)
-	_ = s.SendPacket(closeOld)
-
-	uiBytes := BuildEquipCraftUI(group, s.equipCraftUI.tabIdx, len(pageRows))
-	zipBytes := ZipStoredBytes("192.ui", uiBytes)
-
-	assetPkt := protocol.NewPacket(protocol.OpMapAssets)
-	assetPkt.AddByte(44)
-	assetPkt.AddByte(0)
-	assetPkt.AddBytes(zipBytes)
-	_ = s.SendPacket(assetPkt)
-
-	openPkt := protocol.NewPacket(protocol.OpUIForm)
-	openPkt.AddShort(1)
-	openPkt.AddInt(EquipCraftFormID)
-	openPkt.AddByte(1)
-	openPkt.AddString(equipCraftRowPopupMenuSpec)
-	_ = s.SendPacket(openPkt)
-
-	_ = s.SendPacket(equipCraftListFlagsPacket(len(pageRows) > 0))
+	uiBytes := ui.BuildEquipCraftUI(group, s.equipCraftUI.tabIdx, len(pageRows))
+	s.sendUIFormOpen(ui.EquipCraftFormID, "192.ui", uiBytes, ui.EquipCraftRowPopupMenuSpec)
+	_ = s.SendPacket(ui.EquipCraftListFlagsPacket(len(pageRows) > 0))
 	s.refreshEquipCraftListText(pageRows, totalPages)
-}
-
-// BuildEquipCraftUI 构建 Form 192 配方列表界面布局（仅部位页签与绿色配方名列表）
-func BuildEquipCraftUI(group config.CraftCategoryGroup, activeTab int, rowCount int) []byte {
-	body := new(bytes.Buffer)
-	var widgetCount byte
-
-	tabCount := len(group.Tabs)
-	const (
-		tabsPerRow = 4
-		tabW       = int16(52)
-		tabH       = int16(24)
-		tabGapX    = int16(4)
-		tabGapY    = int16(4)
-		tabStartX  = int16(10)
-		tabStartY  = int16(26)
-	)
-	tabRows := (tabCount + tabsPerRow - 1) / tabsPerRow
-	if tabRows < 1 {
-		tabRows = 1
-	}
-
-	listDown := uiNoNeighbor
-	if rowCount > 0 {
-		listDown = equipCraftRel(EquipCraftListTable)
-	}
-
-	for i, tab := range group.Tabs {
-		tabID := EquipCraftTabBase + int32(i)
-		row := i / tabsPerRow
-		col := i % tabsPerRow
-
-		upNB := uiNoNeighbor
-		if row > 0 {
-			upNB = equipCraftRel(EquipCraftTabBase + int32(i-tabsPerRow))
-		}
-		downNB := listDown
-		if i+tabsPerRow < tabCount {
-			downNB = equipCraftRel(EquipCraftTabBase + int32(i+tabsPerRow))
-		}
-		leftNB := uiNoNeighbor
-		if col > 0 {
-			leftNB = equipCraftRel(tabID - 1)
-		}
-		rightNB := uiNoNeighbor
-		if col+1 < tabsPerRow && i+1 < tabCount {
-			rightNB = equipCraftRel(tabID + 1)
-		}
-
-		x := tabStartX + int16(col)*(tabW+tabGapX)
-		y := tabStartY + int16(row)*(tabH+tabGapY)
-		writeUILabel(body, tabID, upNB, downNB, leftNB, rightNB, x, y, tabW, tabH, uiFlagButton, tab.Label)
-		widgetCount++
-	}
-
-	activeTabRel := uiNoNeighbor
-	if tabCount > 0 {
-		if activeTab < 0 || activeTab >= tabCount {
-			activeTab = 0
-		}
-		activeTabRel = equipCraftRel(EquipCraftTabBase + int32(activeTab))
-	}
-
-	listY := tabStartY + int16(tabRows)*(tabH+tabGapY) + 6
-	focus := activeTabRel
-	if rowCount > 0 {
-		rowHeights := make([]int8, rowCount)
-		for i := range rowHeights {
-			rowHeights[i] = int8(EquipCraftRowHeight)
-		}
-		writeUITable(body, EquipCraftListTable, activeTabRel, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, EquipCraftTableX, listY, EquipCraftTableW, int16(rowCount)*EquipCraftRowHeight, []int16{EquipCraftTableW}, rowHeights, uiFlagButton)
-		widgetCount++
-		focus = equipCraftRel(EquipCraftListTable)
-	}
-
-	writeUILabel(body, EquipCraftSoftLeft, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 0, SkillSoftKeyY, 45, 20, uiFlagVisible, "")
-	widgetCount++
-	writeUILabel(body, EquipCraftSoftRight, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 195, SkillSoftKeyY, 45, 20, uiFlagVisible, "")
-	widgetCount++
-
-	out := new(bytes.Buffer)
-	writeUIFormHeader(out, EquipCraftFormBase, 1, SkillFormWidth, SkillFormHeight, focus, equipCraftRel(EquipCraftSoftLeft), equipCraftRel(EquipCraftSoftRight), SkillThemedCmd, widgetCount)
-	_, _ = out.Write(body.Bytes())
-	return out.Bytes()
-}
-
-func equipCraftListFlagsPacket(hasTable bool) *protocol.Packet {
-	pkt := protocol.NewPacket(protocol.OpUIForm)
-	pkt.AddShort(2)
-	pkt.AddInt(EquipCraftFormID)
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	if hasTable {
-		pkt.AddByte(2)
-		pkt.AddInt(EquipCraftListTable)
-		pkt.AddInt(equipCraftTableSelectFlag)
-		pkt.AddInt(1)
-		pkt.AddInt(EquipCraftListTable)
-		pkt.AddInt(equipCraftTableMaskFlag)
-		pkt.AddInt(0)
-	} else {
-		pkt.AddByte(0)
-	}
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	return pkt
 }
 
 func (s *GameSession) refreshEquipCraftListText(pageRows []*config.EquipmentTemplate, totalPages int) {
 	if s.player == nil {
 		return
 	}
-	s.sendEquipCraftText(EquipCraftFormBase, fmt.Sprintf("配方列表_@操作_@返回_@%d/%d", s.equipCraftUI.page+1, totalPages))
+	s.sendUIText(ui.EquipCraftFormBase, fmt.Sprintf("配方列表_@操作_@返回_@%d/%d", s.equipCraftUI.page+1, totalPages))
 
 	if len(pageRows) > 0 {
 		cells := make([]string, 0, len(pageRows))
@@ -611,7 +439,7 @@ func (s *GameSession) refreshEquipCraftListText(pageRows []*config.EquipmentTemp
 			label := fmt.Sprintf("%s(%d级)", tpl.Name, tpl.RequiredLevel)
 			cells = append(cells, fmt.Sprintf("3%s@0@%d", label, tpl.TemplateID))
 		}
-		s.sendEquipCraftText(EquipCraftListTable, strings.Join(cells, "_@"))
+		s.sendUIText(ui.EquipCraftListTable, strings.Join(cells, "_@"))
 	}
 }
 
@@ -712,123 +540,10 @@ func (s *GameSession) renderEquipCraftForgeForm() {
 	if s == nil || s.player == nil {
 		return
 	}
-	closeOld := protocol.NewPacket(protocol.OpUIForm)
-	closeOld.AddShort(5)
-	closeOld.AddInt(EquipCraftFormID)
-	_ = s.SendPacket(closeOld)
-
-	uiBytes := BuildEquipCraftForgeUI(s.currentEquipCraftForgeGridRows())
-	zipBytes := ZipStoredBytes("192.ui", uiBytes)
-
-	assetPkt := protocol.NewPacket(protocol.OpMapAssets)
-	assetPkt.AddByte(44)
-	assetPkt.AddByte(0)
-	assetPkt.AddBytes(zipBytes)
-	_ = s.SendPacket(assetPkt)
-
-	openPkt := protocol.NewPacket(protocol.OpUIForm)
-	openPkt.AddShort(1)
-	openPkt.AddInt(EquipCraftFormID)
-	openPkt.AddByte(3)
-	openPkt.AddString(equipCraftMatSlotPopupMenuSpec)
-	openPkt.AddString(equipCraftMatBagPopupMenuSpec)
-	openPkt.AddString(equipCraftMainBagPopupMenuSpec)
-	_ = s.SendPacket(openPkt)
-
-	_ = s.SendPacket(equipCraftForgeFlagsPacket())
+	uiBytes := ui.BuildEquipCraftForgeUI(s.currentEquipCraftForgeGridRows())
+	s.sendUIFormOpen(ui.EquipCraftFormID, "192.ui", uiBytes, ui.EquipCraftMatSlotPopupMenuSpec, ui.EquipCraftMatBagPopupMenuSpec, ui.EquipCraftMainBagPopupMenuSpec)
+	_ = s.SendPacket(ui.EquipCraftForgeFlagsPacket())
 	s.refreshEquipCraftForgeInPlace()
-}
-
-// BuildEquipCraftForgeUI 构建装备锻造界面布局（下方仿原生背包：名称栏 + 背包/材料页签 + 九列网格）
-func BuildEquipCraftForgeUI(bagRows int) []byte {
-	if bagRows < 3 {
-		bagRows = 3
-	}
-	maxRows := int(DefaultBagRows) + int(MaxBagExpandCount)
-	if bagRows > maxRows {
-		bagRows = maxRows
-	}
-
-	body := new(bytes.Buffer)
-	var widgetCount byte
-
-	writeUILabel(body, EquipCraftTargetLabel, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 12, 24, 216, 16, uiFlagVisible, "目标：")
-	widgetCount++
-
-	writeUITable(body, EquipCraftMatSlotTable, equipCraftRel(EquipCraftBtnInspectTarget), equipCraftRel(EquipCraftBtnDoCraft), uiNoNeighbor, uiNoNeighbor, 110, 43, 20, 20, []int16{20}, []int8{20}, uiFlagButton)
-	widgetCount++
-
-	writeUILabel(body, EquipCraftBtnDoCraft, equipCraftRel(EquipCraftMatSlotTable), equipCraftRel(EquipCraftTabMainBag), uiNoNeighbor, equipCraftRel(EquipCraftBtnClearMat), 22, 67, 90, 20, uiFlagButton, "锻造")
-	widgetCount++
-	writeUILabel(body, EquipCraftBtnClearMat, equipCraftRel(EquipCraftMatSlotTable), equipCraftRel(EquipCraftTabMatBag), equipCraftRel(EquipCraftBtnDoCraft), uiNoNeighbor, 128, 67, 90, 20, uiFlagButton, "取下")
-	widgetCount++
-
-	writeUILabel(body, EquipCraftMatStatusLabel, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 30, 91, 180, 15, uiFlagVisible, "名称：")
-	widgetCount++
-
-	writeUILabel(body, EquipCraftTabMainBag, equipCraftRel(EquipCraftBtnDoCraft), equipCraftRel(EquipCraftMatBagTable), uiNoNeighbor, equipCraftRel(EquipCraftTabMatBag), 30, 110, 48, 20, uiFlagButton, "背包")
-	widgetCount++
-	writeUILabel(body, EquipCraftTabMatBag, equipCraftRel(EquipCraftBtnClearMat), equipCraftRel(EquipCraftMatBagTable), equipCraftRel(EquipCraftTabMainBag), uiNoNeighbor, 80, 110, 48, 20, uiFlagButton, "材料")
-	widgetCount++
-
-	cellH := int8(20)
-	btnOffset := int16(6)
-	btnH := int16(22)
-	if bagRows >= maxRows {
-		cellH = 19
-		btnOffset = 4
-	}
-	cols := make([]int16, int(BagSlotsPerRow))
-	for i := range cols {
-		cols[i] = 20
-	}
-	rows := make([]int8, bagRows)
-	for i := range rows {
-		rows[i] = cellH
-	}
-	gridY := int16(131)
-	gridH := int16(bagRows) * int16(cellH)
-	btnY := gridY + gridH + btnOffset
-	writeUITable(body, EquipCraftMatBagTable, equipCraftRel(EquipCraftTabMatBag), equipCraftRel(EquipCraftBtnInspectTarget), uiNoNeighbor, uiNoNeighbor, 30, gridY, 180, gridH, cols, rows, uiFlagButton)
-	widgetCount++
-
-	writeUILabel(body, EquipCraftBtnInspectTarget, equipCraftRel(EquipCraftMatBagTable), equipCraftRel(EquipCraftMatSlotTable), equipCraftRel(EquipCraftBtnBackList), equipCraftRel(EquipCraftBtnBackList), 22, btnY, 90, btnH, uiFlagButton, "查看装备")
-	widgetCount++
-	writeUILabel(body, EquipCraftBtnBackList, equipCraftRel(EquipCraftMatBagTable), equipCraftRel(EquipCraftMatSlotTable), equipCraftRel(EquipCraftBtnInspectTarget), equipCraftRel(EquipCraftBtnInspectTarget), 128, btnY, 90, btnH, uiFlagButton, "返回列表")
-	widgetCount++
-
-	writeUILabel(body, EquipCraftSoftLeft, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 0, SkillSoftKeyY, 45, 20, uiFlagVisible, "")
-	widgetCount++
-	writeUILabel(body, EquipCraftSoftRight, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 195, SkillSoftKeyY, 45, 20, uiFlagVisible, "")
-	widgetCount++
-
-	out := new(bytes.Buffer)
-	writeUIFormHeader(out, EquipCraftFormBase, 1, SkillFormWidth, SkillFormHeight, equipCraftRel(EquipCraftMatBagTable), equipCraftRel(EquipCraftSoftLeft), equipCraftRel(EquipCraftSoftRight), SkillThemedCmd, widgetCount)
-	_, _ = out.Write(body.Bytes())
-	return out.Bytes()
-}
-
-func equipCraftForgeFlagsPacket() *protocol.Packet {
-	plainLabels := []int32{
-		EquipCraftTargetLabel,
-		EquipCraftMatStatusLabel,
-	}
-
-	pkt := protocol.NewPacket(protocol.OpUIForm)
-	pkt.AddShort(2)
-	pkt.AddInt(EquipCraftFormID)
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	pkt.AddByte(int8(len(plainLabels)))
-	for _, id := range plainLabels {
-		pkt.AddInt(id)
-		pkt.AddInt(skillPlainTextFlag)
-		pkt.AddInt(1)
-	}
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	return pkt
 }
 
 func (s *GameSession) findSelectedCraftBronzeItem() (*Item, int8) {
@@ -862,10 +577,10 @@ func (s *GameSession) refreshEquipCraftForgeInPlace() {
 		s.equipCraftUI.matItemID = 0
 	}
 
-	s.sendEquipCraftText(EquipCraftFormBase, "装备锻造_@_@返回")
+	s.sendUIText(ui.EquipCraftFormBase, "装备锻造_@操作_@返回")
 
 	needCount := config.BronzeCostForLevel(tpl.RequiredLevel)
-	s.sendEquipCraftText(EquipCraftTargetLabel, fmt.Sprintf("3%s(%d级)  需青铜x%d", tpl.Name, tpl.RequiredLevel, needCount))
+	s.sendUIText(ui.EquipCraftTargetLabel, fmt.Sprintf("3%s(%d级)  需青铜x%d", tpl.Name, tpl.RequiredLevel, needCount))
 
 	slotSpec := fmt.Sprintf("$%d@0@0", equipCraftEmptySlotIconID)
 	statusText := "0名称：请从材料放入青铜"
@@ -882,12 +597,12 @@ func (s *GameSession) refreshEquipCraftForgeInPlace() {
 			statusText = fmt.Sprintf("2名称：%s（拥有:%d，不足%d个）", matItem.Name, totalOwned, needCount)
 		}
 	}
-	s.sendEquipCraftText(EquipCraftMatSlotTable, slotSpec)
-	s.sendEquipCraftText(EquipCraftMatStatusLabel, statusText)
+	s.sendUIText(ui.EquipCraftMatSlotTable, slotSpec)
+	s.sendUIText(ui.EquipCraftMatStatusLabel, statusText)
 
 	if s.equipCraftUI.bagTab == equipCraftBagTabMain {
-		s.sendEquipCraftText(EquipCraftTabMainBag, "3背包")
-		s.sendEquipCraftText(EquipCraftTabMatBag, "0材料")
+		s.sendUIText(ui.EquipCraftTabMainBag, "3背包")
+		s.sendUIText(ui.EquipCraftTabMatBag, "0材料")
 		grid := s.buildForgeBagGridCells()
 		cells := make([]string, len(grid))
 		for i, it := range grid {
@@ -908,12 +623,12 @@ func (s *GameSession) refreshEquipCraftForgeInPlace() {
 			}
 			cells[i] = fmt.Sprintf("#%d@%d@2@%d", uint32(cProto), badge, it.InstanceID)
 		}
-		s.sendEquipCraftText(EquipCraftMatBagTable, strings.Join(cells, "_@"))
+		s.sendUIText(ui.EquipCraftMatBagTable, strings.Join(cells, "_@"))
 		return
 	}
 
-	s.sendEquipCraftText(EquipCraftTabMainBag, "0背包")
-	s.sendEquipCraftText(EquipCraftTabMatBag, "3材料")
+	s.sendUIText(ui.EquipCraftTabMainBag, "0背包")
+	s.sendUIText(ui.EquipCraftTabMatBag, "3材料")
 	grid := s.buildEquipCraftMaterialBagCells()
 	cells := make([]string, len(grid))
 	for i, it := range grid {
@@ -927,16 +642,7 @@ func (s *GameSession) refreshEquipCraftForgeInPlace() {
 		}
 		cells[i] = fmt.Sprintf("#%d@%d@1@%d", uint32(it.TemplateID), badge, it.InstanceID)
 	}
-	s.sendEquipCraftText(EquipCraftMatBagTable, strings.Join(cells, "_@"))
-}
-
-func (s *GameSession) sendEquipCraftText(widgetID int32, text string) {
-	pkt := protocol.NewPacket(protocol.OpUITextInjector)
-	pkt.AddByte(0)
-	pkt.AddInt(widgetID)
-	pkt.AddShort(1)
-	pkt.AddString(text)
-	_ = s.SendPacket(pkt)
+	s.sendUIText(ui.EquipCraftMatBagTable, strings.Join(cells, "_@"))
 }
 
 func (s *GameSession) sendEquipCraftNotice(msg string) {
@@ -946,10 +652,7 @@ func (s *GameSession) sendEquipCraftNotice(msg string) {
 
 func (s *GameSession) closeEquipCraftPage() {
 	s.equipCraftUI.close()
-	closePkt := protocol.NewPacket(protocol.OpUIForm)
-	closePkt.AddShort(5)
-	closePkt.AddInt(EquipCraftFormID)
-	_ = s.SendPacket(closePkt)
+	s.sendUIFormClose(ui.EquipCraftFormID)
 }
 
 func (s *GameSession) resolveEquipCraftClickedRow(pkt *protocol.Packet, extra int32, pageRows []*config.EquipmentTemplate) (rowIdx int, actionCode int64) {
@@ -960,7 +663,7 @@ func (s *GameSession) resolveEquipCraftClickedRow(pkt *protocol.Packet, extra in
 	}
 	if len(pkt.Elements) >= 9 {
 		if cellVal, ok := pkt.GetInteger(8); ok && cellVal >= 0 {
-			idx := int(cellVal) / EquipCraftTableCols
+			idx := int(cellVal) / ui.EquipCraftTableCols
 			if idx >= 0 && idx < len(pageRows) {
 				return idx, actionCode
 			}
@@ -998,7 +701,7 @@ func (s *GameSession) handleEquipCraftUIForm(pkt *protocol.Packet, subCmd, resou
 		return
 	}
 
-	if resourceID == EquipCraftSoftRight || resourceID == SkillSoftRight {
+	if resourceID == ui.EquipCraftSoftRight || resourceID == ui.SkillSoftRight {
 		s.closeEquipCraftPage()
 		return
 	}
@@ -1006,11 +709,11 @@ func (s *GameSession) handleEquipCraftUIForm(pkt *protocol.Packet, subCmd, resou
 	recipes, group := s.currentEquipCraftRecipes()
 	totalPages := 1
 	if len(recipes) > 0 {
-		totalPages = (len(recipes) + EquipCraftPageSize - 1) / EquipCraftPageSize
+		totalPages = (len(recipes) + ui.EquipCraftPageSize - 1) / ui.EquipCraftPageSize
 	}
 
-	if resourceID >= EquipCraftTabBase && resourceID < EquipCraftTabBase+int32(len(group.Tabs)) {
-		s.equipCraftUI.tabIdx = int(resourceID - EquipCraftTabBase)
+	if resourceID >= ui.EquipCraftTabBase && resourceID < ui.EquipCraftTabBase+int32(len(group.Tabs)) {
+		s.equipCraftUI.tabIdx = int(resourceID - ui.EquipCraftTabBase)
 		s.equipCraftUI.page = 0
 		s.equipCraftUI.selectedTemplateID = 0
 		s.renderEquipCraftListForm()
@@ -1018,7 +721,7 @@ func (s *GameSession) handleEquipCraftUIForm(pkt *protocol.Packet, subCmd, resou
 	}
 
 	switch resourceID {
-	case EquipCraftPagePrev:
+	case ui.EquipCraftPagePrev:
 		if totalPages > 1 {
 			prev := s.equipCraftUI.page - 1
 			if prev < 0 {
@@ -1027,14 +730,14 @@ func (s *GameSession) handleEquipCraftUIForm(pkt *protocol.Packet, subCmd, resou
 			s.equipCraftUI.page = prev
 			s.renderEquipCraftListForm()
 		}
-	case EquipCraftPageNext:
+	case ui.EquipCraftPageNext:
 		if totalPages > 1 {
 			s.equipCraftUI.page = (s.equipCraftUI.page + 1) % totalPages
 			s.renderEquipCraftListForm()
 		}
-	case EquipCraftListTable:
-		start := s.equipCraftUI.page * EquipCraftPageSize
-		end := start + EquipCraftPageSize
+	case ui.EquipCraftListTable:
+		start := s.equipCraftUI.page * ui.EquipCraftPageSize
+		end := start + ui.EquipCraftPageSize
 		if end > len(recipes) {
 			end = len(recipes)
 		}
@@ -1054,7 +757,7 @@ func (s *GameSession) handleEquipCraftUIForm(pkt *protocol.Packet, subCmd, resou
 			return
 		}
 		s.openEquipCraftForgeView(tpl.TemplateID)
-	case EquipCraftSoftLeft:
+	case ui.EquipCraftSoftLeft:
 		if s.equipCraftUI.selectedTemplateID <= 0 {
 			s.sendEquipCraftNotice("请先选择要锻造的装备配方")
 			return
@@ -1066,36 +769,36 @@ func (s *GameSession) handleEquipCraftUIForm(pkt *protocol.Packet, subCmd, resou
 }
 
 func (s *GameSession) handleEquipCraftForgeViewForm(pkt *protocol.Packet, resourceID, extra int32) {
-	if resourceID == EquipCraftSoftRight || resourceID == SkillSoftRight || resourceID == EquipCraftBtnBackList {
+	if resourceID == ui.EquipCraftSoftRight || resourceID == ui.SkillSoftRight || resourceID == ui.EquipCraftBtnBackList {
 		s.renderEquipCraftListForm()
 		return
 	}
 
 	switch resourceID {
-	case EquipCraftTabMatBag:
+	case ui.EquipCraftTabMatBag:
 		if s.equipCraftUI.bagTab != equipCraftBagTabMaterial {
 			s.equipCraftUI.bagTab = equipCraftBagTabMaterial
 			s.renderEquipCraftForgeForm()
 		} else {
 			s.refreshEquipCraftForgeInPlace()
 		}
-	case EquipCraftTabMainBag:
+	case ui.EquipCraftTabMainBag:
 		if s.equipCraftUI.bagTab != equipCraftBagTabMain {
 			s.equipCraftUI.bagTab = equipCraftBagTabMain
 			s.renderEquipCraftForgeForm()
 		} else {
 			s.refreshEquipCraftForgeInPlace()
 		}
-	case EquipCraftMatBagTable:
+	case ui.EquipCraftMatBagTable:
 		s.handleEquipCraftMatBagClick(pkt, extra)
-	case EquipCraftMatSlotTable:
+	case ui.EquipCraftMatSlotTable:
 		s.handleEquipCraftMatSlotClick(pkt, extra)
-	case EquipCraftBtnDoCraft, EquipCraftSoftLeft:
+	case ui.EquipCraftBtnDoCraft, ui.EquipCraftSoftLeft:
 		s.performEquipCraftFromSlot()
-	case EquipCraftBtnClearMat:
+	case ui.EquipCraftBtnClearMat:
 		s.equipCraftUI.matItemID = 0
 		s.refreshEquipCraftForgeInPlace()
-	case EquipCraftBtnInspectTarget:
+	case ui.EquipCraftBtnInspectTarget:
 		if tpl, ok := config.GetEquipmentTemplate(s.equipCraftUI.targetTemplateID); ok && tpl != nil {
 			s.sendEquipCraftPreviewDetail(tpl)
 		}

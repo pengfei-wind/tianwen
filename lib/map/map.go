@@ -47,7 +47,7 @@ type MapNPC struct {
 	ModelID         int32               `json:"model_id"`
 	X               int16               `json:"x"`
 	Y               int16               `json:"y"`
-	InteractionType int16               `json:"interaction_type"` // 交互类型：1 对话，2 任务/战斗，3 商店，4 功能
+	InteractionType int16               `json:"interaction_type"` // 交互类型：1 商店（客户端直接弹出 Form 7），2/3 对话与功能（发送 OpCode 2405）
 	WeaponClass     int16               `json:"weapon_class,omitempty"`
 	Parts           []NPCAppearancePart `json:"parts,omitempty"`
 }

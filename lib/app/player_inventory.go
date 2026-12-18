@@ -319,34 +319,109 @@ func (p *Player) ExpandBagTab(tabType int8) (cost int32, newCapacity int16, tabN
 	}
 }
 
-// MoveBagItem 移动或交换背包两个格位的物品
-func (p *Player) MoveBagItem(fromGridSlot int16, toGridSlot int16, id1 int64, id2 int64) bool {
-	if p == nil || p.Bag == nil {
+// MoveBagItemResult 背包移动或堆叠合并的结果
+type MoveBagItemResult struct {
+	OK           bool
+	Merged       bool
+	FromMaterial bool
+	Updated      []ConsumableSlotSync
+	RemovedID    int64
+}
+
+// OrganizeInventoryResult 整理背包或仓库（含同类堆叠合并）后的同步结果
+type OrganizeInventoryResult struct {
+	Synced     []ConsumableSlotSync
+	UpdatedIDs map[int64]bool
+	RemovedIDs []int64
+}
+
+func isStackableItem(item *Item) bool {
+	if item == nil {
 		return false
 	}
-	p.Bag.mu.Lock()
-	defer p.Bag.mu.Unlock()
+	if item.Type == ItemTypeEquip || item.Slot != EquipSlotNone {
+		return false
+	}
+	if config.IsCraftedFeatherTemplateID(item.TemplateID) {
+		return false
+	}
+	return item.MaxStack != 1
+}
 
-	fromKey := fromGridSlot + 1
-	toKey := toGridSlot + 1
+func effectiveMaxStack(item *Item) int32 {
+	if item == nil || item.MaxStack <= 0 || item.MaxStack > defaultSynthMaxStack {
+		return defaultSynthMaxStack
+	}
+	return item.MaxStack
+}
+
+type stackMergeKey struct {
+	normTemplateID int32
+	isBind         bool
+}
+
+// MoveOrMergeBagItem 移动、互换或合并背包及材料背包中的物品格位
+func (p *Player) MoveOrMergeBagItem(fromSlot, toSlot int16, id1, id2 int64) MoveBagItemResult {
+	if p == nil {
+		return MoveBagItemResult{}
+	}
+
+	var (
+		inv        *Inventory
+		gridOffset int16
+		defaultCap int16
+		isMatBag   bool
+	)
+	if fromSlot >= MaterialBagGridSlotOffset || toSlot >= MaterialBagGridSlotOffset {
+		isMatBag = true
+		inv = p.EnsureMaterialBag()
+		gridOffset = MaterialBagGridSlotOffset
+		defaultCap = p.expectedMaterialBagCapacity()
+	} else {
+		inv = p.Bag
+		defaultCap = DefaultBagCapacity
+	}
+	if inv == nil {
+		return MoveBagItemResult{}
+	}
+
+	fromKey := fromSlot - gridOffset + 1
+	toKey := toSlot - gridOffset + 1
+	if toKey < 1 {
+		return MoveBagItemResult{}
+	}
+
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
+
+	capacity := inv.Capacity
+	if capacity <= 0 {
+		capacity = defaultCap
+	}
+	if toKey > capacity {
+		return MoveBagItemResult{}
+	}
 
 	if id1 > 0 {
-		for slot, it := range p.Bag.Slots {
+		for slot, it := range inv.Slots {
 			if it != nil && (it.InstanceID == id1 || int32(it.InstanceID) == int32(id1)) {
 				fromKey = slot
 				break
 			}
 		}
 	}
+	if fromKey < 1 || fromKey > capacity {
+		return MoveBagItemResult{}
+	}
 
-	item1, exists1 := p.Bag.Slots[fromKey]
+	item1, exists1 := inv.Slots[fromKey]
 	if !exists1 || item1 == nil {
-		return false
+		return MoveBagItemResult{}
 	}
 
 	var item2 *Item
 	if id2 > 0 {
-		for slot, it := range p.Bag.Slots {
+		for slot, it := range inv.Slots {
 			if it != nil && (it.InstanceID == id2 || int32(it.InstanceID) == int32(id2)) {
 				toKey = slot
 				item2 = it
@@ -354,22 +429,75 @@ func (p *Player) MoveBagItem(fromGridSlot int16, toGridSlot int16, id1 int64, id
 			}
 		}
 	} else {
-		item2 = p.Bag.Slots[toKey]
+		item2 = inv.Slots[toKey]
 	}
 
-	p.Bag.Slots[toKey] = item1
+	if fromKey == toKey {
+		return MoveBagItemResult{OK: true, FromMaterial: isMatBag}
+	}
+
+	// 同模板且同绑定的可堆叠物品拖放到一起时优先合并堆叠
+	if item2 != nil && isStackableItem(item1) && isStackableItem(item2) &&
+		item1.IsBind == item2.IsBind &&
+		normalizeStackTemplateID(item1.TemplateID) == normalizeStackTemplateID(item2.TemplateID) {
+		maxStack := effectiveMaxStack(item2)
+		if item1.Count <= 0 {
+			item1.Count = 1
+		}
+		if item2.Count <= 0 {
+			item2.Count = 1
+		}
+		if item2.Count < maxStack {
+			item2.MaxStack = maxStack
+			add := maxStack - item2.Count
+			if add > item1.Count {
+				add = item1.Count
+			}
+			item2.Count += add
+			item1.Count -= add
+
+			res := MoveBagItemResult{
+				OK:           true,
+				Merged:       true,
+				FromMaterial: isMatBag,
+				Updated: []ConsumableSlotSync{
+					{Item: item2, GridSlot: gridOffset + toKey - 1},
+				},
+			}
+			if item1.Count <= 0 {
+				delete(inv.Slots, fromKey)
+				res.RemovedID = item1.InstanceID
+			} else {
+				res.Updated = append(res.Updated, ConsumableSlotSync{
+					Item:     item1,
+					GridSlot: gridOffset + fromKey - 1,
+				})
+			}
+			return res
+		}
+	}
+
+	inv.Slots[toKey] = item1
 	if item2 != nil {
-		p.Bag.Slots[fromKey] = item2
+		inv.Slots[fromKey] = item2
 	} else {
-		delete(p.Bag.Slots, fromKey)
+		delete(inv.Slots, fromKey)
 	}
 
-	return true
+	return MoveBagItemResult{OK: true, FromMaterial: isMatBag}
 }
 
-func organizeInventoryToEnd(inv *Inventory, defaultCap int16, gridOffset int16) []ConsumableSlotSync {
+// MoveBagItem 移动或互换随身背包物品格位
+func (p *Player) MoveBagItem(fromSlot, toSlot int16, id1, id2 int64) bool {
+	return p.MoveOrMergeBagItem(fromSlot, toSlot, id1, id2).OK
+}
+
+func organizeInventoryToEndWithMerge(inv *Inventory, defaultCap int16, gridOffset int16) OrganizeInventoryResult {
+	res := OrganizeInventoryResult{
+		UpdatedIDs: make(map[int64]bool),
+	}
 	if inv == nil {
-		return nil
+		return res
 	}
 	inv.mu.Lock()
 	defer inv.mu.Unlock()
@@ -387,9 +515,86 @@ func organizeInventoryToEnd(inv *Inventory, defaultCap int16, gridOffset int16) 
 	}
 	sort.Slice(slots, func(i, j int) bool { return slots[i] < slots[j] })
 
-	items := make([]*Item, 0, len(slots))
+	// 合并同模板、同绑定的可堆叠物品，并将同类堆叠聚拢到首次出现位置
+	type stackGroup struct {
+		key      stackMergeKey
+		maxStack int32
+		items    []*Item
+	}
+	type orderEntry struct {
+		single *Item
+		group  *stackGroup
+	}
+
+	groups := make(map[stackMergeKey]*stackGroup)
+	ordered := make([]orderEntry, 0, len(slots))
+
 	for _, slot := range slots {
-		items = append(items, inv.Slots[slot])
+		it := inv.Slots[slot]
+		if !isStackableItem(it) {
+			ordered = append(ordered, orderEntry{single: it})
+			continue
+		}
+		if it.Count <= 0 {
+			it.Count = 1
+		}
+		key := stackMergeKey{
+			normTemplateID: normalizeStackTemplateID(it.TemplateID),
+			isBind:         it.IsBind,
+		}
+		grp, exists := groups[key]
+		if !exists {
+			grp = &stackGroup{
+				key:      key,
+				maxStack: effectiveMaxStack(it),
+				items:    []*Item{it},
+			}
+			groups[key] = grp
+			ordered = append(ordered, orderEntry{group: grp})
+		} else {
+			grp.items = append(grp.items, it)
+		}
+	}
+
+	items := make([]*Item, 0, len(slots))
+	for _, entry := range ordered {
+		if entry.single != nil {
+			items = append(items, entry.single)
+			continue
+		}
+		grp := entry.group
+		if len(grp.items) == 1 {
+			items = append(items, grp.items[0])
+			continue
+		}
+
+		var total int64
+		for _, it := range grp.items {
+			total += int64(it.Count)
+		}
+		maxStack := grp.maxStack
+		if maxStack <= 0 {
+			maxStack = defaultSynthMaxStack
+		}
+
+		remain := total
+		for _, it := range grp.items {
+			if remain <= 0 {
+				res.RemovedIDs = append(res.RemovedIDs, it.InstanceID)
+				continue
+			}
+			want := int32(remain)
+			if remain > int64(maxStack) {
+				want = maxStack
+			}
+			it.MaxStack = maxStack
+			if it.Count != want {
+				it.Count = want
+				res.UpdatedIDs[it.InstanceID] = true
+			}
+			remain -= int64(want)
+			items = append(items, it)
+		}
 	}
 
 	effectiveCap := capacity
@@ -399,19 +604,23 @@ func organizeInventoryToEnd(inv *Inventory, defaultCap int16, gridOffset int16) 
 	startSlot := effectiveCap - int16(len(items)) + 1
 
 	inv.Slots = make(map[int16]*Item, len(items))
-	synced := make([]ConsumableSlotSync, 0, len(items))
+	res.Synced = make([]ConsumableSlotSync, 0, len(items))
 	for idx, it := range items {
 		newSlot := startSlot + int16(idx)
 		inv.Slots[newSlot] = it
-		synced = append(synced, ConsumableSlotSync{
+		res.Synced = append(res.Synced, ConsumableSlotSync{
 			Item:     it,
 			GridSlot: gridOffset + newSlot - 1,
 		})
 	}
-	return synced
+	return res
 }
 
-// OrganizeBag 整理随身背包并靠后排列
+func organizeInventoryToEnd(inv *Inventory, defaultCap int16, gridOffset int16) []ConsumableSlotSync {
+	return organizeInventoryToEndWithMerge(inv, defaultCap, gridOffset).Synced
+}
+
+// OrganizeBag 整理随身背包并合并同类堆叠、靠后排列
 func (p *Player) OrganizeBag() []*Item {
 	if p == nil || p.Bag == nil {
 		return nil
@@ -424,16 +633,21 @@ func (p *Player) OrganizeBag() []*Item {
 	return items
 }
 
-// OrganizeBagTab 整理指定背包页签并靠后排列
-func (p *Player) OrganizeBagTab(tabType int8) []ConsumableSlotSync {
+// OrganizeBagTabWithResult 整理指定背包页签，合并同类堆叠并靠后排列，返回完整的更新与移除明细
+func (p *Player) OrganizeBagTabWithResult(tabType int8) OrganizeInventoryResult {
 	if p == nil {
-		return nil
+		return OrganizeInventoryResult{}
 	}
 	if tabType == BagTabMaterial {
 		matBag := p.EnsureMaterialBag()
-		return organizeInventoryToEnd(matBag, p.expectedMaterialBagCapacity(), MaterialBagGridSlotOffset)
+		return organizeInventoryToEndWithMerge(matBag, p.expectedMaterialBagCapacity(), MaterialBagGridSlotOffset)
 	}
-	return organizeInventoryToEnd(p.Bag, DefaultBagCapacity, 0)
+	return organizeInventoryToEndWithMerge(p.Bag, DefaultBagCapacity, 0)
+}
+
+// OrganizeBagTab 整理指定背包页签并靠后排列
+func (p *Player) OrganizeBagTab(tabType int8) []ConsumableSlotSync {
+	return p.OrganizeBagTabWithResult(tabType).Synced
 }
 
 // RemoveBagItem 按实例 ID 从背包移除物品

@@ -20,7 +20,7 @@ const (
 	sparSubReject  int8 = 4 // 拒绝切磋
 	sparSubAccept  int8 = 5 // 接受切磋并开战
 
-	sparMinNormalDamage int32 = 10
+	sparMinDotDamage int32 = 10
 )
 
 // SparInviteHub 在线玩家切磋邀请记录
@@ -98,32 +98,32 @@ func (h *SparInviteHub) ClearCharacter(charID int32) {
 }
 
 type sparFighter struct {
-	session      *GameSession
-	player       *Player
-	unitID       int32
-	camp         int16
-	position     int16
-	name         string
-	modelID      int32
-	sectID       int16
-	avatarID     int16
-	level        int16
-	hp           int32
-	maxHP        int32
-	mp           int32
-	maxMP        int32
-	sp           int16
-	maxSP        int16
-	baseStats    battleCombatantStats
-	speed        int16
-	curseResist  int16
-	savedHP      int32
-	savedMP      int32
-	savedSP      int16
-	toggleSkill  string
-	skills       map[int32]*LearnedSkill
-	buffs        []ActiveBuff
-	cooldowns    map[int32]*skillCooldownState
+	session       *GameSession
+	player        *Player
+	unitID        int32
+	camp          int16
+	position      int16
+	name          string
+	modelID       int32
+	sectID        int16
+	avatarID      int16
+	level         int16
+	hp            int32
+	maxHP         int32
+	mp            int32
+	maxMP         int32
+	sp            int16
+	maxSP         int16
+	baseStats     battleCombatantStats
+	speed         int16
+	curseResist   int16
+	savedHP       int32
+	savedMP       int32
+	savedSP       int16
+	toggleSkill   string
+	skills        map[int32]*LearnedSkill
+	buffs         []ActiveBuff
+	cooldowns     map[int32]*skillCooldownState
 	pendingCmd    *battleSubmittedCommand
 	pendingPetCmd *battleSubmittedCommand
 	autoBattle    bool
@@ -465,7 +465,7 @@ func buildSparFighter(s *GameSession, camp, position int16) *sparFighter {
 		}
 	}
 
-	baseStats := capturePlayerCombatantStats(p, p.CharID, false)
+	baseStats := capturePlayerCombatantStats(p, p.CharID)
 	baseStats.HP = battleHP
 	baseStats.MaxHP = maxHP
 	baseStats.MP = battleMP
@@ -799,6 +799,19 @@ func (sb *SparBattle) hasLivingPetForSession(s *GameSession) bool {
 		return false
 	}
 	return sb.canActPet(sb.fighters[idx])
+}
+
+func (sb *SparBattle) isPetCharmedForSession(s *GameSession) bool {
+	if sb == nil || s == nil {
+		return false
+	}
+	sb.mu.Lock()
+	defer sb.mu.Unlock()
+	idx := sb.fighterIndexLocked(s)
+	if idx < 0 || !sb.canActPet(sb.fighters[idx]) {
+		return false
+	}
+	return isCharmedActionActive(sb.fighters[idx].pet.Buffs)
 }
 
 func oppositeSparCamp(camp int16) int16 {
@@ -1143,7 +1156,7 @@ func (sb *SparBattle) executeScheduledAutoTurn(idx int, expectedRound int32) {
 		petCopy := autoPet
 		sess.battle.autoBattle = true
 		sess.battle.autoPetCmd = &petCopy
-		petSub = sess.buildBattleSubmittedCommandLocked(autoPet)
+		petSub = sess.buildBattleSubmittedCommandWithIgnoreItemLocked(autoPet, sb.isPetCharmedForSession(sess))
 		petSub.isAuto = true
 	}
 	sess.mu.Unlock()
@@ -1356,12 +1369,29 @@ func (sb *SparBattle) normalizeFighterCommandLocked(actor *sparFighter, sub *bat
 	sub.cmd.ActorID = actor.unitID
 	sub.cmd.ActorPosition = 1
 	if sub.cmd.Action == battleActionSkill && sub.logic != nil &&
+		!sub.logic.ShouldFallbackToNormalAttack() &&
 		(sub.logic.Scope == config.SkillScopeSelf || sub.logic.Scope == config.SkillScopeAlly) {
-		if sub.logic.Scope == config.SkillScopeSelf {
+		if sub.logic.TargetOwnPet {
+			if actor.pet != nil && actor.pet.HP > 0 {
+				sub.cmd.TargetID = actor.pet.ID
+				return
+			}
+		} else if sub.logic.Scope == config.SkillScopeSelf {
 			sub.cmd.TargetID = actor.unitID
+			return
 		} else {
 			ally := sb.firstLivingAllyOrSelfLocked(actor, sub.cmd.TargetID)
 			sub.cmd.TargetID = ally.unitID
+			return
+		}
+	}
+	if sub.cmd.Action == battleActionSkill && sub.logic != nil &&
+		!sub.logic.ShouldFallbackToNormalAttack() &&
+		sub.logic.TargetEnemyPet {
+		if sub.cmd.TargetID == 0 {
+			if _, oppPet := sb.firstLivingEnemyPetLocked(actor.camp); oppPet != nil {
+				sub.cmd.TargetID = oppPet.ID
+			}
 		}
 		return
 	}
@@ -1563,7 +1593,7 @@ func (sb *SparBattle) findActiveGuardForTargetWithExclusionsLocked(
 			}
 			return f.unitID, &f.hp, true
 		}
-		if f.pet != nil && f.pet.HP > 0 && f.pet.guardTargetID == targetID && f.pet.ID != targetID && !isFrozenBuffs(f.pet.Buffs) &&
+		if f.pet != nil && f.pet.HP > 0 && f.pet.guardTargetID == targetID && f.pet.ID != targetID && !isFrozenBuffs(f.pet.Buffs) && !isCharmedActionActive(f.pet.Buffs) &&
 			canGuardApplyToHit(isGroupAttack, hitTargets, f.pet.ID) {
 			if breakGuardAfterFirst && hitIdx == 0 {
 				f.pet.guardTargetID = 0
@@ -1697,7 +1727,7 @@ func (sb *SparBattle) completeRoundLocked() []battleOutboundPacket {
 			}
 			f.pendingCmd = nil
 		}
-		if sb.canActPet(f) && f.pendingPetCmd != nil && f.pendingPetCmd.cmd.Action == battleActionGuard && !isFrozenBuffs(f.pet.Buffs) {
+		if sb.canActPet(f) && f.pendingPetCmd != nil && f.pendingPetCmd.cmd.Action == battleActionGuard && !isFrozenBuffs(f.pet.Buffs) && !isCharmedActionActive(f.pet.Buffs) {
 			if tgtID := sb.resolveSparGuardTargetLocked(f.camp, f.pet.ID, f.pendingPetCmd.cmd.TargetID, f.unitID); tgtID != 0 {
 				f.pet.guardTargetID = tgtID
 			}
@@ -1724,7 +1754,7 @@ func (sb *SparBattle) completeRoundLocked() []battleOutboundPacket {
 			)
 			f.pendingCmd = nil
 		}
-		if sb.canActPet(f) && f.pendingPetCmd != nil && f.pendingPetCmd.cmd.Action == battleActionDefend && !isFrozenBuffs(f.pet.Buffs) {
+		if sb.canActPet(f) && f.pendingPetCmd != nil && f.pendingPetCmd.cmd.Action == battleActionDefend && !isFrozenBuffs(f.pet.Buffs) && !isCharmedActionActive(f.pet.Buffs) {
 			f.pet.defending = true
 			sb.queueActionWithEffectsLocked(
 				&out,
@@ -1812,7 +1842,11 @@ func (sb *SparBattle) completeRoundLocked() []battleOutboundPacket {
 				)
 				continue
 			}
-			sb.executeSparPetActionLocked(&out, actor, sub)
+			if isCharmedActionActive(actor.pet.Buffs) {
+				sb.executeCharmedSparPetAttackLocked(&out, actor)
+			} else {
+				sb.executeSparPetActionLocked(&out, actor, sub)
+			}
 			if sb.campAliveCountLocked(oppCamp) == 0 {
 				sb.pendingEnd = true
 				sb.winnerCamp = actor.camp
@@ -1987,22 +2021,20 @@ func (sb *SparBattle) executeSparPetActionLocked(out *[]battleOutboundPacket, ow
 		attacker := buildPetConfigBattleStats(pet, false)
 		if target != nil {
 			defender := target.toCombatStats(false)
-			guardID, guardHP, guarded := sb.findActiveGuardForTargetLocked(target.camp, target.unitID, 0, false)
+			hit := config.ResolveDamageHit(attacker, defender, config.NormalAttackSpec())
 			var effects []BattleEffect
 			actType, attEff := battleActionNormal, int32(0)
-			if guarded && guardHP != nil {
-				sb.queueGuardInterceptLocked(out, guardID, target.unitID)
-				rawDmg := calcSparNormalAttackDamage(attacker, defender, pet.Level, false, sparMinNormalDamage)
-				targetDmg := calcSparNormalAttackDamage(attacker, defender, pet.Level, true, sparMinNormalDamage)
-				guardDmg := calcGuardShareDamage(rawDmg)
-				effects = append(effects,
-					applyBattleDamageToHP(target.unitID, &target.hp, targetDmg),
-					applyBattleDamageToHP(guardID, guardHP, guardDmg),
-				)
-				actType, attEff = resolveGuardedAttackVisuals(actType, attEff)
+			if hit.IsDodged {
+				effects = append(effects, textBattleEffect(target.unitID, "闪避"))
 			} else {
-				dmg := calcSparNormalAttackDamage(attacker, defender, pet.Level, target.defending, sparMinNormalDamage)
-				effects = append(effects, applyBattleDamageToHP(target.unitID, &target.hp, dmg))
+				guardID, guardHP, guarded := sb.findActiveGuardForTargetLocked(target.camp, target.unitID, 0, false)
+				targetDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, target.defending, guarded && guardHP != nil, false)
+				effects = append(effects, applyBattleDamageToHP(target.unitID, &target.hp, targetDmg))
+				if guarded && guardHP != nil {
+					sb.queueGuardInterceptLocked(out, guardID, target.unitID)
+					effects = append(effects, applyBattleDamageToHP(guardID, guardHP, guardDmg))
+					actType, attEff = resolveGuardedAttackVisuals(actType, attEff)
+				}
 			}
 			sb.queueActionWithEffectsLocked(
 				out,
@@ -2017,22 +2049,20 @@ func (sb *SparBattle) executeSparPetActionLocked(out *[]battleOutboundPacket, ow
 			return
 		}
 		defender := buildPetConfigBattleStats(targetPet, false)
-		guardID, guardHP, guarded := sb.findActiveGuardForTargetLocked(targetPet.Camp, targetPet.ID, 0, false)
+		hit := config.ResolveDamageHit(attacker, defender, config.NormalAttackSpec())
 		var effects []BattleEffect
 		actType, attEff := battleActionNormal, int32(0)
-		if guarded && guardHP != nil {
-			sb.queueGuardInterceptLocked(out, guardID, targetPet.ID)
-			rawDmg := calcSparNormalAttackDamage(attacker, defender, pet.Level, false, sparMinNormalDamage)
-			targetDmg := calcSparNormalAttackDamage(attacker, defender, pet.Level, true, sparMinNormalDamage)
-			guardDmg := calcGuardShareDamage(rawDmg)
-			effects = append(effects,
-				applyBattleDamageToHP(targetPet.ID, &targetPet.HP, targetDmg),
-				applyBattleDamageToHP(guardID, guardHP, guardDmg),
-			)
-			actType, attEff = resolveGuardedAttackVisuals(actType, attEff)
+		if hit.IsDodged {
+			effects = append(effects, textBattleEffect(targetPet.ID, "闪避"))
 		} else {
-			dmg := calcSparNormalAttackDamage(attacker, defender, pet.Level, targetPet.defending, sparMinNormalDamage)
-			effects = append(effects, applyBattleDamageToHP(targetPet.ID, &targetPet.HP, dmg))
+			guardID, guardHP, guarded := sb.findActiveGuardForTargetLocked(targetPet.Camp, targetPet.ID, 0, false)
+			targetDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, targetPet.defending, guarded && guardHP != nil, false)
+			effects = append(effects, applyBattleDamageToHP(targetPet.ID, &targetPet.HP, targetDmg))
+			if guarded && guardHP != nil {
+				sb.queueGuardInterceptLocked(out, guardID, targetPet.ID)
+				effects = append(effects, applyBattleDamageToHP(guardID, guardHP, guardDmg))
+				actType, attEff = resolveGuardedAttackVisuals(actType, attEff)
+			}
 		}
 		sb.queueActionWithEffectsLocked(
 			out,
@@ -2066,7 +2096,7 @@ func (sb *SparBattle) queueGuardInterceptLocked(out *[]battleOutboundPacket, gua
 
 func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor, target *sparFighter, targetPet *battlePetCombatant, sub *battleSubmittedCommand) bool {
 	logic := sub.logic
-	if logic == nil || logic.IsPassive {
+	if logic == nil || logic.ShouldFallbackToNormalAttack() {
 		return false
 	}
 	if rem := getSkillCooldownRemaining(actor.cooldowns, logic.ClientID); rem > 0 {
@@ -2077,6 +2107,30 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 			})
 		}
 		return false
+	}
+	if logic.TargetOwnPet && (actor.pet == nil || actor.pet.HP <= 0) {
+		if actor.session != nil {
+			*out = append(*out, battleOutboundPacket{
+				dst: actor.session,
+				pkt: newSystemNoticePacket("当前没有存活的出战宠物，改用普通攻击。"),
+			})
+		}
+		return false
+	}
+	var charmTargetPet *battlePetCombatant
+	if logic.TargetEnemyPet {
+		if pOwner, p := sb.findPetByUnitIDLocked(sub.cmd.TargetID); pOwner != nil && pOwner.camp != actor.camp && p != nil && sb.canActPet(pOwner) {
+			charmTargetPet = p
+		}
+		if charmTargetPet == nil {
+			if actor.session != nil {
+				*out = append(*out, battleOutboundPacket{
+					dst: actor.session,
+					pkt: newSystemNoticePacket(fmt.Sprintf("%s仅对敌方宠物生效，改用普通攻击。", sub.skillName)),
+				})
+			}
+			return false
+		}
 	}
 	costMP := defaultBattleSkillMPCost
 	if logic.CostMP > 0 {
@@ -2097,38 +2151,50 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 	primaryTarget := target
 	primaryPet := targetPet
 	var primaryID int32
-	switch logic.Scope {
-	case config.SkillScopeSelf:
-		primaryTarget = actor
-		primaryPet = nil
-		primaryID = actor.unitID
-		candidates = append(candidates, caster)
-	case config.SkillScopeAlly:
-		primaryTarget = sb.firstLivingAllyOrSelfLocked(actor, sub.cmd.TargetID)
-		primaryPet = nil
-		primaryID = primaryTarget.unitID
-		candidates = append(candidates, caster)
-		for _, f := range sb.fighters {
-			if f != nil && f.camp == actor.camp && f.unitID != actor.unitID && sb.canActFighter(f) {
-				candidates = append(candidates, f.toCombatStats(isMagical))
-			}
-		}
-	default:
-		primaryTarget, primaryPet = sb.resolveEnemyTargetLocked(actor.camp, sub.cmd.TargetID)
-		if primaryTarget == nil && primaryPet == nil {
-			return false
-		}
-		if primaryTarget != nil {
+	if logic.TargetOwnPet {
+		primaryTarget = nil
+		primaryPet = actor.pet
+		primaryID = actor.pet.ID
+		candidates = append(candidates, buildPetConfigBattleStats(actor.pet, isMagical))
+	} else if logic.TargetEnemyPet {
+		primaryTarget = nil
+		primaryPet = charmTargetPet
+		primaryID = charmTargetPet.ID
+		candidates = append(candidates, buildPetConfigBattleStats(charmTargetPet, isMagical))
+	} else {
+		switch logic.Scope {
+		case config.SkillScopeSelf:
+			primaryTarget = actor
+			primaryPet = nil
+			primaryID = actor.unitID
+			candidates = append(candidates, caster)
+		case config.SkillScopeAlly:
+			primaryTarget = sb.firstLivingAllyOrSelfLocked(actor, sub.cmd.TargetID)
+			primaryPet = nil
 			primaryID = primaryTarget.unitID
-		} else {
-			primaryID = primaryPet.ID
-		}
-		for _, f := range sb.fighters {
-			if f != nil && f.camp != actor.camp && sb.canActFighter(f) {
-				candidates = append(candidates, f.toCombatStats(isMagical))
+			candidates = append(candidates, caster)
+			for _, f := range sb.fighters {
+				if f != nil && f.camp == actor.camp && f.unitID != actor.unitID && sb.canActFighter(f) {
+					candidates = append(candidates, f.toCombatStats(isMagical))
+				}
 			}
-			if f != nil && f.camp != actor.camp && sb.canActPet(f) {
-				candidates = append(candidates, buildPetConfigBattleStats(f.pet, isMagical))
+		default:
+			primaryTarget, primaryPet = sb.resolveEnemyTargetLocked(actor.camp, sub.cmd.TargetID)
+			if primaryTarget == nil && primaryPet == nil {
+				return false
+			}
+			if primaryTarget != nil {
+				primaryID = primaryTarget.unitID
+			} else {
+				primaryID = primaryPet.ID
+			}
+			for _, f := range sb.fighters {
+				if f != nil && f.camp != actor.camp && sb.canActFighter(f) {
+					candidates = append(candidates, f.toCombatStats(isMagical))
+				}
+				if f != nil && f.camp != actor.camp && sb.canActPet(f) {
+					candidates = append(candidates, buildPetConfigBattleStats(f.pet, isMagical))
+				}
 			}
 		}
 	}
@@ -2139,6 +2205,7 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 	}
 	if len(logic.HitRates) > 1 && logic.Scope == config.SkillScopeEnemy {
 		hitsExecuted := 0
+		anyHitLanded := false
 		for hitIdx := range logic.HitRates {
 			var curHP *int32
 			var curDefending bool
@@ -2169,31 +2236,14 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 			if hit.IsDodged {
 				stepEffects = append(stepEffects, textBattleEffect(primaryID, "闪避"))
 			} else {
-				rawDmg := hit.Amount
-				if rawDmg < sparMinNormalDamage {
-					rawDmg = sparMinNormalDamage
-				}
+				anyHitLanded = true
+				ignoreDef := hitIdx > 0 && logic.BreakGuardAfterFirstHit
 				guardID, guardHP, guarded := sb.findActiveGuardForTargetLocked(curCamp, primaryID, hitIdx, logic.BreakGuardAfterFirstHit)
-				if guarded && guardHP != nil {
+				targetDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, curDefending, !ignoreDef && guarded && guardHP != nil, ignoreDef)
+				stepEffects = append(stepEffects, applyBattleDamageToHP(primaryID, curHP, targetDmg))
+				if !ignoreDef && guarded && guardHP != nil {
 					sb.queueGuardInterceptLocked(out, guardID, primaryID)
-					defendedDmg := (rawDmg + 1) / 2
-					if defendedDmg < sparMinNormalDamage {
-						defendedDmg = sparMinNormalDamage
-					}
-					guardDmg := calcGuardShareDamage(rawDmg)
-					stepEffects = append(stepEffects,
-						applyBattleDamageToHP(primaryID, curHP, defendedDmg),
-						applyBattleDamageToHP(guardID, guardHP, guardDmg),
-					)
-				} else {
-					dmg := rawDmg
-					if curDefending && (hitIdx == 0 || !logic.BreakGuardAfterFirstHit) {
-						dmg = (dmg + 1) / 2
-					}
-					if dmg < sparMinNormalDamage {
-						dmg = sparMinNormalDamage
-					}
-					stepEffects = append(stepEffects, applyBattleDamageToHP(primaryID, curHP, dmg))
+					stepEffects = append(stepEffects, applyBattleDamageToHP(guardID, guardHP, guardDmg))
 				}
 			}
 			if hitIdx == 0 {
@@ -2220,7 +2270,7 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 				stepEffects...,
 			)
 		}
-		if primaryTarget != nil && primaryTarget.hp > 0 && !isFrozenBuffs(primaryTarget.buffs) {
+		if anyHitLanded && primaryTarget != nil && primaryTarget.hp > 0 && !isFrozenBuffs(primaryTarget.buffs) {
 			sb.maybeTriggerSparCounterLocked(out, primaryTarget, actor)
 		}
 		return true
@@ -2254,6 +2304,15 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 		seenTarget[t.unitID] = true
 		affectedTargets = append(affectedTargets, t)
 	}
+	affectedPets := make([]*battlePetCombatant, 0, len(plan.Hits))
+	seenPet := make(map[int32]bool, len(plan.Hits))
+	recordPet := func(p *battlePetCombatant) {
+		if p == nil || seenPet[p.ID] {
+			return
+		}
+		seenPet[p.ID] = true
+		affectedPets = append(affectedPets, p)
+	}
 
 	for _, hit := range plan.Hits {
 		ht := sb.findFighterByUnitIDLocked(hit.TargetID)
@@ -2274,68 +2333,39 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 				effects = append(effects, healingBattleEffect(ht.unitID, actual))
 				continue
 			}
+			if hit.IsDodged {
+				effects = append(effects, textBattleEffect(ht.unitID, "闪避"))
+				continue
+			}
 			if logic.Formula.EffectType != 0 {
-				rawDmg := hit.Amount
-				if rawDmg < sparMinNormalDamage {
-					rawDmg = sparMinNormalDamage
-				}
 				guardID, guardHP, guarded := sb.findActiveGuardForTargetWithExclusionsLocked(ht.camp, ht.unitID, 0, false, isGroupAttack, hitTargets)
+				targetDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, ht.defending, guarded && guardHP != nil, false)
+				effects = append(effects, applyBattleDamageToHP(ht.unitID, &ht.hp, targetDmg))
 				if guarded && guardHP != nil {
 					recordGuardBlock(guardID, ht.unitID)
-					defendedDmg := (rawDmg + 1) / 2
-					if defendedDmg < sparMinNormalDamage {
-						defendedDmg = sparMinNormalDamage
-					}
-					guardDmg := calcGuardShareDamage(rawDmg)
-					effects = append(effects,
-						applyBattleDamageToHP(ht.unitID, &ht.hp, defendedDmg),
-						applyBattleDamageToHP(guardID, guardHP, guardDmg),
-					)
-				} else {
-					dmg := rawDmg
-					if ht.defending {
-						dmg = (dmg + 1) / 2
-					}
-					if dmg < sparMinNormalDamage {
-						dmg = sparMinNormalDamage
-					}
-					effects = append(effects, applyBattleDamageToHP(ht.unitID, &ht.hp, dmg))
+					effects = append(effects, applyBattleDamageToHP(guardID, guardHP, guardDmg))
 				}
 			}
 			continue
 		}
 		if hpPet != nil {
+			recordPet(hpPet)
 			if hit.IsHeal {
 				actual := applyBattleHealToHP(&hpPet.HP, hpPet.MaxHP, hit.Amount)
 				effects = append(effects, healingBattleEffect(hpPet.ID, actual))
 				continue
 			}
+			if hit.IsDodged {
+				effects = append(effects, textBattleEffect(hpPet.ID, "闪避"))
+				continue
+			}
 			if logic.Formula.EffectType != 0 {
-				rawDmg := hit.Amount
-				if rawDmg < sparMinNormalDamage {
-					rawDmg = sparMinNormalDamage
-				}
 				guardID, guardHP, guarded := sb.findActiveGuardForTargetWithExclusionsLocked(hpPet.Camp, hpPet.ID, 0, false, isGroupAttack, hitTargets)
+				targetDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, hpPet.defending, guarded && guardHP != nil, false)
+				effects = append(effects, applyBattleDamageToHP(hpPet.ID, &hpPet.HP, targetDmg))
 				if guarded && guardHP != nil {
 					recordGuardBlock(guardID, hpPet.ID)
-					defendedDmg := (rawDmg + 1) / 2
-					if defendedDmg < sparMinNormalDamage {
-						defendedDmg = sparMinNormalDamage
-					}
-					guardDmg := calcGuardShareDamage(rawDmg)
-					effects = append(effects,
-						applyBattleDamageToHP(hpPet.ID, &hpPet.HP, defendedDmg),
-						applyBattleDamageToHP(guardID, guardHP, guardDmg),
-					)
-				} else {
-					dmg := rawDmg
-					if hpPet.defending {
-						dmg = (dmg + 1) / 2
-					}
-					if dmg < sparMinNormalDamage {
-						dmg = sparMinNormalDamage
-					}
-					effects = append(effects, applyBattleDamageToHP(hpPet.ID, &hpPet.HP, dmg))
+					effects = append(effects, applyBattleDamageToHP(guardID, guardHP, guardDmg))
 				}
 			}
 		}
@@ -2346,6 +2376,17 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 			ab := buildActiveBuffFromSkill(logic, sub.skillName, skillLevel)
 			addOrRefreshBuffInSlice(&actor.buffs, ab)
 			effects = append(effects, buffBattleEffect(actor.unitID, ab, ab.DisplayText))
+		} else if logic.Buff.BuffType == config.BuffTypeCharm {
+			petTargets := affectedPets
+			if len(petTargets) == 0 && primaryPet != nil {
+				petTargets = []*battlePetCombatant{primaryPet}
+			}
+			for _, pt := range petTargets {
+				if pt == nil || pt.HP <= 0 {
+					continue
+				}
+				effects = append(effects, applyCharmBuffToTarget(pt.ID, &pt.Buffs, 0, logic, sub.skillName, skillLevel))
+			}
 		} else {
 			buffTargets := affectedTargets
 			if len(buffTargets) == 0 && primaryTarget != nil {
@@ -2406,8 +2447,13 @@ func (sb *SparBattle) maybeTriggerSparCounterLocked(out *[]battleOutboundPacket,
 	}
 	defStats := defender.toCombatStats(false)
 	atkStats := attacker.toCombatStats(false)
-	cDmg, _ := calcCounterAttackDamage(defStats, atkStats, atkRate, flatBonus, cLvl)
-	cEff := applyBattleDamageToHP(attacker.unitID, &attacker.hp, cDmg)
+	cHit := config.ResolveDamageHit(defStats, atkStats, config.CounterAttackSpec(atkRate, flatBonus, int32(cLvl)))
+	var cEff BattleEffect
+	if cHit.IsDodged {
+		cEff = textBattleEffect(attacker.unitID, "闪避")
+	} else {
+		cEff = applyBattleDamageToHP(attacker.unitID, &attacker.hp, cHit.Amount)
+	}
 	cActType, cAttEff, cTgtEff := resolveCounterAttackVisuals(defender.player, cVis)
 	sb.queueActionWithEffectsLocked(
 		out,
@@ -2434,21 +2480,19 @@ func (sb *SparBattle) executeSparNormalAttackLocked(out *[]battleOutboundPacket,
 
 	if target != nil {
 		defender := target.toCombatStats(false)
-		guardID, guardHP, guarded := sb.findActiveGuardForTargetLocked(target.camp, target.unitID, 0, false)
+		hit := config.ResolveDamageHit(attacker, defender, config.NormalAttackSpec())
 		var effects []BattleEffect
-		if guarded && guardHP != nil {
-			sb.queueGuardInterceptLocked(out, guardID, target.unitID)
-			rawDmg := calcSparNormalAttackDamage(attacker, defender, actor.level, false, sparMinNormalDamage)
-			targetDmg := calcSparNormalAttackDamage(attacker, defender, actor.level, true, sparMinNormalDamage)
-			guardDmg := calcGuardShareDamage(rawDmg)
-			effects = append(effects,
-				applyBattleDamageToHP(target.unitID, &target.hp, targetDmg),
-				applyBattleDamageToHP(guardID, guardHP, guardDmg),
-			)
-			actType, attEff = resolveGuardedAttackVisuals(actType, attEff)
+		if hit.IsDodged {
+			effects = append(effects, textBattleEffect(target.unitID, "闪避"))
 		} else {
-			dmg := calcSparNormalAttackDamage(attacker, defender, actor.level, target.defending, sparMinNormalDamage)
-			effects = append(effects, applyBattleDamageToHP(target.unitID, &target.hp, dmg))
+			guardID, guardHP, guarded := sb.findActiveGuardForTargetLocked(target.camp, target.unitID, 0, false)
+			targetDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, target.defending, guarded && guardHP != nil, false)
+			effects = append(effects, applyBattleDamageToHP(target.unitID, &target.hp, targetDmg))
+			if guarded && guardHP != nil {
+				sb.queueGuardInterceptLocked(out, guardID, target.unitID)
+				effects = append(effects, applyBattleDamageToHP(guardID, guardHP, guardDmg))
+				actType, attEff = resolveGuardedAttackVisuals(actType, attEff)
+			}
 		}
 		sb.queueActionWithEffectsLocked(
 			out,
@@ -2460,28 +2504,26 @@ func (sb *SparBattle) executeSparNormalAttackLocked(out *[]battleOutboundPacket,
 			trialNormalAttackName,
 			effects...,
 		)
-		if target.hp > 0 && !isFrozenBuffs(target.buffs) {
+		if !hit.IsDodged && target.hp > 0 && !isFrozenBuffs(target.buffs) {
 			sb.maybeTriggerSparCounterLocked(out, target, actor)
 		}
 		return
 	}
 	if targetPet != nil {
 		defender := buildPetConfigBattleStats(targetPet, false)
-		guardID, guardHP, guarded := sb.findActiveGuardForTargetLocked(targetPet.Camp, targetPet.ID, 0, false)
+		hit := config.ResolveDamageHit(attacker, defender, config.NormalAttackSpec())
 		var effects []BattleEffect
-		if guarded && guardHP != nil {
-			sb.queueGuardInterceptLocked(out, guardID, targetPet.ID)
-			rawDmg := calcSparNormalAttackDamage(attacker, defender, actor.level, false, sparMinNormalDamage)
-			targetDmg := calcSparNormalAttackDamage(attacker, defender, actor.level, true, sparMinNormalDamage)
-			guardDmg := calcGuardShareDamage(rawDmg)
-			effects = append(effects,
-				applyBattleDamageToHP(targetPet.ID, &targetPet.HP, targetDmg),
-				applyBattleDamageToHP(guardID, guardHP, guardDmg),
-			)
-			actType, attEff = resolveGuardedAttackVisuals(actType, attEff)
+		if hit.IsDodged {
+			effects = append(effects, textBattleEffect(targetPet.ID, "闪避"))
 		} else {
-			dmg := calcSparNormalAttackDamage(attacker, defender, actor.level, targetPet.defending, sparMinNormalDamage)
-			effects = append(effects, applyBattleDamageToHP(targetPet.ID, &targetPet.HP, dmg))
+			guardID, guardHP, guarded := sb.findActiveGuardForTargetLocked(targetPet.Camp, targetPet.ID, 0, false)
+			targetDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, targetPet.defending, guarded && guardHP != nil, false)
+			effects = append(effects, applyBattleDamageToHP(targetPet.ID, &targetPet.HP, targetDmg))
+			if guarded && guardHP != nil {
+				sb.queueGuardInterceptLocked(out, guardID, targetPet.ID)
+				effects = append(effects, applyBattleDamageToHP(guardID, guardHP, guardDmg))
+				actType, attEff = resolveGuardedAttackVisuals(actType, attEff)
+			}
 		}
 		sb.queueActionWithEffectsLocked(
 			out,
@@ -2496,29 +2538,89 @@ func (sb *SparBattle) executeSparNormalAttackLocked(out *[]battleOutboundPacket,
 	}
 }
 
+func (sb *SparBattle) executeCharmedSparPetAttackLocked(out *[]battleOutboundPacket, owner *sparFighter) {
+	if owner == nil || owner.pet == nil || owner.pet.HP <= 0 {
+		return
+	}
+	pet := owner.pet
+	var allies []*sparFighter
+	for _, f := range sb.fighters {
+		if f != nil && f.camp == owner.camp && sb.canActFighter(f) {
+			allies = append(allies, f)
+		}
+	}
+	if len(allies) == 0 {
+		return
+	}
+	idx := int(battleRandFloat() * float64(len(allies)))
+	if idx < 0 {
+		idx = 0
+	} else if idx >= len(allies) {
+		idx = len(allies) - 1
+	}
+	target := allies[idx]
+	attacker := buildPetConfigBattleStats(pet, false)
+	defender := target.toCombatStats(false)
+	hit := config.ResolveDamageHit(attacker, defender, config.NormalAttackSpec())
+	var effects []BattleEffect
+	actType, attEff := battleActionNormal, int32(0)
+	if hit.IsDodged {
+		effects = append(effects, textBattleEffect(target.unitID, "闪避"))
+	} else {
+		guardID, guardHP, guarded := sb.findActiveGuardForTargetLocked(target.camp, target.unitID, 0, false)
+		targetDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, target.defending, guarded && guardHP != nil, false)
+		effects = append(effects, applyBattleDamageToHP(target.unitID, &target.hp, targetDmg))
+		if guarded && guardHP != nil {
+			sb.queueGuardInterceptLocked(out, guardID, target.unitID)
+			effects = append(effects, applyBattleDamageToHP(guardID, guardHP, guardDmg))
+			actType, attEff = resolveGuardedAttackVisuals(actType, attEff)
+		}
+	}
+	sb.queueActionWithEffectsLocked(
+		out,
+		pet.ID,
+		actType,
+		attEff,
+		target.unitID,
+		0,
+		trialNormalAttackName,
+		effects...,
+	)
+}
+
 func (sb *SparBattle) tickFighterEndOfRoundLocked(out *[]battleOutboundPacket, f *sparFighter) {
 	if f == nil {
 		return
 	}
-	cdEffects := tickSkillCooldownsEndOfRound(f.cooldowns, f.unitID)
-	if f.hp <= 0 {
-		return
-	}
-
 	var tickEffects []BattleEffect
-	if len(f.buffs) > 0 {
-		tickEffects = append(tickEffects, tickBuffsEndOfRound(&f.buffs, buffTickOptions{
-			UnitID:          f.unitID,
-			HP:              &f.hp,
-			MaxHP:           f.maxHP,
-			MP:              &f.mp,
-			MaxMP:           f.maxMP,
-			MinDotDamage:    sparMinNormalDamage,
+	if f.hp > 0 {
+		cdEffects := tickSkillCooldownsEndOfRound(f.cooldowns, f.unitID)
+		if len(f.buffs) > 0 {
+			tickEffects = append(tickEffects, tickBuffsEndOfRound(&f.buffs, buffTickOptions{
+				UnitID:          f.unitID,
+				HP:              &f.hp,
+				MaxHP:           f.maxHP,
+				MP:              &f.mp,
+				MaxMP:           f.maxMP,
+				MinDotDamage:    sparMinDotDamage,
+				AllowTypedRegen: true,
+				SkipEffectRegen: true,
+			})...)
+		}
+		tickEffects = append(tickEffects, cdEffects...)
+	}
+	if f.pet != nil && f.pet.HP > 0 && len(f.pet.Buffs) > 0 {
+		tickEffects = append(tickEffects, tickBuffsEndOfRound(&f.pet.Buffs, buffTickOptions{
+			UnitID:          f.pet.ID,
+			HP:              &f.pet.HP,
+			MaxHP:           f.pet.MaxHP,
+			MP:              &f.pet.MP,
+			MaxMP:           f.pet.MaxMP,
+			MinDotDamage:    sparMinDotDamage,
 			AllowTypedRegen: true,
 			SkipEffectRegen: true,
 		})...)
 	}
-	tickEffects = append(tickEffects, cdEffects...)
 
 	if len(tickEffects) > 0 {
 		oppID := f.unitID

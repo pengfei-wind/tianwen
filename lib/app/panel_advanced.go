@@ -1,103 +1,12 @@
 package app
 
 import (
-	"bytes"
 	"fmt"
 	"strings"
 
 	"tw_wind/config"
-	"tw_wind/lib/protocol"
+	"tw_wind/lib/ui"
 )
-
-// 人物高级窗体（Form 180）及控件常量
-const (
-	AdvancedFormID       int32 = 180
-	AdvancedFormBase     int32 = 180000
-	AdvancedMenuResource int32 = 180000
-
-	AdvancedTabStatus   int32 = 180001
-	AdvancedTabPower    int32 = 180002
-	AdvancedTabCurrency int32 = 180003
-	AdvancedTabActive   int32 = 180004
-	AdvancedBodyWidget  int32 = 180005
-
-	AdvancedCurrencyBasicLbl int32 = 180010
-	AdvancedCurrencyBasicTbl int32 = 180011
-	AdvancedCurrencyOtherLbl int32 = 180012
-	AdvancedCurrencyOtherTbl int32 = 180013
-
-	AdvancedSoftLeft  int32 = 180097
-	AdvancedSoftRight int32 = 180098
-
-	advancedTabStatusIdx   = 0
-	advancedTabPowerIdx    = 1
-	advancedTabCurrencyIdx = 2
-	advancedTabActiveIdx   = 3
-
-	// 客户端表格标志：256 隐藏网格线，4 启用整行浅青蓝高亮并支持按行上下切换且隐藏红框
-	advancedCurrencyTableFlag = 256 | 4
-)
-
-func advancedRel(id int32) int8 {
-	return int8(id - AdvancedFormBase)
-}
-
-func isAdvancedFormResource(resourceID int32) bool {
-	return resourceID == AdvancedFormID || (resourceID >= AdvancedFormBase && resourceID < AdvancedFormBase+1000)
-}
-
-// BuildAdvancedPanelUI 构建人物高级与货币界面（Form 180）布局
-func BuildAdvancedPanelUI(activeTab int) []byte {
-	body := new(bytes.Buffer)
-	var widgetCount byte
-	var focus int8
-
-	if activeTab == advancedTabCurrencyIdx {
-		cols := []int16{26, 68, 102}
-		basicRows := []int8{17, 17, 17, 17, 17}
-		otherRows := []int8{17, 17, 17, 17, 17, 17, 17, 17, 17}
-
-		writeUILabel(body, AdvancedCurrencyBasicLbl, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 22, 24, 60, 16, uiFlagVisible, "基本")
-		widgetCount++
-		writeUITable(body, AdvancedCurrencyBasicTbl, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, advancedRel(AdvancedCurrencyOtherTbl), 22, 40, 196, 85, cols, basicRows, uiFlagButton)
-		widgetCount++
-		writeUILabel(body, AdvancedCurrencyOtherLbl, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 22, 127, 60, 16, uiFlagVisible, "其他")
-		widgetCount++
-		writeUITable(body, AdvancedCurrencyOtherTbl, uiNoNeighbor, uiNoNeighbor, advancedRel(AdvancedCurrencyBasicTbl), uiNoNeighbor, 22, 143, 196, 153, cols, otherRows, uiFlagButton)
-		widgetCount++
-		focus = advancedRel(AdvancedCurrencyBasicTbl)
-	} else {
-		writeUILabel(body, AdvancedTabStatus, uiNoNeighbor, advancedRel(AdvancedTabPower), uiNoNeighbor, uiNoNeighbor, 24, 26, 45, 26, uiFlagButton, "状态")
-		widgetCount++
-		writeUILabel(body, AdvancedTabPower, advancedRel(AdvancedTabStatus), advancedRel(AdvancedTabCurrency), uiNoNeighbor, uiNoNeighbor, 72, 26, 45, 26, uiFlagButton, "实力")
-		widgetCount++
-		writeUILabel(body, AdvancedTabCurrency, advancedRel(AdvancedTabPower), advancedRel(AdvancedTabActive), uiNoNeighbor, uiNoNeighbor, 120, 26, 45, 26, uiFlagButton, "货币")
-		widgetCount++
-		writeUILabel(body, AdvancedTabActive, advancedRel(AdvancedTabCurrency), uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 169, 26, 45, 26, uiFlagButton, "活跃")
-		widgetCount++
-
-		writeUIRichText(body, AdvancedBodyWidget, 20, 56, 200, 224, uiFlagVisible, "")
-		widgetCount++
-
-		focus = advancedRel(AdvancedTabStatus)
-		switch activeTab {
-		case advancedTabPowerIdx:
-			focus = advancedRel(AdvancedTabPower)
-		case advancedTabActiveIdx:
-			focus = advancedRel(AdvancedTabActive)
-		}
-	}
-
-	writeUILabel(body, AdvancedSoftLeft, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 0, SkillSoftKeyY, 45, 20, uiFlagVisible, "")
-	widgetCount++
-	writeUILabel(body, AdvancedSoftRight, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 195, SkillSoftKeyY, 45, 20, uiFlagVisible, "")
-	widgetCount++
-
-	out := new(bytes.Buffer)
-	writeUIFormHeader(out, AdvancedFormBase, 1, SkillFormWidth, SkillFormHeight, focus, advancedRel(AdvancedSoftLeft), advancedRel(AdvancedSoftRight), SkillThemedCmd, widgetCount)
-	_, _ = out.Write(body.Bytes())
-	return out.Bytes()
-}
 
 // PlayerPowerBreakdown 角色基础实力、额外实力与总实力明细评分
 type PlayerPowerBreakdown struct {
@@ -356,7 +265,7 @@ func FormatAdvancedTabBody(p *Player, tab int) string {
 	curPct := WuhunSetBonusPercent(curTier)
 
 	switch tab {
-	case advancedTabPowerIdx:
+	case ui.AdvancedTabPowerIdx:
 		pb := ComputePlayerPowerBreakdown(p)
 		titleText := p.Title
 		if titleText == "" {
@@ -387,7 +296,7 @@ func FormatAdvancedTabBody(p *Player, tab int) string {
 			fmt.Sprintf("*0法宝追加        实力: %d", pb.TalismanEnhancePower),
 			fmt.Sprintf("*9总实力:%d", pb.GrandTotal),
 		}, "_")
-	case advancedTabCurrencyIdx:
+	case ui.AdvancedTabCurrencyIdx:
 		return strings.Join([]string{
 			fmt.Sprintf("*9银两：*6%d", p.Wealth.SilverCoins),
 			fmt.Sprintf("*9储备金：*0%d", p.Wealth.ReserveCoins),
@@ -398,7 +307,7 @@ func FormatAdvancedTabBody(p *Player, tab int) string {
 			fmt.Sprintf("*9修为：*0%d", p.Wealth.Cultivation),
 			fmt.Sprintf("*9充值积分：*0%d", p.Wealth.RechargePoints),
 		}, "_")
-	case advancedTabActiveIdx:
+	case ui.AdvancedTabActiveIdx:
 		titleText := p.Title
 		if titleText == "" {
 			titleText = "无"
@@ -471,87 +380,44 @@ func formatAdvancedCurrencyTable(rows []AdvancedCurrencyRow) string {
 	return strings.Join(cells, "_@")
 }
 
-func advancedCurrencyStylePacket() *protocol.Packet {
-	pkt := protocol.NewPacket(protocol.OpUIForm)
-	pkt.AddShort(2)
-	pkt.AddInt(AdvancedFormID)
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-
-	// 仅设置分组标题与货币表格的无框/整行高亮标志，保留顶部四页签居中对齐
-	pkt.AddByte(6)
-	pkt.AddInt(AdvancedCurrencyBasicLbl)
-	pkt.AddInt(skillPlainTextFlag)
-	pkt.AddInt(1)
-	pkt.AddInt(AdvancedCurrencyBasicLbl)
-	pkt.AddInt(skillCenterAlignFlag)
-	pkt.AddInt(0)
-	pkt.AddInt(AdvancedCurrencyOtherLbl)
-	pkt.AddInt(skillPlainTextFlag)
-	pkt.AddInt(1)
-	pkt.AddInt(AdvancedCurrencyOtherLbl)
-	pkt.AddInt(skillCenterAlignFlag)
-	pkt.AddInt(0)
-	pkt.AddInt(AdvancedCurrencyBasicTbl)
-	pkt.AddInt(advancedCurrencyTableFlag)
-	pkt.AddInt(1)
-	pkt.AddInt(AdvancedCurrencyOtherTbl)
-	pkt.AddInt(advancedCurrencyTableFlag)
-	pkt.AddInt(1)
-
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	return pkt
-}
-
-func (s *GameSession) sendAdvancedText(widgetID int32, text string) {
-	pkt := protocol.NewPacket(protocol.OpUITextInjector)
-	pkt.AddByte(0)
-	pkt.AddInt(widgetID)
-	pkt.AddShort(1)
-	pkt.AddString(text)
-	_ = s.SendPacket(pkt)
-}
-
 func (s *GameSession) refreshAdvancedPanelInPlace() {
 	if s.player == nil {
 		return
 	}
-	if s.advancedUI.tab == advancedTabCurrencyIdx {
-		s.sendAdvancedText(AdvancedFormBase, "人物货币_@_@返回")
+	if s.advancedUI.tab == ui.AdvancedTabCurrencyIdx {
+		s.sendUIText(ui.AdvancedFormBase, "人物货币_@_@返回")
 		basic, other := BuildAdvancedCurrencyRows(s.player)
-		s.sendAdvancedText(AdvancedCurrencyBasicLbl, "9基本")
-		s.sendAdvancedText(AdvancedCurrencyBasicTbl, formatAdvancedCurrencyTable(basic))
-		s.sendAdvancedText(AdvancedCurrencyOtherLbl, "9其他")
-		s.sendAdvancedText(AdvancedCurrencyOtherTbl, formatAdvancedCurrencyTable(other))
+		s.sendUIText(ui.AdvancedCurrencyBasicLbl, "9基本")
+		s.sendUIText(ui.AdvancedCurrencyBasicTbl, formatAdvancedCurrencyTable(basic))
+		s.sendUIText(ui.AdvancedCurrencyOtherLbl, "9其他")
+		s.sendUIText(ui.AdvancedCurrencyOtherTbl, formatAdvancedCurrencyTable(other))
 		return
 	}
 
-	s.sendAdvancedText(AdvancedFormBase, "人物高级_@_@返回")
+	s.sendUIText(ui.AdvancedFormBase, "人物高级_@_@返回")
 
 	tabLabels := [4]struct {
 		id   int32
 		name string
 	}{
-		{AdvancedTabStatus, "状态"},
-		{AdvancedTabPower, "实力"},
-		{AdvancedTabCurrency, "货币"},
-		{AdvancedTabActive, "活跃"},
+		{ui.AdvancedTabStatus, "状态"},
+		{ui.AdvancedTabPower, "实力"},
+		{ui.AdvancedTabCurrency, "货币"},
+		{ui.AdvancedTabActive, "活跃"},
 	}
 	for idx, item := range tabLabels {
 		colorPrefix := "0"
 		if idx == s.advancedUI.tab {
 			colorPrefix = "6"
 		}
-		s.sendAdvancedText(item.id, colorPrefix+item.name)
+		s.sendUIText(item.id, colorPrefix+item.name)
 	}
-	s.sendAdvancedText(AdvancedBodyWidget, FormatAdvancedTabBody(s.player, s.advancedUI.tab))
+	s.sendUIText(ui.AdvancedBodyWidget, FormatAdvancedTabBody(s.player, s.advancedUI.tab))
 }
 
 // OpenAdvancedPanel 打开人物高级界面（Form 180），默认停留在状态页签
 func (s *GameSession) OpenAdvancedPanel() bool {
-	return s.OpenAdvancedPanelOnTab(advancedTabStatusIdx)
+	return s.OpenAdvancedPanelOnTab(ui.AdvancedTabStatusIdx)
 }
 
 // OpenAdvancedPanelOnTab 按指定页签（0状态、1实力、2货币、3活跃）打开人物高级界面
@@ -559,34 +425,18 @@ func (s *GameSession) OpenAdvancedPanelOnTab(tab int) bool {
 	if s == nil || s.player == nil {
 		return false
 	}
-	if tab < advancedTabStatusIdx || tab > advancedTabActiveIdx {
-		tab = advancedTabStatusIdx
+	if tab < ui.AdvancedTabStatusIdx || tab > ui.AdvancedTabActiveIdx {
+		tab = ui.AdvancedTabStatusIdx
 	}
 
 	s.closeMutuallyExclusivePanels()
 	s.advancedUI.pageOpen = true
 	s.advancedUI.tab = tab
 
-	closeOld := protocol.NewPacket(protocol.OpUIForm)
-	closeOld.AddShort(5)
-	closeOld.AddInt(AdvancedFormID)
-	_ = s.SendPacket(closeOld)
+	s.sendUIFormOpen(ui.AdvancedFormID, "180.ui", ui.BuildAdvancedPanelUI(tab))
 
-	zipBytes := ZipStoredBytes("180.ui", BuildAdvancedPanelUI(tab))
-	assetPkt := protocol.NewPacket(protocol.OpMapAssets)
-	assetPkt.AddByte(44)
-	assetPkt.AddByte(0)
-	assetPkt.AddBytes(zipBytes)
-	_ = s.SendPacket(assetPkt)
-
-	openPkt := protocol.NewPacket(protocol.OpUIForm)
-	openPkt.AddShort(1)
-	openPkt.AddInt(AdvancedFormID)
-	openPkt.AddByte(0)
-	_ = s.SendPacket(openPkt)
-
-	if tab == advancedTabCurrencyIdx {
-		_ = s.SendPacket(advancedCurrencyStylePacket())
+	if tab == ui.AdvancedTabCurrencyIdx {
+		_ = s.SendPacket(ui.AdvancedCurrencyStylePacket())
 	}
 	s.refreshAdvancedPanelInPlace()
 	return true
@@ -594,10 +444,7 @@ func (s *GameSession) OpenAdvancedPanelOnTab(tab int) bool {
 
 func (s *GameSession) closeAdvancedPanel() {
 	s.advancedUI.pageOpen = false
-	closePkt := protocol.NewPacket(protocol.OpUIForm)
-	closePkt.AddShort(5)
-	closePkt.AddInt(AdvancedFormID)
-	_ = s.SendPacket(closePkt)
+	s.sendUIFormClose(ui.AdvancedFormID)
 }
 
 func (s *GameSession) handleAdvancedUIForm(subCmd, resourceID int32) {
@@ -608,33 +455,33 @@ func (s *GameSession) handleAdvancedUIForm(subCmd, resourceID int32) {
 		s.advancedUI.pageOpen = false
 		return
 	}
-	if resourceID == AdvancedSoftRight {
-		if s.advancedUI.tab == advancedTabCurrencyIdx {
-			s.OpenAdvancedPanelOnTab(advancedTabStatusIdx)
+	if resourceID == ui.AdvancedSoftRight {
+		if s.advancedUI.tab == ui.AdvancedTabCurrencyIdx {
+			s.OpenAdvancedPanelOnTab(ui.AdvancedTabStatusIdx)
 			return
 		}
 		s.closeAdvancedPanel()
 		return
 	}
-	if resourceID == AdvancedCurrencyBasicTbl || resourceID == AdvancedCurrencyOtherTbl {
+	if resourceID == ui.AdvancedCurrencyBasicTbl || resourceID == ui.AdvancedCurrencyOtherTbl {
 		return
 	}
 
 	var targetTab int
 	switch resourceID {
-	case AdvancedTabStatus:
-		targetTab = advancedTabStatusIdx
-	case AdvancedTabPower:
-		targetTab = advancedTabPowerIdx
-	case AdvancedTabCurrency:
-		targetTab = advancedTabCurrencyIdx
-	case AdvancedTabActive:
-		targetTab = advancedTabActiveIdx
+	case ui.AdvancedTabStatus:
+		targetTab = ui.AdvancedTabStatusIdx
+	case ui.AdvancedTabPower:
+		targetTab = ui.AdvancedTabPowerIdx
+	case ui.AdvancedTabCurrency:
+		targetTab = ui.AdvancedTabCurrencyIdx
+	case ui.AdvancedTabActive:
+		targetTab = ui.AdvancedTabActiveIdx
 	default:
 		targetTab = s.advancedUI.tab
 	}
 
-	layoutChanged := (targetTab == advancedTabCurrencyIdx) != (s.advancedUI.tab == advancedTabCurrencyIdx)
+	layoutChanged := (targetTab == ui.AdvancedTabCurrencyIdx) != (s.advancedUI.tab == ui.AdvancedTabCurrencyIdx)
 	if !s.advancedUI.pageOpen || layoutChanged {
 		s.OpenAdvancedPanelOnTab(targetTab)
 		return

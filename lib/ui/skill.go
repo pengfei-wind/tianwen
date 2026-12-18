@@ -1,4 +1,4 @@
-package app
+package ui
 
 import (
 	"bytes"
@@ -39,23 +39,19 @@ const (
 
 	SkillMenuResource int32 = 187000
 
-	SkillFormWidth         int16 = 240
-	SkillFormHeight        int16 = 320
-	SkillThemedCmd         int16 = -26858
+	SkillFormWidth         int16 = FormWidth
+	SkillFormHeight        int16 = FormHeight
+	SkillThemedCmd         int16 = ThemedCmd
 	SkillWidgetCount       byte  = 12
 	SkillRowWidgetCount    byte  = 4
 	SkillDetailWidgetCount byte  = 7
 	SkillTableRowToken           = 20
 	SkillRowStartY         int16 = 122
 	SkillRowHeight         int16 = 24
-	SkillSoftKeyY          int16 = 300
+	SkillSoftKeyY          int16 = SoftKeyY
 	SkillIconX             int16 = 16
 	SkillTableX            int16 = 8
 	SkillTableW            int16 = 224
-
-	skillPlainTextFlag   = 8
-	skillCenterAlignFlag = 0x4000000
-	skillTableSelectFlag = 256 | 1
 
 	SkillStatusDash = "—"
 )
@@ -71,6 +67,7 @@ type SkillDisplayRow struct {
 	IsToggled   bool
 }
 
+// ShownName 返回优先显示的技能名称
 func (row SkillDisplayRow) ShownName() string {
 	if row.DisplayName != "" {
 		return row.DisplayName
@@ -93,8 +90,43 @@ type SkillDetailView struct {
 	IsToggled   bool
 }
 
+// IsSkillPageResource 判断控件编号是否属于技能面板（Form 187）
+func IsSkillPageResource(resourceID int32) bool {
+	if resourceID == SkillListFormID || resourceID == SkillMenuResource {
+		return true
+	}
+	return resourceID >= 187000 && resourceID <= 187075
+}
+
+// SkillTableRowIndex 解析表格行点击对应的列表行索引
+func SkillTableRowIndex(resourceID, extra int32) (int, bool) {
+	if resourceID != SkillListTable {
+		return -1, false
+	}
+	row := int(extra - int32(SkillTableRowToken))
+	if row < 0 || row > 4 {
+		return -1, false
+	}
+	return row, true
+}
+
+// SkillRowIndex 解析技能图标或开关热区点击对应的行索引
+func SkillRowIndex(resourceID int32) (int, bool) {
+	if resourceID >= SkillRowHitBase && resourceID < SkillRowHitBase+5 {
+		return int(resourceID - SkillRowHitBase), true
+	}
+	if resourceID < SkillRowWidgetBase || resourceID >= SkillRowHitBase {
+		return -1, false
+	}
+	row := int((resourceID - SkillRowWidgetBase) / 4)
+	if row < 0 || row > 4 {
+		return -1, false
+	}
+	return row, true
+}
+
 func skillRel(id int32) int8 {
-	return int8(id - SkillListFormBase)
+	return RelID(SkillListFormBase, id)
 }
 
 func skillListFocus(tab int) int8 {
@@ -130,7 +162,7 @@ func BuildSkillListUI(rows []SkillDisplayRow, page, tab, pageCount int) []byte {
 		pageCount = 1
 	}
 	n := len(rows)
-	rowDown := uiNoNeighbor
+	rowDown := NoNeighbor
 	if n > 0 {
 		rowDown = skillRel(SkillListTable)
 	}
@@ -138,44 +170,44 @@ func BuildSkillListUI(rows []SkillDisplayRow, page, tab, pageCount int) []byte {
 	goldLeft := skillRel(SkillPagePrev)
 	buf := new(bytes.Buffer)
 
-	writeUIFormHeader(buf, SkillListFormBase, 1, SkillFormWidth, SkillFormHeight, focus, 12, 13, SkillThemedCmd, skillListWidgetCount(n))
-	writeUILabel(buf, SkillTabMenJi, uiNoNeighbor, skillRel(SkillPagePrev), uiNoNeighbor, skillRel(SkillTabMenXiu), 8, 32, 54, 26, uiFlagButton, "门技")
-	writeUILabel(buf, SkillTabMenXiu, uiNoNeighbor, skillRel(SkillPagePrev), skillRel(SkillTabMenJi), skillRel(SkillTabTongXiu), 66, 32, 54, 26, uiFlagButton, "门修")
-	writeUILabel(buf, SkillTabTongXiu, uiNoNeighbor, skillRel(SkillPageNext), skillRel(SkillTabMenXiu), skillRel(SkillTabLife), 124, 32, 54, 26, uiFlagButton, "通修")
-	writeUILabel(buf, SkillTabLife, uiNoNeighbor, skillRel(SkillPageNext), skillRel(SkillTabTongXiu), uiNoNeighbor, 182, 32, 54, 26, uiFlagButton, "生活")
-	writeUILabel(buf, SkillPagePrev, skillRel(SkillTabMenJi), rowDown, uiNoNeighbor, skillRel(SkillPageNext), 16, 66, 80, 26, uiFlagButton, "*上一页")
-	writeUILabel(buf, SkillPageLabel, uiNoNeighbor, uiNoNeighbor, goldLeft, uiNoNeighbor, 104, 68, 32, 22, uiFlagVisible, fmt.Sprintf("%d/%d", page+1, pageCount))
-	writeUILabel(buf, SkillPageNext, skillRel(SkillTabLife), rowDown, skillRel(SkillPagePrev), uiNoNeighbor, 144, 66, 80, 26, uiFlagButton, "#下一页")
-	writeUILabel(buf, SkillColName, uiNoNeighbor, uiNoNeighbor, goldLeft, uiNoNeighbor, 16, 100, 36, 18, uiFlagVisible, "名称")
-	writeUILabel(buf, SkillColLevel, uiNoNeighbor, uiNoNeighbor, goldLeft, uiNoNeighbor, 90, 100, 84, 18, uiFlagVisible, "等级/满级")
-	writeUILabel(buf, SkillColStatus, uiNoNeighbor, uiNoNeighbor, goldLeft, uiNoNeighbor, 180, 100, 48, 18, uiFlagVisible, "状态")
+	WriteFormHeader(buf, SkillListFormBase, 1, SkillFormWidth, SkillFormHeight, focus, 12, 13, SkillThemedCmd, skillListWidgetCount(n))
+	WriteLabel(buf, SkillTabMenJi, NoNeighbor, skillRel(SkillPagePrev), NoNeighbor, skillRel(SkillTabMenXiu), 8, 32, 54, 26, FlagButton, "门技")
+	WriteLabel(buf, SkillTabMenXiu, NoNeighbor, skillRel(SkillPagePrev), skillRel(SkillTabMenJi), skillRel(SkillTabTongXiu), 66, 32, 54, 26, FlagButton, "门修")
+	WriteLabel(buf, SkillTabTongXiu, NoNeighbor, skillRel(SkillPageNext), skillRel(SkillTabMenXiu), skillRel(SkillTabLife), 124, 32, 54, 26, FlagButton, "通修")
+	WriteLabel(buf, SkillTabLife, NoNeighbor, skillRel(SkillPageNext), skillRel(SkillTabTongXiu), NoNeighbor, 182, 32, 54, 26, FlagButton, "生活")
+	WriteLabel(buf, SkillPagePrev, skillRel(SkillTabMenJi), rowDown, NoNeighbor, skillRel(SkillPageNext), 16, 66, 80, 26, FlagButton, "*上一页")
+	WriteLabel(buf, SkillPageLabel, NoNeighbor, NoNeighbor, goldLeft, NoNeighbor, 104, 68, 32, 22, FlagVisible, fmt.Sprintf("%d/%d", page+1, pageCount))
+	WriteLabel(buf, SkillPageNext, skillRel(SkillTabLife), rowDown, skillRel(SkillPagePrev), NoNeighbor, 144, 66, 80, 26, FlagButton, "#下一页")
+	WriteLabel(buf, SkillColName, NoNeighbor, NoNeighbor, goldLeft, NoNeighbor, 16, 100, 36, 18, FlagVisible, "名称")
+	WriteLabel(buf, SkillColLevel, NoNeighbor, NoNeighbor, goldLeft, NoNeighbor, 90, 100, 84, 18, FlagVisible, "等级/满级")
+	WriteLabel(buf, SkillColStatus, NoNeighbor, NoNeighbor, goldLeft, NoNeighbor, 180, 100, 48, 18, FlagVisible, "状态")
 
 	if n > 0 {
 		rowHs := make([]int8, n)
 		for i := range rowHs {
 			rowHs[i] = int8(SkillRowHeight)
 		}
-		writeUITable(buf, SkillListTable, skillRel(SkillPagePrev), uiNoNeighbor, skillRel(SkillPagePrev), skillRel(SkillPageNext), SkillTableX, SkillRowStartY, SkillTableW, int16(n)*SkillRowHeight, []int16{SkillTableW}, rowHs, uiFlagButton)
+		WriteTable(buf, SkillListTable, skillRel(SkillPagePrev), NoNeighbor, skillRel(SkillPagePrev), skillRel(SkillPageNext), SkillTableX, SkillRowStartY, SkillTableW, int16(n)*SkillRowHeight, []int16{SkillTableW}, rowHs, FlagButton)
 	}
 
 	for i, row := range rows {
 		y := SkillRowStartY + int16(i)*SkillRowHeight
 		iconID := SkillRowWidgetBase + int32(i)*int32(SkillRowWidgetCount)
-		writeUIIcon(buf, iconID, SkillIconX, y+2, row.IconID)
+		WriteIcon(buf, iconID, SkillIconX, y+2, row.IconID)
 	}
 
 	for i, row := range rows {
 		y := SkillRowStartY + int16(i)*SkillRowHeight
 		hitboxID := SkillRowHitBase + int32(i)
-		hitboxFlags := uiFlagVisible
+		hitboxFlags := FlagVisible
 		if row.CanToggle {
-			hitboxFlags = uiFlagButton
+			hitboxFlags = FlagButton
 		}
-		writeUILabel(buf, hitboxID, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 176, y, 56, SkillRowHeight, hitboxFlags, "")
+		WriteLabel(buf, hitboxID, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 176, y, 56, SkillRowHeight, hitboxFlags, "")
 	}
 
-	writeUILabel(buf, SkillSoftLeft, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 0, SkillSoftKeyY, 45, 20, uiFlagVisible, "")
-	writeUILabel(buf, SkillSoftRight, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 195, SkillSoftKeyY, 45, 20, uiFlagVisible, "")
+	WriteLabel(buf, SkillSoftLeft, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 0, SkillSoftKeyY, 45, 20, FlagVisible, "")
+	WriteLabel(buf, SkillSoftRight, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 195, SkillSoftKeyY, 45, 20, FlagVisible, "")
 
 	return buf.Bytes()
 }
@@ -214,7 +246,7 @@ func BuildSkillDetailBodyText(view SkillDetailView) string {
 func BuildSkillDetailUI(view SkillDetailView) []byte {
 	buf := new(bytes.Buffer)
 	widgetCount := SkillDetailWidgetCount
-	downNeighbor := uiNoNeighbor
+	downNeighbor := NoNeighbor
 	if view.CanToggle {
 		widgetCount++
 		downNeighbor = skillRel(SkillDetailToggle)
@@ -222,7 +254,7 @@ func BuildSkillDetailUI(view SkillDetailView) []byte {
 	focus := skillRel(SkillDetailUpgrade)
 
 	bodyText := BuildSkillDetailBodyText(view)
-	lines := estimateRichTextLines(bodyText, 12)
+	lines := EstimateRichTextLines(bodyText, 12)
 	btnY := int16(46 + lines*16 + 6)
 	if btnY < 184 {
 		btnY = 184
@@ -232,28 +264,29 @@ func BuildSkillDetailUI(view SkillDetailView) []byte {
 	}
 	bodyH := btnY - 46
 
-	writeUIFormHeader(buf, SkillListFormBase, 1, SkillFormWidth, SkillFormHeight, focus, 12, 13, SkillThemedCmd, widgetCount)
-	writeUIIcon(buf, SkillDetailIcon, 24, 26, view.IconID)
-	writeUILabel(buf, SkillDetailName, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 44, 26, 172, 18, uiFlagVisible, view.Name)
-	writeUIRichText(buf, SkillDetailBody, 24, 46, 192, bodyH, uiFlagVisible, bodyText)
-	writeUILabel(buf, SkillDetailUpgrade, uiNoNeighbor, downNeighbor, uiNoNeighbor, skillRel(SkillDetailUpgradeMax), 24, btnY, 86, 22, uiFlagButton, "学习技能")
-	writeUILabel(buf, SkillDetailUpgradeMax, uiNoNeighbor, downNeighbor, skillRel(SkillDetailUpgrade), uiNoNeighbor, 126, btnY, 86, 22, uiFlagButton, "最大升级")
+	WriteFormHeader(buf, SkillListFormBase, 1, SkillFormWidth, SkillFormHeight, focus, 12, 13, SkillThemedCmd, widgetCount)
+	WriteIcon(buf, SkillDetailIcon, 24, 26, view.IconID)
+	WriteLabel(buf, SkillDetailName, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 44, 26, 172, 18, FlagVisible, view.Name)
+	WriteRichText(buf, SkillDetailBody, 24, 46, 192, bodyH, FlagVisible, bodyText)
+	WriteLabel(buf, SkillDetailUpgrade, NoNeighbor, downNeighbor, NoNeighbor, skillRel(SkillDetailUpgradeMax), 24, btnY, 86, 22, FlagButton, "学习技能")
+	WriteLabel(buf, SkillDetailUpgradeMax, NoNeighbor, downNeighbor, skillRel(SkillDetailUpgrade), NoNeighbor, 126, btnY, 86, 22, FlagButton, "最大升级")
 	if view.CanToggle {
 		toggleText := "设为开启"
 		if view.IsToggled {
 			toggleText = "设为关闭"
 		}
-		writeUILabel(buf, SkillDetailToggle, skillRel(SkillDetailUpgrade), uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 76, btnY+28, 88, 22, uiFlagButton, toggleText)
+		WriteLabel(buf, SkillDetailToggle, skillRel(SkillDetailUpgrade), NoNeighbor, NoNeighbor, NoNeighbor, 76, btnY+28, 88, 22, FlagButton, toggleText)
 	}
-	writeUILabel(buf, SkillSoftLeft, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 0, SkillSoftKeyY, 45, 20, uiFlagVisible, "")
-	writeUILabel(buf, SkillSoftRight, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 195, SkillSoftKeyY, 45, 20, uiFlagVisible, "")
+	WriteLabel(buf, SkillSoftLeft, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 0, SkillSoftKeyY, 45, 20, FlagVisible, "")
+	WriteLabel(buf, SkillSoftRight, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 195, SkillSoftKeyY, 45, 20, FlagVisible, "")
 
 	return buf.Bytes()
 }
 
+// SkillTableRowText 格式化技能列表单行显示文本
 func SkillTableRowText(row SkillDisplayRow) string {
-	name := padRunes(row.ShownName(), 4, "\u3000")
-	level := padRunes(fmt.Sprintf("%d/%d", row.Level, row.MaxLevel), 4, " ")
+	name := PadRunes(row.ShownName(), 4, "\u3000")
+	level := PadRunes(fmt.Sprintf("%d/%d", row.Level, row.MaxLevel), 4, " ")
 	status := SkillStatusDash
 	if row.CanToggle {
 		if row.IsToggled {
@@ -265,6 +298,7 @@ func SkillTableRowText(row SkillDisplayRow) string {
 	return "　　" + name + "        " + level + "        " + status
 }
 
+// SkillTableFillText 组装技能列表整表注入文本
 func SkillTableFillText(rows []SkillDisplayRow) string {
 	parts := make([]string, 0, len(rows))
 	for i, row := range rows {
@@ -282,6 +316,7 @@ func SkillChromeText(title, left, right string, page, pages int) string {
 	return s
 }
 
+// SkillListChromeText 构造技能列表页标题栏文本
 func SkillListChromeText(page, pages int) string {
 	if pages <= 0 {
 		pages = 1
@@ -289,31 +324,21 @@ func SkillListChromeText(page, pages int) string {
 	return SkillChromeText("技能列表", "操作", "返回", page, pages)
 }
 
+// SkillDetailChromeText 构造技能详情页标题栏文本
 func SkillDetailChromeText() string {
 	return SkillChromeText("技能信息", "", "返回", 0, 0)
 }
 
 // SkillDetailStylePacket 技能详情页图标去框与名称左对齐样式包（OpCode 1608 SubCmd 2）
 func SkillDetailStylePacket() *protocol.Packet {
-	pkt := protocol.NewPacket(protocol.OpUIForm)
-	pkt.AddShort(2)
-	pkt.AddInt(SkillListFormID)
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	pkt.AddByte(3)
-	pkt.AddInt(SkillDetailIcon)
-	pkt.AddInt(skillPlainTextFlag)
-	pkt.AddInt(1)
-	pkt.AddInt(SkillDetailName)
-	pkt.AddInt(skillPlainTextFlag)
-	pkt.AddInt(1)
-	pkt.AddInt(SkillDetailName)
-	pkt.AddInt(skillCenterAlignFlag)
-	pkt.AddInt(0)
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	return pkt
+	return StyleFlagsPacket(
+		SkillListFormID,
+		nil,
+		nil,
+		WidgetFlag{ID: SkillDetailIcon, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: SkillDetailName, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: SkillDetailName, Flag: CenterAlignFlag, Value: 0},
+	)
 }
 
 // SkillDetailNamePacket 技能详情名称文本包（OpCode 2500）
@@ -322,83 +347,45 @@ func SkillDetailNamePacket(name string, learned bool) *protocol.Packet {
 	if learned {
 		colorPrefix = "0"
 	}
-	pkt := protocol.NewPacket(protocol.OpUITextInjector)
-	pkt.AddByte(0)
-	pkt.AddInt(SkillDetailName)
-	pkt.AddShort(1)
-	pkt.AddString(colorPrefix + name)
-	return pkt
+	return TextPacket(SkillDetailName, colorPrefix+name)
 }
 
+// SkillChromePacket 构造技能窗体标题栏注入包（OpCode 2500）
 func SkillChromePacket(chrome string) *protocol.Packet {
-	pkt := protocol.NewPacket(protocol.OpUITextInjector)
-	pkt.AddByte(0)
-	pkt.AddInt(SkillListFormBase)
-	pkt.AddShort(1)
-	pkt.AddString(chrome)
-	return pkt
+	return TextPacket(SkillListFormBase, chrome)
 }
 
+// SkillTableFillPacket 构造技能列表行文本注入包（OpCode 2500）
 func SkillTableFillPacket(rows []SkillDisplayRow) *protocol.Packet {
-	pkt := protocol.NewPacket(protocol.OpUITextInjector)
-	pkt.AddByte(0)
-	pkt.AddInt(SkillListTable)
-	pkt.AddShort(1)
-	pkt.AddString(SkillTableFillText(rows))
-	return pkt
+	return TextPacket(SkillListTable, SkillTableFillText(rows))
 }
 
 // SkillNamePlainPacket 设置纯文本渲染与表格选中阴影（OpCode 1608 SubCmd 2）
 func SkillNamePlainPacket(n int) *protocol.Packet {
-	ids := []int32{SkillPageLabel, SkillColName, SkillColLevel, SkillColStatus}
+	hideIDs := make([]int32, 0, n)
 	for i := 0; i < n; i++ {
-		ids = append(ids, SkillRowHitBase+int32(i))
-	}
-	flagCount := len(ids)
-	if n > 0 {
-		flagCount++
+		hideIDs = append(hideIDs, SkillRowWidgetBase+int32(i)*int32(SkillRowWidgetCount))
 	}
 
-	pkt := protocol.NewPacket(protocol.OpUIForm)
-	pkt.AddShort(2)
-	pkt.AddInt(SkillListFormID)
-	pkt.AddByte(0)
-	pkt.AddByte(int8(n))
+	plainIDs := []int32{SkillPageLabel, SkillColName, SkillColLevel, SkillColStatus}
 	for i := 0; i < n; i++ {
-		iconID := SkillRowWidgetBase + int32(i)*int32(SkillRowWidgetCount)
-		pkt.AddInt(iconID)
+		plainIDs = append(plainIDs, SkillRowHitBase+int32(i))
 	}
-	pkt.AddByte(0)
-	pkt.AddByte(int8(flagCount))
-	for _, id := range ids {
-		pkt.AddInt(id)
-		pkt.AddInt(skillPlainTextFlag)
-		pkt.AddInt(1)
+	flags := make([]WidgetFlag, 0, len(plainIDs)+1)
+	for _, id := range plainIDs {
+		flags = append(flags, WidgetFlag{ID: id, Flag: PlainTextFlag, Value: 1})
 	}
 	if n > 0 {
-		pkt.AddInt(SkillListTable)
-		pkt.AddInt(skillTableSelectFlag)
-		pkt.AddInt(1)
+		flags = append(flags, WidgetFlag{ID: SkillListTable, Flag: TableSelectFlag, Value: 1})
 	}
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	return pkt
+	return StyleFlagsPacket(SkillListFormID, nil, hideIDs, flags...)
 }
 
 // SkillIconShowPacket 显示技能行图标（OpCode 1608 SubCmd 2）
 func SkillIconShowPacket(n int) *protocol.Packet {
-	pkt := protocol.NewPacket(protocol.OpUIForm)
-	pkt.AddShort(2)
-	pkt.AddInt(SkillListFormID)
-	pkt.AddByte(int8(n))
+	showIDs := make([]int32, 0, n)
 	for i := 0; i < n; i++ {
-		iconID := SkillRowWidgetBase + int32(i)*int32(SkillRowWidgetCount)
-		pkt.AddInt(iconID)
+		showIDs = append(showIDs, SkillRowWidgetBase+int32(i)*int32(SkillRowWidgetCount))
 	}
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	return pkt
+	return StyleFlagsPacket(SkillListFormID, showIDs, nil)
 }

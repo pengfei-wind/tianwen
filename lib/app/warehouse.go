@@ -102,10 +102,97 @@ func findItemInInventoryLocked(inv *Inventory, instanceID int64) (*Item, int16, 
 	return nil, 0, false
 }
 
-// DepositItemToStorage 将背包或材料背包物品存入仓库
-func (p *Player) DepositItemToStorage(instanceID int64) (item *Item, storageSlot int16, fromMaterialBag bool, oldBagSlot int16, err error) {
+func mergeOrPlaceIntoInventoryLocked(dstInv *Inventory, dstCap int16, gridOffset int16, dstName string, item *Item) (synced []ConsumableSlotSync, primarySlot int16, err error) {
+	if dstInv == nil || item == nil {
+		return nil, 0, fmt.Errorf("%s尚未就绪", dstName)
+	}
+	if dstInv.Slots == nil {
+		dstInv.Slots = make(map[int16]*Item)
+	}
+	capacity := dstInv.Capacity
+	if capacity <= 0 {
+		capacity = dstCap
+	}
+
+	if isStackableItem(item) {
+		if item.Count <= 0 {
+			item.Count = 1
+		}
+		maxStack := effectiveMaxStack(item)
+		normID := normalizeStackTemplateID(item.TemplateID)
+
+		var partialSlots []int16
+		var partialRoom int64
+		for slot := int16(1); slot <= capacity; slot++ {
+			existing := dstInv.Slots[slot]
+			if existing == nil || !isStackableItem(existing) || existing.IsBind != item.IsBind {
+				continue
+			}
+			if normalizeStackTemplateID(existing.TemplateID) != normID {
+				continue
+			}
+			exMax := effectiveMaxStack(existing)
+			if existing.Count < exMax {
+				partialSlots = append(partialSlots, slot)
+				partialRoom += int64(exMax - existing.Count)
+			}
+		}
+
+		freeSlot, hasFree := findLowestFreeSlot(dstInv, capacity)
+		if partialRoom < int64(item.Count) && !hasFree {
+			return nil, 0, fmt.Errorf("%s空间已满，无法容纳更多物品", dstName)
+		}
+
+		remain := item.Count
+		for _, slot := range partialSlots {
+			if remain <= 0 {
+				break
+			}
+			existing := dstInv.Slots[slot]
+			exMax := effectiveMaxStack(existing)
+			existing.MaxStack = exMax
+			add := exMax - existing.Count
+			if add > remain {
+				add = remain
+			}
+			existing.Count += add
+			remain -= add
+			if primarySlot == 0 {
+				primarySlot = slot
+			}
+			synced = append(synced, ConsumableSlotSync{
+				Item:     existing,
+				GridSlot: gridOffset + slot - 1,
+			})
+		}
+
+		if remain > 0 {
+			item.Count = remain
+			item.MaxStack = maxStack
+			dstInv.Slots[freeSlot] = item
+			if primarySlot == 0 {
+				primarySlot = freeSlot
+			}
+			synced = append(synced, ConsumableSlotSync{
+				Item:     item,
+				GridSlot: gridOffset + freeSlot - 1,
+			})
+		}
+		return synced, primarySlot, nil
+	}
+
+	freeSlot, hasFree := findLowestFreeSlot(dstInv, capacity)
+	if !hasFree {
+		return nil, 0, fmt.Errorf("%s空间已满，无法容纳更多物品", dstName)
+	}
+	dstInv.Slots[freeSlot] = item
+	return []ConsumableSlotSync{{Item: item, GridSlot: gridOffset + freeSlot - 1}}, freeSlot, nil
+}
+
+// DepositItemToStorageWithSync 将背包或材料背包物品存入仓库（同类可堆叠自动合并）
+func (p *Player) DepositItemToStorageWithSync(instanceID int64) (item *Item, synced []ConsumableSlotSync, storageSlot int16, fromMaterialBag bool, oldBagSlot int16, err error) {
 	if p == nil || instanceID <= 0 {
-		return nil, 0, false, 0, fmt.Errorf("未找到要存入的物品")
+		return nil, nil, 0, false, 0, fmt.Errorf("未找到要存入的物品")
 	}
 
 	var srcInv *Inventory
@@ -131,7 +218,7 @@ func (p *Player) DepositItemToStorage(instanceID int64) (item *Item, storageSlot
 		}
 	}
 	if srcInv == nil || item == nil {
-		return nil, 0, false, 0, fmt.Errorf("背包中未找到该物品")
+		return nil, nil, 0, false, 0, fmt.Errorf("背包中未找到该物品")
 	}
 	defer srcInv.mu.Unlock()
 
@@ -139,20 +226,25 @@ func (p *Player) DepositItemToStorage(instanceID int64) (item *Item, storageSlot
 	storage.mu.Lock()
 	defer storage.mu.Unlock()
 
-	freeSlot, ok := findLowestFreeSlot(storage, storage.Capacity)
-	if !ok {
-		return item, 0, fromMaterialBag, oldBagSlot, fmt.Errorf("仓库空间已满，无法存放")
+	synced, storageSlot, err = mergeOrPlaceIntoInventoryLocked(storage, storage.Capacity, 0, "仓库", item)
+	if err != nil {
+		return item, nil, 0, fromMaterialBag, oldBagSlot, fmt.Errorf("仓库空间已满，无法存放")
 	}
 
 	delete(srcInv.Slots, oldBagSlot)
-	storage.Slots[freeSlot] = item
-	return item, freeSlot, fromMaterialBag, oldBagSlot, nil
+	return item, synced, storageSlot, fromMaterialBag, oldBagSlot, nil
 }
 
-// WithdrawItemFromStorage 从仓库取出物品放回背包或材料背包
-func (p *Player) WithdrawItemFromStorage(instanceID int64) (item *Item, toMaterialBag bool, bagSlot int16, oldStorageSlot int16, err error) {
+// DepositItemToStorage 将背包或材料背包物品存入仓库
+func (p *Player) DepositItemToStorage(instanceID int64) (item *Item, storageSlot int16, fromMaterialBag bool, oldBagSlot int16, err error) {
+	item, _, storageSlot, fromMaterialBag, oldBagSlot, err = p.DepositItemToStorageWithSync(instanceID)
+	return item, storageSlot, fromMaterialBag, oldBagSlot, err
+}
+
+// WithdrawItemFromStorageWithSync 从仓库取出物品放回背包或材料背包（同类可堆叠自动合并）
+func (p *Player) WithdrawItemFromStorageWithSync(instanceID int64) (item *Item, synced []ConsumableSlotSync, toMaterialBag bool, bagSlot int16, oldStorageSlot int16, err error) {
 	if p == nil || instanceID <= 0 {
-		return nil, false, 0, 0, fmt.Errorf("未找到要提取的物品")
+		return nil, nil, false, 0, 0, fmt.Errorf("未找到要提取的物品")
 	}
 
 	storage := p.EnsureStorage()
@@ -161,19 +253,24 @@ func (p *Player) WithdrawItemFromStorage(instanceID int64) (item *Item, toMateri
 
 	it, slot, ok := findItemInInventoryLocked(storage, instanceID)
 	if !ok || it == nil {
-		return nil, false, 0, 0, fmt.Errorf("仓库中未找到该物品")
+		return nil, nil, false, 0, 0, fmt.Errorf("仓库中未找到该物品")
 	}
 	item = it
 	oldStorageSlot = slot
 
 	var dstInv *Inventory
 	var dstCap int16
+	var gridOffset int16
+	var bagName string
 	if isMaterialBagItem(item) {
 		toMaterialBag = true
 		dstInv = p.EnsureMaterialBag()
 		dstCap = p.expectedMaterialBagCapacity()
+		gridOffset = MaterialBagGridSlotOffset
+		bagName = "材料背包"
 	} else {
 		dstInv = p.Bag
+		bagName = "随身背包"
 		if dstInv != nil {
 			dstCap = dstInv.Capacity
 			if dstCap <= 0 {
@@ -182,29 +279,25 @@ func (p *Player) WithdrawItemFromStorage(instanceID int64) (item *Item, toMateri
 		}
 	}
 	if dstInv == nil {
-		return item, toMaterialBag, 0, oldStorageSlot, fmt.Errorf("目标背包未就绪，无法提取")
+		return item, nil, toMaterialBag, 0, oldStorageSlot, fmt.Errorf("目标背包未就绪，无法提取")
 	}
 
 	dstInv.mu.Lock()
 	defer dstInv.mu.Unlock()
 
-	if dstInv.Slots == nil {
-		dstInv.Slots = make(map[int16]*Item)
-	}
-	if dstInv.Capacity > 0 {
-		dstCap = dstInv.Capacity
-	}
-	freeSlot, hasSpace := findLowestFreeSlot(dstInv, dstCap)
-	if !hasSpace {
-		if toMaterialBag {
-			return item, true, 0, oldStorageSlot, fmt.Errorf("材料背包空间不足，无法提取")
-		}
-		return item, false, 0, oldStorageSlot, fmt.Errorf("随身背包空间不足，无法提取")
+	synced, bagSlot, err = mergeOrPlaceIntoInventoryLocked(dstInv, dstCap, gridOffset, bagName, item)
+	if err != nil {
+		return item, nil, toMaterialBag, 0, oldStorageSlot, fmt.Errorf("%s空间不足，无法提取", bagName)
 	}
 
 	delete(storage.Slots, oldStorageSlot)
-	dstInv.Slots[freeSlot] = item
-	return item, toMaterialBag, freeSlot, oldStorageSlot, nil
+	return item, synced, toMaterialBag, bagSlot, oldStorageSlot, nil
+}
+
+// WithdrawItemFromStorage 从仓库取出物品放回背包或材料背包
+func (p *Player) WithdrawItemFromStorage(instanceID int64) (item *Item, toMaterialBag bool, bagSlot int16, oldStorageSlot int16, err error) {
+	item, _, toMaterialBag, bagSlot, oldStorageSlot, err = p.WithdrawItemFromStorageWithSync(instanceID)
+	return item, toMaterialBag, bagSlot, oldStorageSlot, err
 }
 
 // DepositSilverToStorage 存入银两到仓库
@@ -279,12 +372,17 @@ func (p *Player) ExpandStorage() (cost int32, newCapacity int16, err error) {
 	return cost, newCapacity, nil
 }
 
+// OrganizeStorageWithResult 整理仓库物品，合并同类堆叠并靠后排列
+func (p *Player) OrganizeStorageWithResult() OrganizeInventoryResult {
+	if p == nil {
+		return OrganizeInventoryResult{}
+	}
+	return organizeInventoryToEndWithMerge(p.EnsureStorage(), p.expectedStorageCapacity(), 0)
+}
+
 // OrganizeStorage 整理仓库物品并靠后排列
 func (p *Player) OrganizeStorage() []ConsumableSlotSync {
-	if p == nil {
-		return nil
-	}
-	return organizeInventoryToEnd(p.EnsureStorage(), p.expectedStorageCapacity(), 0)
+	return p.OrganizeStorageWithResult().Synced
 }
 
 // OpenWarehouseMenu 发送仓库管家 Form 6 对话菜单
@@ -337,13 +435,13 @@ func (s *GameSession) sendWarehouseWealthSync() {
 	pkt.AddInt(s.player.CharID)
 	pkt.AddInt(5)
 	pkt.AddInt(15)
-	pkt.AddInt(clampInt64ToInt32(s.player.Wealth.SilverCoins))
+	pkt.AddInt(clampNonNegativeInt64ToInt32(s.player.Wealth.SilverCoins))
 	pkt.AddInt(16)
-	pkt.AddInt(clampInt64ToInt32(s.player.Wealth.StorageSilver))
+	pkt.AddInt(clampNonNegativeInt64ToInt32(s.player.Wealth.StorageSilver))
 	pkt.AddInt(17)
-	pkt.AddInt(s.player.Wealth.ImmortalCrystals)
+	pkt.AddInt(clampNonNegativeInt64ToInt32(int64(s.player.Wealth.ImmortalCrystals)))
 	pkt.AddInt(40)
-	pkt.AddInt(clampInt64ToInt32(s.player.Wealth.ReserveCoins))
+	pkt.AddInt(clampNonNegativeInt64ToInt32(s.player.Wealth.ReserveCoins))
 	pkt.AddInt(45)
 	pkt.AddInt(int32(clampStorageExpandCount(s.player.StorageExpandCount)))
 	_ = s.SendPacket(pkt)
@@ -386,7 +484,7 @@ func (s *GameSession) handleWarehouseDepositItem(instanceID int64) {
 	if s == nil || s.player == nil {
 		return
 	}
-	item, storageSlot, fromMat, oldBagSlot, err := s.player.DepositItemToStorage(instanceID)
+	item, synced, storageSlot, fromMat, oldBagSlot, err := s.player.DepositItemToStorageWithSync(instanceID)
 	if err != nil {
 		if item != nil && oldBagSlot > 0 {
 			gridSlot := oldBagSlot - 1
@@ -400,7 +498,11 @@ func (s *GameSession) handleWarehouseDepositItem(instanceID int64) {
 		return
 	}
 
-	s.sendItemSyncPacket(item, StorageSlotTag, storageSlot-1)
+	for _, entry := range synced {
+		if entry.Item != nil {
+			s.sendItemSyncPacket(entry.Item, StorageSlotTag, entry.GridSlot)
+		}
+	}
 	_ = s.SavePlayer()
 	log.Printf("[warehouse] 玩家 %s 存物品: %s (ID:%d) -> slot %d", s.player.Name, item.Name, item.InstanceID, storageSlot)
 }
@@ -409,7 +511,7 @@ func (s *GameSession) handleWarehouseWithdrawItem(instanceID int64) {
 	if s == nil || s.player == nil {
 		return
 	}
-	item, toMat, bagSlot, oldStorageSlot, err := s.player.WithdrawItemFromStorage(instanceID)
+	item, synced, _, bagSlot, oldStorageSlot, err := s.player.WithdrawItemFromStorageWithSync(instanceID)
 	if err != nil {
 		if item != nil && oldStorageSlot > 0 {
 			s.sendItemSyncPacket(item, StorageSlotTag, oldStorageSlot-1)
@@ -419,13 +521,13 @@ func (s *GameSession) handleWarehouseWithdrawItem(instanceID int64) {
 		return
 	}
 
-	gridSlot := bagSlot - 1
-	if toMat {
-		gridSlot = MaterialBagGridSlotOffset + bagSlot - 1
+	for _, entry := range synced {
+		if entry.Item != nil {
+			s.sendItemSyncPacket(entry.Item, 0, entry.GridSlot)
+		}
 	}
-	s.sendItemSyncPacket(item, 0, gridSlot)
 	_ = s.SavePlayer()
-	log.Printf("[warehouse] 玩家 %s 取物品: %s (ID:%d) -> slot %d", s.player.Name, item.Name, item.InstanceID, gridSlot)
+	log.Printf("[warehouse] 玩家 %s 取物品: %s (ID:%d) -> slot %d", s.player.Name, item.Name, item.InstanceID, bagSlot)
 }
 
 func (s *GameSession) handleWarehouseDepositSilver(amount int64) {
@@ -480,12 +582,22 @@ func (s *GameSession) handleWarehouseOrganize() {
 	if s == nil || s.player == nil {
 		return
 	}
-	synced := s.player.OrganizeStorage()
+	res := s.player.OrganizeStorageWithResult()
 	_ = s.SavePlayer()
 
-	for _, entry := range synced {
+	if len(res.RemovedIDs) > 0 {
+		// 个人仓库客户端不会通过 SubCmd 3 删除本地仓库项，发生合并删减时重开 Form 4 刷新全量仓库列表
+		s.openNativeWarehouseForm()
+		log.Printf("[warehouse] 玩家 %s 整理仓库 count=%d merged_removed=%d", s.player.Name, len(res.Synced), len(res.RemovedIDs))
+		return
+	}
+
+	for _, entry := range res.Synced {
 		if entry.Item == nil {
 			continue
+		}
+		if res.UpdatedIDs[entry.Item.InstanceID] {
+			s.sendItemSyncPacket(entry.Item, StorageSlotTag, entry.GridSlot)
 		}
 		rspPkt := protocol.NewPacket(protocol.OpInventoryAction)
 		rspPkt.AddShort(138)
@@ -493,5 +605,5 @@ func (s *GameSession) handleWarehouseOrganize() {
 		rspPkt.AddShort(entry.GridSlot)
 		_ = s.SendPacket(rspPkt)
 	}
-	log.Printf("[warehouse] 玩家 %s 整理仓库 count=%d", s.player.Name, len(synced))
+	log.Printf("[warehouse] 玩家 %s 整理仓库 count=%d", s.player.Name, len(res.Synced))
 }

@@ -122,7 +122,7 @@ type Definition struct {
 	MapID           int32            `json:"map_id"`
 	X               int16            `json:"x"`
 	Y               int16            `json:"y"`
-	InteractionType int16            `json:"interaction_type"` // 协议交互类型：1 对话，2 战斗，3 商店，4 功能，5 秘境
+	InteractionType int16            `json:"interaction_type"` // 协议交互类型：1 商店，2/3 对话与功能
 	WeaponClass     int16            `json:"weapon_class,omitempty"`
 	Parts           []AppearancePart `json:"parts,omitempty"`
 	Stats           CombatStats      `json:"stats"`

@@ -1,33 +1,13 @@
 package app
 
 import (
-	"bytes"
 	"fmt"
 	"strings"
 
 	"tw_wind/config"
 	"tw_wind/lib/protocol"
+	"tw_wind/lib/ui"
 )
-
-// Form 191 赠送物品背包面板及控件编号
-const (
-	GiftFormID       int32 = 191
-	GiftFormBase     int32 = 191000
-	GiftTargetLabel  int32 = 191001
-	GiftBagGridTable int32 = 191005
-	GiftSoftLeft     int32 = 191012
-	GiftSoftRight    int32 = 191013
-
-	giftBagPopupMenuSpec = "查看@1_赠送@2_丢弃@3"
-)
-
-func giftRel(id int32) int8 {
-	return int8(id - GiftFormBase)
-}
-
-func isGiftFormResource(resourceID int32) bool {
-	return resourceID == GiftFormID || (resourceID >= GiftFormBase && resourceID < GiftFormBase+1000)
-}
 
 // OpenGiftPanel 打开赠送物品界面（Form 191）
 func (s *GameSession) OpenGiftPanel(target *Player) bool {
@@ -57,102 +37,11 @@ func (s *GameSession) OpenGiftPanel(target *Player) bool {
 	s.giftUI.targetID = targetID
 	s.giftUI.targetName = targetName
 
-	closeOld := protocol.NewPacket(protocol.OpUIForm)
-	closeOld.AddShort(5)
-	closeOld.AddInt(GiftFormID)
-	_ = s.SendPacket(closeOld)
-
-	uiBytes := BuildGiftBagUI(forgeBagRowCount(s.player))
-	zipBytes := ZipStoredBytes("191.ui", uiBytes)
-
-	assetPkt := protocol.NewPacket(protocol.OpMapAssets)
-	assetPkt.AddByte(44)
-	assetPkt.AddByte(0)
-	assetPkt.AddBytes(zipBytes)
-	_ = s.SendPacket(assetPkt)
-
-	openPkt := protocol.NewPacket(protocol.OpUIForm)
-	openPkt.AddShort(1)
-	openPkt.AddInt(GiftFormID)
-	openPkt.AddByte(1)
-	openPkt.AddString(giftBagPopupMenuSpec)
-	_ = s.SendPacket(openPkt)
-
-	_ = s.SendPacket(giftPlainFlagsPacket())
+	uiBytes := ui.BuildGiftBagUI(forgeBagRowCount(s.player))
+	s.sendUIFormOpen(ui.GiftFormID, "191.ui", uiBytes, ui.GiftBagPopupMenuSpec)
+	_ = s.SendPacket(ui.GiftPlainFlagsPacket())
 	s.refreshGiftPanelInPlace()
 	return true
-}
-
-// BuildGiftBagUI 构建 Form 191 赠送背包布局
-func BuildGiftBagUI(bagRows int) []byte {
-	minRows := int(DefaultBagRows)
-	maxRows := int(DefaultBagRows) + int(MaxBagExpandCount)
-	if bagRows < minRows {
-		bagRows = minRows
-	}
-	if bagRows > maxRows {
-		bagRows = maxRows
-	}
-
-	body := new(bytes.Buffer)
-	var widgetCount byte
-
-	writeUILabel(body, GiftTargetLabel, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 14, 28, 212, 16, uiFlagVisible, "赠送对象:")
-	widgetCount++
-
-	cols := make([]int16, forgeBagGridCols)
-	for i := range cols {
-		cols[i] = 20
-	}
-	rows := make([]int8, bagRows)
-	for i := range rows {
-		rows[i] = 20
-	}
-	gridY := int16(54)
-	gridH := int16(bagRows) * 20
-	writeUITable(body, GiftBagGridTable, giftRel(GiftSoftRight), giftRel(GiftSoftRight), uiNoNeighbor, uiNoNeighbor, 30, gridY, 180, gridH, cols, rows, uiFlagButton)
-	widgetCount++
-
-	writeUILabel(body, GiftSoftLeft, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 0, SkillSoftKeyY, 45, 20, uiFlagVisible, "")
-	widgetCount++
-	writeUILabel(body, GiftSoftRight, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 195, SkillSoftKeyY, 45, 20, uiFlagVisible, "")
-	widgetCount++
-
-	out := new(bytes.Buffer)
-	writeUIFormHeader(out, GiftFormBase, 1, SkillFormWidth, SkillFormHeight, giftRel(GiftBagGridTable), giftRel(GiftSoftLeft), giftRel(GiftSoftRight), SkillThemedCmd, widgetCount)
-	_, _ = out.Write(body.Bytes())
-	return out.Bytes()
-}
-
-func giftPlainFlagsPacket() *protocol.Packet {
-	plainLabels := []int32{
-		GiftTargetLabel,
-	}
-
-	pkt := protocol.NewPacket(protocol.OpUIForm)
-	pkt.AddShort(2)
-	pkt.AddInt(GiftFormID)
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	pkt.AddByte(int8(len(plainLabels)))
-	for _, id := range plainLabels {
-		pkt.AddInt(id)
-		pkt.AddInt(skillPlainTextFlag)
-		pkt.AddInt(1)
-	}
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	return pkt
-}
-
-func (s *GameSession) sendGiftText(widgetID int32, text string) {
-	pkt := protocol.NewPacket(protocol.OpUITextInjector)
-	pkt.AddByte(0)
-	pkt.AddInt(widgetID)
-	pkt.AddShort(1)
-	pkt.AddString(text)
-	_ = s.SendPacket(pkt)
 }
 
 func (s *GameSession) refreshGiftPanelInPlace() {
@@ -160,8 +49,8 @@ func (s *GameSession) refreshGiftPanelInPlace() {
 		return
 	}
 
-	s.sendGiftText(GiftFormBase, "赠送物品_@_@返回")
-	s.sendGiftText(GiftTargetLabel, "9赠送对象："+s.giftUI.targetName)
+	s.sendUIText(ui.GiftFormBase, "赠送物品_@_@返回")
+	s.sendUIText(ui.GiftTargetLabel, "9赠送对象："+s.giftUI.targetName)
 
 	grid := s.buildForgeBagGridCells()
 	cells := make([]string, len(grid))
@@ -183,16 +72,12 @@ func (s *GameSession) refreshGiftPanelInPlace() {
 		}
 		cells[i] = fmt.Sprintf("#%d@%d@0@%d", uint32(cProto), badge, it.InstanceID)
 	}
-	s.sendGiftText(GiftBagGridTable, strings.Join(cells, "_@"))
+	s.sendUIText(ui.GiftBagGridTable, strings.Join(cells, "_@"))
 }
 
 func (s *GameSession) closeGiftPanel() {
 	s.giftUI.reset()
-
-	closePkt := protocol.NewPacket(protocol.OpUIForm)
-	closePkt.AddShort(5)
-	closePkt.AddInt(GiftFormID)
-	_ = s.SendPacket(closePkt)
+	s.sendUIFormClose(ui.GiftFormID)
 }
 
 func (s *GameSession) handleGiftUIForm(pkt *protocol.Packet, subCmd, resourceID, extra int32) {
@@ -207,12 +92,12 @@ func (s *GameSession) handleGiftUIForm(pkt *protocol.Packet, subCmd, resourceID,
 		s.giftUI.pageOpen = true
 	}
 
-	if resourceID == GiftSoftRight || resourceID == SkillSoftRight {
+	if resourceID == ui.GiftSoftRight || resourceID == ui.SkillSoftRight {
 		s.closeGiftPanel()
 		return
 	}
 
-	if resourceID == GiftBagGridTable {
+	if resourceID == ui.GiftBagGridTable {
 		s.handleGiftBagCellClick(pkt, extra)
 		return
 	}

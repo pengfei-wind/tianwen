@@ -3,13 +3,16 @@ package app
 import (
 	"fmt"
 	"math"
+	"math/rand"
 	"sort"
 	"strings"
 	"time"
 
 	"tw_wind/config"
 	"tw_wind/lib/npc"
+	"tw_wind/lib/pet"
 	"tw_wind/lib/protocol"
+	"tw_wind/lib/skill"
 )
 
 const (
@@ -52,11 +55,7 @@ const (
 	BattleOutcomeDefeat   int8 = 2
 	BattleOutcomeFled     int8 = 3
 
-	defaultBattlePlayerHitDamage int32 = 240
-	defaultBattleSkillHitDamage  int32 = 320
-	defaultBattleEnemyHitDamage  int32 = 36
-	defaultBattleDefendDamage    int32 = 12
-	defaultBattleHealAmount      int32 = 240
+	defaultBattleHealAmount int32 = 240
 
 	trialMonsterHPPercentPerLevel        = 0.30
 	trialMonsterAtkPercentPerLevel       = 0.05
@@ -272,6 +271,7 @@ func buildPetConfigBattleStats(pet *battlePetCombatant, isMagical bool) config.B
 		PhysCrit:         pet.Stats.PhysCrit,
 		MagCrit:          pet.Stats.MagCrit,
 		CritDamage:       pet.Stats.CritDamage,
+		CritDamageResist: pet.Stats.CritDamageResist,
 		PhysCritResist:   pet.Stats.PhysCritResist,
 		MagCritResist:    pet.Stats.MagCritResist,
 		DamageBonus:      pet.Stats.DamageBonus,
@@ -282,43 +282,36 @@ func buildPetConfigBattleStats(pet *battlePetCombatant, isMagical bool) config.B
 		MagDamageReduce:  pet.Stats.MagDamageReduce,
 		PhysFlatDamage:   pet.Stats.PhysFlatDamage,
 		MagFlatDamage:    pet.Stats.MagFlatDamage,
+		PhysPenetrate:    pet.Stats.PhysPenetrate,
+		MagPenetrate:     pet.Stats.MagPenetrate,
 	}
 	return buildConfigBattleStats(snap, pet.Buffs, isMagical)
 }
 
-// calcPetPvENormalAttackDamage 计算宠物对 PvE 怪物的普通攻击伤害
-func calcPetPvENormalAttackDamage(pet *battlePetCombatant, enemy *BattleEnemyCombatant) int32 {
-	if pet == nil {
-		return defaultBattlePlayerHitDamage
-	}
-	buffed := buildPetConfigBattleStats(pet, false)
-	return calcPvENormalAttackDamage(buffed, pet.Level, pet.Stats.PhysFlatDamage, enemy)
-}
-
 // newBattlePetCombatantPacket 构造宠物参战封包（OpCode 1048，combatantType=2，controlMarker=101）
-func newBattlePetCombatantPacket(pet *battlePetCombatant) *protocol.Packet {
-	if pet == nil {
+func newBattlePetCombatantPacket(petUnit *battlePetCombatant) *protocol.Packet {
+	if petUnit == nil {
 		return nil
 	}
-	modelID := pet.ModelID
+	modelID := petUnit.ModelID
 	if modelID <= 0 {
-		modelID = DefaultPetModelID
+		modelID = pet.DefaultModelID
 	}
 	return newBattleCombatantPacket(
-		pet.OwnerID,
+		petUnit.OwnerID,
 		modelID,
-		pet.Level,
+		petUnit.Level,
 		0,
-		pet.Camp,
-		pet.HP,
-		pet.MaxHP,
-		pet.MP,
-		pet.MaxMP,
-		pet.ID,
-		pet.Name,
+		petUnit.Camp,
+		petUnit.HP,
+		petUnit.MaxHP,
+		petUnit.MP,
+		petUnit.MaxMP,
+		petUnit.ID,
+		petUnit.Name,
 		0,
 		2,
-		pet.Position,
+		petUnit.Position,
 	)
 }
 
@@ -404,6 +397,7 @@ type battleCombatantStats struct {
 	PhysCrit         int16
 	MagCrit          int16
 	CritDamage       int16
+	CritDamageResist int16
 	PhysCritResist   int16
 	MagCritResist    int16
 	DamageBonus      int16
@@ -414,22 +408,14 @@ type battleCombatantStats struct {
 	MagDamageReduce  int16
 	PhysFlatDamage   int32
 	MagFlatDamage    int32
+	PhysPenetrate    int16
+	MagPenetrate     int16
 }
 
-// capturePlayerCombatantStats 提取角色战斗属性，clampMinAtk 为 true 时按 PvE 规则补足最低攻击
-func capturePlayerCombatantStats(p *Player, unitID int32, clampMinAtk bool) battleCombatantStats {
+// capturePlayerCombatantStats 提取角色当前战斗属性快照
+func capturePlayerCombatantStats(p *Player, unitID int32) battleCombatantStats {
 	if p == nil {
 		return battleCombatantStats{UnitID: unitID}
-	}
-	physAtk := p.TotalStats.PhysAtk
-	magAtk := p.TotalStats.MagAtk
-	if clampMinAtk {
-		if physAtk < 180 {
-			physAtk = 180 + int32(p.Level)*15
-		}
-		if magAtk < 180 {
-			magAtk = 180 + int32(p.Level)*15
-		}
 	}
 	return battleCombatantStats{
 		UnitID:           unitID,
@@ -438,13 +424,14 @@ func capturePlayerCombatantStats(p *Player, unitID int32, clampMinAtk bool) batt
 		MaxHP:            p.TotalStats.MaxHP,
 		MP:               p.MP,
 		MaxMP:            p.TotalStats.MaxMP,
-		PhysAtk:          physAtk,
-		MagAtk:           magAtk,
+		PhysAtk:          p.TotalStats.PhysAtk,
+		MagAtk:           p.TotalStats.MagAtk,
 		PhysDef:          p.TotalStats.PhysDef,
 		MagDef:           p.TotalStats.MagDef,
 		PhysCrit:         p.TotalStats.PhysCrit,
 		MagCrit:          p.TotalStats.MagCrit,
 		CritDamage:       p.TotalStats.CritDamage,
+		CritDamageResist: p.TotalStats.CritDamageResist,
 		PhysCritResist:   p.TotalStats.PhysCritResist,
 		MagCritResist:    p.TotalStats.MagCritResist,
 		DamageBonus:      p.TotalStats.DamageBonus,
@@ -455,26 +442,33 @@ func capturePlayerCombatantStats(p *Player, unitID int32, clampMinAtk bool) batt
 		MagDamageReduce:  p.TotalStats.MagDamageReduce,
 		PhysFlatDamage:   p.TotalStats.PhysFlatDamage,
 		MagFlatDamage:    p.TotalStats.MagFlatDamage,
+		PhysPenetrate:    p.TotalStats.PhysPenetrate,
+		MagPenetrate:     p.TotalStats.MagPenetrate,
 	}
 }
 
-// populateBattleEnhanceAndCritResist 写入暴击伤害、抗暴与增减伤属性
+// populateBattleEnhanceAndCritResist 写入暴击加强、暴伤回避、抗暴、穿透与增减伤属性
 func populateBattleEnhanceAndCritResist(dst *config.BattleStats, stats CombatStats, isMagical bool) {
 	if dst == nil {
 		return
 	}
-	if stats.CritDamage > 15000 {
-		dst.CritDamageBonus += float64(stats.CritDamage-15000) / 10000.0
+	if stats.CritDamage > BaseCritDamageBP {
+		dst.CritDamageBonus += float64(stats.CritDamage-BaseCritDamageBP) / 10000.0
+	}
+	if stats.CritDamageResist > 0 {
+		dst.CritDamageResist += float64(stats.CritDamageResist) / 10000.0
 	}
 	if isMagical {
 		dst.CritResist = float64(stats.MagCritResist) / 10000.0
 		dst.EnhanceBonus = float64(stats.MagDamageBonus+stats.DamageBonus) / 10000.0
 		dst.EnhanceReduction = float64(stats.MagDamageReduce+stats.DamageReduce) / 10000.0
+		dst.Penetrate = float64(stats.MagPenetrate) / 10000.0
 		return
 	}
 	dst.CritResist = float64(stats.PhysCritResist) / 10000.0
 	dst.EnhanceBonus = float64(stats.PhysDamageBonus+stats.DamageBonus) / 10000.0
 	dst.EnhanceReduction = float64(stats.PhysDamageReduce+stats.DamageReduce) / 10000.0
+	dst.Penetrate = float64(stats.PhysPenetrate) / 10000.0
 }
 
 // buildConfigBattleStats 合成单位数值与持续状态为 BattleStats
@@ -501,6 +495,7 @@ func buildConfigBattleStats(snap battleCombatantStats, buffs []ActiveBuff, isMag
 	}
 	populateBattleEnhanceAndCritResist(&base, CombatStats{
 		CritDamage:       snap.CritDamage,
+		CritDamageResist: snap.CritDamageResist,
 		PhysCritResist:   snap.PhysCritResist,
 		MagCritResist:    snap.MagCritResist,
 		DamageBonus:      snap.DamageBonus,
@@ -509,6 +504,8 @@ func buildConfigBattleStats(snap battleCombatantStats, buffs []ActiveBuff, isMag
 		DamageReduce:     snap.DamageReduce,
 		PhysDamageReduce: snap.PhysDamageReduce,
 		MagDamageReduce:  snap.MagDamageReduce,
+		PhysPenetrate:    snap.PhysPenetrate,
+		MagPenetrate:     snap.MagPenetrate,
 	}, isMagical)
 	return applyBuffsToCombatStats(buffs, base, isMagical)
 }
@@ -528,67 +525,6 @@ func buildEnemyConfigBattleStats(e BattleEnemyCombatant, isMagical bool) config.
 		MagicalDefense:  e.MagDef,
 	}
 	return applyBuffsToCombatStats(e.Buffs, base, isMagical)
-}
-
-// calcPvENormalAttackDamage 计算我方 PvE 普通攻击伤害
-func calcPvENormalAttackDamage(buffedAttacker config.BattleStats, actorLevel int16, physFlatDamage int32, enemy *BattleEnemyCombatant) int32 {
-	def := int32(40)
-	if enemy != nil && enemy.PhysDef > 0 {
-		def = enemy.PhysDef
-	}
-	dmg := buffedAttacker.PhysicalAttack - def/2 + int32(actorLevel)*12
-	if physFlatDamage > 0 {
-		dmg += physFlatDamage
-	}
-	dmg = int32(math.Round(config.ApplyFinalEnhanceDiff(float64(dmg), buffedAttacker.EnhanceBonus, 0)))
-	if dmg < defaultBattlePlayerHitDamage {
-		dmg = defaultBattlePlayerHitDamage
-	}
-	return dmg
-}
-
-// calcEnemyNormalAttackDamage 计算 PvE 敌方普通攻击伤害
-func calcEnemyNormalAttackDamage(enemyPhysAtk int32, buffedTarget config.BattleStats, targetDefending bool, physDamageReduce, damageReduce int16) int32 {
-	baseDmg := enemyPhysAtk - buffedTarget.PhysicalDefense/3
-	if baseDmg < defaultBattleEnemyHitDamage {
-		baseDmg = defaultBattleEnemyHitDamage
-	}
-	playerDmg := baseDmg
-	if targetDefending {
-		playerDmg = int32(math.Max(1, float64(playerDmg)*0.3))
-	}
-	if buffedTarget.DefenseBonus > 0 {
-		reduce := buffedTarget.DefenseBonus
-		if reduce > 0.85 {
-			reduce = 0.85
-		}
-		playerDmg = int32(math.Max(1, math.Round(float64(playerDmg)*(1.0-reduce))))
-	}
-	defReduce := physDamageReduce + damageReduce
-	if defReduce > 0 {
-		blockRate := float64(defReduce) / 10000.0
-		if blockRate > 0.85 {
-			blockRate = 0.85
-		}
-		playerDmg = int32(math.Max(1, math.Round(float64(playerDmg)*(1.0-blockRate))))
-	}
-	return playerDmg
-}
-
-// calcSparNormalAttackDamage 计算切磋普通攻击伤害
-func calcSparNormalAttackDamage(attacker, defender config.BattleStats, actorLevel int16, targetDefending bool, minDamage int32) int32 {
-	dmg := attacker.PhysicalAttack - defender.PhysicalDefense/2 + int32(actorLevel)*4
-	if defender.DefenseBonus > 0 {
-		dmg = int32(math.Round(float64(dmg) * math.Max(0.2, 1.0-defender.DefenseBonus)))
-	}
-	if targetDefending {
-		dmg = (dmg + 1) / 2
-	}
-	dmg = int32(math.Round(config.ApplyFinalEnhanceDiff(float64(dmg), attacker.EnhanceBonus, defender.EnhanceReduction)))
-	if dmg < minDamage {
-		dmg = minDamage
-	}
-	return dmg
 }
 
 // normalizeBattleEnemies 为敌方列表补齐默认编号、站位、模型、门派与生命下限
@@ -704,8 +640,6 @@ func calcSkillDamageBonusFromBuffs(buffs []ActiveBuff, logic *config.SkillLogic)
 				continue
 			}
 			switch eff.EffectKey {
-			case "增伤":
-				bonus += eff.Calc(bf.SkillLevel)
 			case "法伤":
 				if logic.Formula.EffectType == config.EffectTypeMagicalDamage {
 					bonus += eff.Calc(bf.SkillLevel)
@@ -719,8 +653,6 @@ func calcSkillDamageBonusFromBuffs(buffs []ActiveBuff, logic *config.SkillLogic)
 
 		if len(bf.Effects) == 0 && len(bf.TargetSkills) == 0 {
 			switch bf.BuffType {
-			case config.BuffTypeDamageBonus:
-				bonus += bf.Rate
 			case config.BuffTypeMagicalBonus:
 				if logic.Formula.EffectType == config.EffectTypeMagicalDamage {
 					bonus += bf.Rate
@@ -795,6 +727,8 @@ func applyBuffsToCombatStats(buffs []ActiveBuff, base config.BattleStats, isMagi
 				out.CritRate += v
 			case "暴伤":
 				out.CritDamageBonus += v
+			case "暴伤回避":
+				out.CritDamageResist += v
 			case "闪避":
 				out.DodgeRate += v
 			case "减伤":
@@ -806,6 +740,10 @@ func applyBuffsToCombatStats(buffs []ActiveBuff, base config.BattleStats, isMagi
 
 		if len(bf.Effects) == 0 {
 			switch bf.BuffType {
+			case config.BuffTypeDamageBonus:
+				if len(bf.TargetSkills) == 0 {
+					out.DamageBonus += bf.Rate
+				}
 			case config.BuffTypeDefenseBonus:
 				out.DefenseBonus += bf.Rate
 			case config.BuffTypeCritRateBonus:
@@ -864,6 +802,8 @@ func buffDisplay(buff ActiveBuff) int32 {
 		return 23
 	case config.BuffTypeFreeze:
 		return 47
+	case config.BuffTypeCharm:
+		return 44
 	case config.BuffTypeCounter:
 		return 41
 	default:
@@ -1023,18 +963,6 @@ func isBattleFleeAction(action int32) bool {
 	return action == battleActionClientFlee || action == battleActionFlee
 }
 
-// calcGuardShareDamage 计算护卫者需要承担的 30% 伤害
-func calcGuardShareDamage(rawDamage int32) int32 {
-	if rawDamage <= 0 {
-		return 1
-	}
-	share := int32(math.Round(float64(rawDamage) * 0.30))
-	if share < 1 {
-		share = 1
-	}
-	return share
-}
-
 // isReviveConsumable 判断物品是否为战斗复活道具
 func isReviveConsumable(item *Item) bool {
 	if item == nil {
@@ -1105,10 +1033,6 @@ func resolveBattleConsumableEffects(item *Item) (healAmount, manaAmount int32) {
 		return defaultBattleHealAmount, 0
 	}
 	return hpGain, mpGain
-}
-
-func applyConsumableRestoreEffects(targetID int32, hp *int32, maxHP int32, mp *int32, maxMP int32, itemHeal, itemMana int32) []BattleEffect {
-	return applyConsumableReviveOrRestoreEffects(targetID, hp, maxHP, mp, maxMP, itemHeal, itemMana, false)
 }
 
 // applyConsumableReviveOrRestoreEffects 根据道具类型执行战斗内复活或回血回蓝结算
@@ -1703,7 +1627,7 @@ func (s *GameSession) resolveToggleSkillNameLocked() string {
 	}
 	if s.player != nil && s.player.Skills.Skills != nil {
 		for _, sk := range s.player.Skills.Skills {
-			if sk != nil && sk.AutoCast && IsSkillToggleable(sk.Name) {
+			if sk != nil && sk.AutoCast && skill.IsToggleable(sk.Name) {
 				return sk.Name
 			}
 		}
@@ -1713,6 +1637,11 @@ func (s *GameSession) resolveToggleSkillNameLocked() string {
 
 // buildBattleSubmittedCommandLocked 解析并构建同步战场单回合指令
 func (s *GameSession) buildBattleSubmittedCommandLocked(cmd BattleCommand) *battleSubmittedCommand {
+	return s.buildBattleSubmittedCommandWithIgnoreItemLocked(cmd, false)
+}
+
+// buildBattleSubmittedCommandWithIgnoreItemLocked 构建同步战场指令，按需跳过道具消耗
+func (s *GameSession) buildBattleSubmittedCommandWithIgnoreItemLocked(cmd BattleCommand, ignoreItem bool) *battleSubmittedCommand {
 	sub := &battleSubmittedCommand{cmd: cmd}
 	switch cmd.Action {
 	case battleActionSkill:
@@ -1721,7 +1650,7 @@ func (s *GameSession) buildBattleSubmittedCommandLocked(cmd BattleCommand) *batt
 		sub.skillName = skillName
 		sub.skillLvl = skillLevel
 	case battleActionUseItem:
-		if cmd.SkillID > 0 {
+		if !ignoreItem && cmd.SkillID > 0 {
 			if item, remaining, gridSlot, ok := s.player.ConsumeBagConsumableWithSync(int64(cmd.SkillID)); ok && item != nil {
 				s.syncConsumedBagItem(item, remaining, gridSlot)
 				sub.itemName = item.Name
@@ -1795,7 +1724,7 @@ func (st battleAutoSkillState) applyConfiguredSkill(s *GameSession, cmd *BattleC
 		cmd.Action = battleActionSkill
 		cmd.SkillID = skillID
 		cmd.SkillLevel = lvl
-		if logic != nil && (logic.Scope == config.SkillScopeAlly || logic.Scope == config.SkillScopeSelf) {
+		if logic != nil && !logic.ShouldFallbackToNormalAttack() && (logic.Scope == config.SkillScopeAlly || logic.Scope == config.SkillScopeSelf) {
 			cmd.TargetID = selfID
 			cmd.TargetPosition = 1
 		} else if fallbackEnemyID > 0 {
@@ -1841,4 +1770,337 @@ func (s *GameSession) sendPvEBattleOutcomeNotices(outcome int8, enemyName string
 	default:
 		s.SyncWealth()
 	}
+}
+
+var battleRandFloat = rand.Float64
+
+// SetBattleRandFloatForTest 替换战斗随机源并返回恢复函数（测试用）
+func SetBattleRandFloatForTest(fn func() float64) func() {
+	prev := battleRandFloat
+	if fn != nil {
+		battleRandFloat = fn
+	} else {
+		battleRandFloat = rand.Float64
+	}
+	restoreConfig := config.SetSkillRandFloatForTest(fn)
+	return func() {
+		battleRandFloat = prev
+		restoreConfig()
+	}
+}
+
+func resolveCurseResist(val int16) int16 {
+	if val <= 0 {
+		return DefaultCurseResist
+	}
+	return val
+}
+
+func isFrozenBuffs(buffs []ActiveBuff) bool {
+	for _, bf := range buffs {
+		if bf.BuffType == config.BuffTypeFreeze && bf.RemainingTurns > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func isCharmedBuffs(buffs []ActiveBuff) bool {
+	for _, bf := range buffs {
+		if bf.BuffType == config.BuffTypeCharm && bf.RemainingTurns > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func isCharmedActionActive(buffs []ActiveBuff) bool {
+	for _, bf := range buffs {
+		if bf.BuffType == config.BuffTypeCharm && bf.RemainingTurns > 0 && !bf.SkipNextTick {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveCharmBaseChance(logic *config.SkillLogic, skillLevel int16) float64 {
+	if skillLevel < 1 {
+		skillLevel = 1
+	}
+	if logic != nil && logic.Buff != nil {
+		for _, eff := range logic.Buff.Effects {
+			if eff.EffectKey == "魅惑率" {
+				if v := eff.Calc(int32(skillLevel)); v > 0 {
+					return v
+				}
+			}
+		}
+		if logic.Buff.Rate > 0 {
+			return logic.Buff.Rate
+		}
+	}
+	return 0.60
+}
+
+func rollCharmByCurseResist(baseChance float64, targetCurseResist int16) bool {
+	if baseChance <= 0 {
+		baseChance = 0.60
+	}
+	resist := resolveCurseResist(targetCurseResist)
+	effective := baseChance - float64(resist)/10000.0
+	if effective < 0.05 {
+		effective = 0.05
+	} else if effective > 0.95 {
+		effective = 0.95
+	}
+	return battleRandFloat() < effective
+}
+
+// applyCharmBuffToTarget 按魅惑率与诅咒抗性判定魅惑命中，返回状态或抵抗飘字效果
+func applyCharmBuffToTarget(targetID int32, targetBuffs *[]ActiveBuff, curseResist int16, logic *config.SkillLogic, skillName string, skillLevel int16) BattleEffect {
+	baseChance := resolveCharmBaseChance(logic, skillLevel)
+	if rollCharmByCurseResist(baseChance, curseResist) {
+		ab := buildActiveBuffFromSkill(logic, skillName, skillLevel)
+		ab.BuffType = config.BuffTypeCharm
+		ab.IsPermanent = false
+		if ab.RemainingTurns <= 0 {
+			ab.RemainingTurns = 3
+		}
+		if ab.DisplayVisual <= 0 {
+			ab.DisplayVisual = 44
+		}
+		if ab.DisplayText == "" {
+			ab.DisplayText = "魅惑"
+		}
+		ab.SkipNextTick = true
+		addOrRefreshBuffInSlice(targetBuffs, ab)
+		return buffBattleEffect(targetID, ab, ab.DisplayText)
+	}
+	return textBattleEffect(targetID, "抵抗")
+}
+
+func resolveFreezeBaseChance(logic *config.SkillLogic) float64 {
+	if logic != nil && logic.Buff != nil {
+		for _, eff := range logic.Buff.Effects {
+			if eff.EffectKey == "冰冻率" {
+				if v := eff.Calc(1); v > 0 {
+					return v
+				}
+			}
+		}
+		if logic.Buff.Rate > 0 {
+			return logic.Buff.Rate
+		}
+	}
+	return 0.80
+}
+
+// rollFreezeByCurseResist 按基础冰冻率与诅咒抗性判定冰冻命中与持续回合数
+func rollFreezeByCurseResist(baseChance float64, targetCurseResist int16) (frozen bool, turns int) {
+	if baseChance <= 0 {
+		baseChance = 0.80
+	}
+	resist := resolveCurseResist(targetCurseResist)
+	effective := baseChance - float64(resist)/10000.0
+	if effective < 0.05 {
+		effective = 0.05
+	} else if effective > 0.95 {
+		effective = 0.95
+	}
+	if battleRandFloat() >= effective {
+		return false, 0
+	}
+
+	r := battleRandFloat()
+	switch {
+	case r < 0.50:
+		return true, 3
+	case r < 0.80:
+		return true, 2
+	default:
+		return true, 1
+	}
+}
+
+func resolveCounterParamsFromEffects(effects []config.BuffEffectStat, lvl int32, name string, customVisual int32) (rate, atkRate float64, flatBonus int32, skillName string, skillLevel int16, targetEffect int32) {
+	if lvl < 1 {
+		lvl = 1
+	}
+	hasRate, hasAtkRate, hasFlat := false, false, false
+	for _, eff := range effects {
+		switch eff.EffectKey {
+		case "反击率":
+			rate = eff.Calc(lvl)
+			hasRate = true
+		case "反击系数":
+			atkRate = eff.Calc(lvl)
+			hasAtkRate = true
+		case "反击提成":
+			flatBonus = int32(math.Round(eff.Calc(lvl)))
+			hasFlat = true
+		}
+	}
+	if !hasRate {
+		rate = 0.45 + 0.02*float64(lvl-1)
+	}
+	if rate > 0.85 {
+		rate = 0.85
+	}
+	if !hasAtkRate {
+		atkRate = 0.30
+	}
+	if !hasFlat {
+		flatBonus = 40 + 15*int32(lvl-1)
+	}
+	if name == "" {
+		name = "神龙摆尾"
+	}
+	return rate, atkRate, flatBonus, name, int16(lvl), customVisual
+}
+
+func resolveCounterSpec(buffs []ActiveBuff) (ok bool, rate, atkRate float64, flatBonus int32, skillName string, skillLevel int16, targetEffect int32) {
+	for _, bf := range buffs {
+		if bf.BuffType != config.BuffTypeCounter {
+			continue
+		}
+		if bf.RemainingTurns <= 0 && !bf.IsPermanent {
+			continue
+		}
+		name := "神龙摆尾"
+		var customVis int32
+		if bf.SkillID > 0 {
+			if logic := config.GetSkillLogicByID(bf.SkillID); logic != nil {
+				name = logic.Name
+				customVis = logic.Visuals.TargetEffect
+			}
+		} else if logic := config.GetSkillLogic(name); logic != nil {
+			customVis = logic.Visuals.TargetEffect
+		}
+		rate, atkRate, flatBonus, skillName, skillLevel, targetEffect = resolveCounterParamsFromEffects(bf.Effects, bf.SkillLevel, name, customVis)
+		return true, rate, atkRate, flatBonus, skillName, skillLevel, targetEffect
+	}
+	return false, 0, 0, 0, "", 0, 0
+}
+
+// resolveEffectiveCounterSpec 优先读取身上的反击状态，未挂时查找已学被动反击技能（如神龙摆尾）
+func resolveEffectiveCounterSpec(p *Player, skills map[int32]*LearnedSkill, buffs []ActiveBuff) (ok bool, rate, atkRate float64, flatBonus int32, skillName string, skillLevel int16, targetEffect int32) {
+	if ok, rate, atkRate, flatBonus, skillName, skillLevel, targetEffect = resolveCounterSpec(buffs); ok {
+		return true, rate, atkRate, flatBonus, skillName, skillLevel, targetEffect
+	}
+	if skills == nil && p != nil {
+		skills = p.Skills.Skills
+	}
+	for _, sk := range skills {
+		if sk == nil || sk.Level <= 0 {
+			continue
+		}
+		logic := config.GetSkillLogic(sk.Name)
+		if logic == nil && sk.SkillID > 0 {
+			logic = config.GetSkillLogicByID(sk.SkillID)
+		}
+		if logic == nil || !logic.IsPassive || logic.Buff == nil || logic.Buff.BuffType != config.BuffTypeCounter {
+			continue
+		}
+		name := logic.Name
+		if name == "" {
+			name = sk.Name
+		}
+		rate, atkRate, flatBonus, skillName, skillLevel, targetEffect = resolveCounterParamsFromEffects(logic.Buff.Effects, int32(sk.Level), name, logic.Visuals.TargetEffect)
+		return true, rate, atkRate, flatBonus, skillName, skillLevel, targetEffect
+	}
+	return false, 0, 0, 0, "", 0, 0
+}
+
+// resolveCounterAttackVisuals 返回反击动作编码与特效，未单独配置时复用普攻
+func resolveCounterAttackVisuals(p *Player, customTargetEffect int32) (actionType, attackerEffect, targetEffect int32) {
+	var sectCode, weaponClass int8
+	if p != nil {
+		sectCode = p.SectCode
+		weaponClass, _, _ = resolvePlayerWeaponAppearance(p)
+	}
+	actionType, attackerEffect, targetEffect = resolveNormalAttackVisuals(sectCode, weaponClass)
+	if customTargetEffect > 0 {
+		targetEffect = customTargetEffect
+	}
+	return actionType, attackerEffect, targetEffect
+}
+
+// calcMultiHitStepDamage 计算多段连击技能（如双龙之箭）单段的命中、暴击、伤害与特效
+func calcMultiHitStepDamage(logic *config.SkillLogic, hitIdx int, caster, target config.BattleStats, skillLevel int32) (config.SkillHitResult, int32) {
+	rate, baseAmount, levelScaling, targetEffect := logic.MultiHitStepParams(hitIdx)
+	spec := config.SkillHitSpec(logic.Formula, skillLevel)
+	spec.AttackRate = rate
+	spec.BaseAmount = baseAmount
+	spec.LevelScaling = levelScaling
+	return config.ResolveDamageHit(caster, target, spec), targetEffect
+}
+
+func resolveBuffFreezeEffect(logic *config.SkillLogic, skillName string, skillLevel int16, turns int) ActiveBuff {
+	ab := buildActiveBuffFromSkill(logic, skillName, skillLevel)
+	ab.BuffType = config.BuffTypeFreeze
+	ab.IsPermanent = false
+	ab.RemainingTurns = turns
+	ab.DisplayVisual = 47
+	ab.DisplayText = "冰冻"
+	return ab
+}
+
+const (
+	shuanglongFatigueBuffName      = "双龙疲惫"
+	shuanglongFatigueDisplayText   = "*2弱*3"
+	shuanglongFatigueDamagePenalty = -0.20
+	shuanglongFatigueDuration      = 3
+	shuanglongFatigueDisplayVisual = 20
+)
+
+func selfDebuffBattleEffect(targetID int32, buff ActiveBuff) BattleEffect {
+	return BattleEffect{
+		EntityID:   targetID,
+		Display:    buffDisplay(buff),
+		Code:       buffCode(buff),
+		EffectType: battleEffectStatus,
+		Delta:      10,
+		Text:       buff.DisplayText,
+		Trailing:   0,
+	}
+}
+
+// shouldEmitBuffTick 判断持续状态回合末扣减后是否下发 Delta=0 同步包
+func shouldEmitBuffTick(bf ActiveBuff) bool {
+	if bf.BuffType == config.BuffTypeFreeze || bf.BuffType == config.BuffTypeCharm || bf.Name == shuanglongFatigueBuffName {
+		return bf.RemainingTurns <= 0
+	}
+	return true
+}
+
+// applyShuanglongFatigueIfNeeded 双龙之箭打完两段后附加或刷新三回合不可叠加减益
+func applyShuanglongFatigueIfNeeded(buffs *[]ActiveBuff, casterID int32, logic *config.SkillLogic, skillLevel int32) (BattleEffect, bool) {
+	if buffs == nil || logic == nil || logic.Name != "双龙之箭" {
+		return BattleEffect{}, false
+	}
+	if skillLevel < 1 {
+		skillLevel = 1
+	}
+	for i := range *buffs {
+		if (*buffs)[i].Name == shuanglongFatigueBuffName && ((*buffs)[i].RemainingTurns > 0 || (*buffs)[i].IsPermanent) {
+			(*buffs)[i].RemainingTurns = shuanglongFatigueDuration
+			(*buffs)[i].SkipNextTick = true
+			(*buffs)[i].SkillLevel = skillLevel
+			return BattleEffect{}, false
+		}
+	}
+	ab := ActiveBuff{
+		SkillID:        logic.ClientID,
+		Name:           shuanglongFatigueBuffName,
+		BuffType:       config.BuffTypeDamageBonus,
+		TargetSkills:   []string{"双龙之箭"},
+		Rate:           shuanglongFatigueDamagePenalty,
+		RemainingTurns: shuanglongFatigueDuration,
+		SkipNextTick:   true,
+		DisplayText:    shuanglongFatigueDisplayText,
+		DisplayVisual:  shuanglongFatigueDisplayVisual,
+		SkillLevel:     skillLevel,
+	}
+	*buffs = append(*buffs, ab)
+	return selfDebuffBattleEffect(casterID, ab), true
 }

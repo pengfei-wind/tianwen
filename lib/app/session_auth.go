@@ -98,13 +98,6 @@ func (s *GameSession) sendCharacterList() {
 		return
 	}
 
-	if len(summaries) == 0 {
-		guidePkt := protocol.NewPacket(protocol.OpOpenCreationUI)
-		guidePkt.AddString(s.username)
-		_ = s.SendPacket(guidePkt)
-		return
-	}
-
 	// 同账号存在多种族或性别角色时，选角界面会把当前焦点角色的骨骼串入带翅槽位导致切人变种族，列表下发暂屏蔽羽翼
 	hasMixedListSprites := false
 	var firstListSprite int32
@@ -379,6 +372,7 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 	s.sendCharacterSkillList()
 	s.sendMapNPCs()
 	s.sendPlayerEquips()
+	s.syncShopBuybackOnce()
 	s.sendPlayerAppearance()
 	player.EnsureDefaultPet()
 	s.sendPlayerPets()
@@ -422,9 +416,9 @@ func (s *GameSession) sendPlayerBaseData(p *Player) {
 	resp.AddInt(p.MP)
 	resp.AddInt(p.TotalStats.MaxMP)
 	resp.AddShort(p.SP)
-	resp.AddInt(clampInt64ToInt32(p.Wealth.SilverCoins))
-	resp.AddInt(clampInt64ToInt32(p.Wealth.StorageSilver))
-	resp.AddInt(p.Wealth.ImmortalCrystals)
+	resp.AddInt(clampNonNegativeInt64ToInt32(p.Wealth.SilverCoins))
+	resp.AddInt(clampNonNegativeInt64ToInt32(p.Wealth.StorageSilver))
+	resp.AddInt(clampNonNegativeInt64ToInt32(int64(p.Wealth.ImmortalCrystals)))
 	resp.AddInt(0)
 	resp.AddInt(0)
 	resp.AddString(p.Title)
@@ -444,7 +438,7 @@ func (s *GameSession) sendPlayerBaseData(p *Player) {
 	resp.AddInt(0)
 	resp.AddInt(0)
 	resp.AddByte(p.RealmBadge)
-	resp.AddInt(clampInt64ToInt32(p.Wealth.ReserveCoins))
+	resp.AddInt(clampNonNegativeInt64ToInt32(p.Wealth.ReserveCoins))
 	resp.AddByte(0)
 	resp.AddString("")
 	resp.AddShort(125)

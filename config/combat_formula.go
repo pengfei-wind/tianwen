@@ -1,0 +1,374 @@
+package config
+
+import (
+	"math"
+	"math/rand"
+)
+
+var skillRandFloat = rand.Float64
+
+// SetSkillRandFloatForTest 替换技能随机源并返回恢复函数，供单元测试使用
+func SetSkillRandFloatForTest(fn func() float64) func() {
+	prev := skillRandFloat
+	if fn != nil {
+		skillRandFloat = fn
+	} else {
+		skillRandFloat = rand.Float64
+	}
+	return func() {
+		skillRandFloat = prev
+	}
+}
+
+// BattleStats 技能与战斗结算用的单位属性
+type BattleStats struct {
+	ID               int32 // 参战单位编号
+	Level            int32
+	HP               int32
+	MaxHP            int32
+	MP               int32
+	MaxMP            int32
+	PhysicalAttack   int32
+	MagicalAttack    int32
+	PhysicalDefense  int32
+	MagicalDefense   int32
+	CritRate         float64 // 暴击几率（0.0~1.0）
+	CritResist       float64 // 免爆几率（0.0~1.0）
+	DodgeRate        float64 // 闪避几率（0.0~1.0）
+	DamageBonus      float64 // 附加伤害加成比例
+	DefenseBonus     float64 // 附加减伤比例
+	CritDamageBonus  float64 // 暴击伤害倍率加成
+	CritDamageResist float64 // 暴击伤害回避比例
+	CurseResist      float64 // 诅咒控制抗性比例（0.0~1.0）
+	FlatDamage       int32   // 附加固定伤害点数
+	EnhanceBonus     float64 // 攻强增伤比例
+	EnhanceReduction float64 // 防强减伤比例
+	Penetrate        float64 // 物理或法术穿透比例（0.0~0.8）
+}
+
+// SkillHitResult 单次技能对单个目标的结算结果
+type SkillHitResult struct {
+	TargetID   int32
+	Amount     int32 // 伤害量或恢复量
+	IsHeal     bool
+	IsCrit     bool
+	IsDodged   bool
+	RemainHP   int32
+	RemainMP   int32
+	TargetDead bool
+}
+
+// EffectiveCritRate 根据暴击率与免爆率计算最终暴击几率
+func EffectiveCritRate(critRate, critResist float64) float64 {
+	eff := critRate - critResist
+	if eff < 0 {
+		return 0
+	}
+	if eff > 1 {
+		return 1
+	}
+	return eff
+}
+
+const (
+	// DefaultDefenseRate 物理与法术统一防御系数
+	DefaultDefenseRate = 1.0
+	// DamageBreakCoeff 破防差值放大系数
+	DamageBreakCoeff = 1.5
+	// DamageFloorAtkRatio 按攻击力比例计算的基础保底系数
+	DamageFloorAtkRatio = 0.20
+	// DefaultDamageVariance 统一伤害随机波动比例
+	DefaultDamageVariance = 0.05
+	// BaseCritMultiplier 全游戏统一基础暴击倍率
+	BaseCritMultiplier = 2.0
+	// DefendDamageMultiplier 防御状态承伤比例
+	DefendDamageMultiplier = 0.50
+	// GuardShareMultiplier 护卫者分摊原始伤害比例
+	GuardShareMultiplier = 0.30
+	// MaxBuffDefenseReduction 状态减伤比例上限
+	MaxBuffDefenseReduction = 0.80
+	// MinDamageMultiplier 状态增伤与攻防强化倍率下限
+	MinDamageMultiplier = 0.10
+	// MaxPenetrateRate 防御穿透比例上限
+	MaxPenetrateRate = 0.80
+)
+
+// HitSpec 描述一次统一伤害或治疗结算的参数规格
+type HitSpec struct {
+	EffectType      SkillEffectType
+	BaseAmount      int32
+	AttackRate      float64
+	TargetMaxHPRate float64
+	LevelScaling    int32
+	SkillLevel      int32
+	Variance        float64
+	CanCrit         bool
+}
+
+// NormalAttackSpec 返回普通攻击的统一结算规格
+func NormalAttackSpec() HitSpec {
+	return HitSpec{
+		EffectType: EffectTypePhysicalDamage,
+		AttackRate: 1.0,
+		SkillLevel: 1,
+		Variance:   DefaultDamageVariance,
+		CanCrit:    true,
+	}
+}
+
+// CounterAttackSpec 返回被动反击的统一结算规格
+func CounterAttackSpec(atkRate float64, flatBonus int32, skillLevel int32) HitSpec {
+	if atkRate <= 0 {
+		atkRate = 0.30
+	}
+	if skillLevel < 1 {
+		skillLevel = 1
+	}
+	return HitSpec{
+		EffectType: EffectTypePhysicalDamage,
+		BaseAmount: flatBonus,
+		AttackRate: atkRate,
+		SkillLevel: skillLevel,
+		Variance:   DefaultDamageVariance,
+		CanCrit:    true,
+	}
+}
+
+// SkillHitSpec 将技能公式配置与施法等级转换为统一结算规格
+func SkillHitSpec(f SkillFormula, skillLevel int32) HitSpec {
+	if skillLevel < 1 {
+		skillLevel = 1
+	}
+	return HitSpec{
+		EffectType:      f.EffectType,
+		BaseAmount:      f.BaseAmount,
+		AttackRate:      f.AttackRate,
+		TargetMaxHPRate: f.TargetMaxHPRate,
+		LevelScaling:    f.LevelScaling,
+		SkillLevel:      skillLevel,
+		Variance:        f.Variance,
+		CanCrit:         f.CanCrit,
+	}
+}
+
+// EffectiveCritMultiplier 根据暴击加强与暴击伤害回避计算最终暴击倍率
+func EffectiveCritMultiplier(critDmgBonus, critDmgResist float64) float64 {
+	bonus := critDmgBonus
+	if bonus < 0 {
+		bonus = 0
+	}
+	resist := critDmgResist
+	if resist < 0 {
+		resist = 0
+	}
+	return 1.0 + (BaseCritMultiplier-1.0)*((1.0+bonus)/(1.0+resist))
+}
+
+// ApplyEnhanceRatio 按攻防强化比值调整最终伤害
+func ApplyEnhanceRatio(raw, enhanceBonus, enhanceReduction float64) float64 {
+	if enhanceBonus == 0 && enhanceReduction == 0 {
+		return raw
+	}
+	num := 1.0 + enhanceBonus
+	if num < MinDamageMultiplier {
+		num = MinDamageMultiplier
+	}
+	den := 1.0 + enhanceReduction
+	if den < MinDamageMultiplier {
+		den = MinDamageMultiplier
+	}
+	return raw * (num / den)
+}
+
+// ApplyDefendReduction 计算防御姿态下减伤 50% 后的承伤值
+func ApplyDefendReduction(rawDamage int32) int32 {
+	if rawDamage < 1 {
+		rawDamage = 1
+	}
+	dmg := int32(math.Round(float64(rawDamage) * DefendDamageMultiplier))
+	if dmg < 1 {
+		return 1
+	}
+	return dmg
+}
+
+// CalcGuardShareDamage 计算护卫者分摊的 30% 原始伤害
+func CalcGuardShareDamage(rawDamage int32) int32 {
+	if rawDamage < 1 {
+		rawDamage = 1
+	}
+	share := int32(math.Round(float64(rawDamage) * GuardShareMultiplier))
+	if share < 1 {
+		return 1
+	}
+	return share
+}
+
+// ResolveDefenseAndGuard 统一结算目标防御姿态与护卫分摊后的最终承伤
+func ResolveDefenseAndGuard(rawDamage int32, defending, guarded, ignoreDefense bool) (targetDamage, guardDamage int32) {
+	if rawDamage < 1 {
+		rawDamage = 1
+	}
+	if ignoreDefense {
+		return rawDamage, 0
+	}
+	if guarded {
+		return ApplyDefendReduction(rawDamage), CalcGuardShareDamage(rawDamage)
+	}
+	if defending {
+		return ApplyDefendReduction(rawDamage), 0
+	}
+	return rawDamage, 0
+}
+
+// ResolveDamageHit 使用全场景统一公式结算单次技能、普攻或反击命中结果
+func ResolveDamageHit(caster, target BattleStats, spec HitSpec) SkillHitResult {
+	res := SkillHitResult{
+		TargetID: target.ID,
+		RemainHP: target.HP,
+		RemainMP: target.MP,
+	}
+
+	if spec.EffectType == 0 {
+		return res
+	}
+
+	skillLevel := spec.SkillLevel
+	if skillLevel < 1 {
+		skillLevel = 1
+	}
+
+	if spec.EffectType == EffectTypeHealHP || spec.EffectType == EffectTypeHealMP {
+		res.IsHeal = true
+		atk := float64(caster.MagicalAttack)
+		raw := float64(spec.BaseAmount) + atk*spec.AttackRate + float64(spec.LevelScaling*(skillLevel-1))
+		if spec.EffectType == EffectTypeHealHP && spec.TargetMaxHPRate > 0 && target.MaxHP > 0 {
+			raw += float64(target.MaxHP) * spec.TargetMaxHPRate
+		}
+		if spec.Variance > 0 {
+			factor := 1.0 - spec.Variance + skillRandFloat()*(2*spec.Variance)
+			raw *= factor
+		}
+		amount := int32(math.Round(raw))
+		if amount < 1 {
+			amount = 1
+		}
+		res.Amount = amount
+		if spec.EffectType == EffectTypeHealHP {
+			res.RemainHP = target.HP + amount
+			if target.MaxHP > 0 && res.RemainHP > target.MaxHP {
+				res.RemainHP = target.MaxHP
+			}
+		} else {
+			res.RemainMP = target.MP + amount
+			if target.MaxMP > 0 && res.RemainMP > target.MaxMP {
+				res.RemainMP = target.MaxMP
+			}
+		}
+		return res
+	}
+
+	if target.DodgeRate > 0 && skillRandFloat() < target.DodgeRate {
+		res.IsDodged = true
+		return res
+	}
+
+	var atk, def float64
+	switch spec.EffectType {
+	case EffectTypePhysicalDamage:
+		if caster.PhysicalAttack > 0 {
+			atk = float64(caster.PhysicalAttack)
+		}
+		if target.PhysicalDefense > 0 {
+			def = float64(target.PhysicalDefense)
+		}
+	case EffectTypeMagicalDamage:
+		if caster.MagicalAttack > 0 {
+			atk = float64(caster.MagicalAttack)
+		}
+		if target.MagicalDefense > 0 {
+			def = float64(target.MagicalDefense)
+		}
+	case EffectTypeTrueDamage:
+		maxAtk := caster.MagicalAttack
+		if caster.PhysicalAttack > maxAtk {
+			maxAtk = caster.PhysicalAttack
+		}
+		if maxAtk > 0 {
+			atk = float64(maxAtk)
+		}
+		def = 0
+	}
+
+	var coreBase float64
+	if spec.EffectType == EffectTypeTrueDamage {
+		coreBase = atk
+	} else {
+		pen := caster.Penetrate
+		if pen < 0 {
+			pen = 0
+		} else if pen > MaxPenetrateRate {
+			pen = MaxPenetrateRate
+		}
+		effDef := def * DefaultDefenseRate * (1.0 - pen)
+		diff := atk - effDef
+		if diff < 0 {
+			diff = 0
+		}
+		coreBase = diff*DamageBreakCoeff + atk*DamageFloorAtkRatio
+	}
+
+	rate := spec.AttackRate
+	if rate <= 0 {
+		rate = 1.0
+	}
+	skillPower := float64(spec.BaseAmount) + float64(spec.LevelScaling*(skillLevel-1))
+	raw := (coreBase + skillPower + float64(caster.FlatDamage)) * rate
+	if raw < 1.0 {
+		raw = 1.0
+	}
+
+	if spec.Variance > 0 {
+		factor := 1.0 - spec.Variance + skillRandFloat()*(2*spec.Variance)
+		raw *= factor
+	}
+
+	effCrit := EffectiveCritRate(caster.CritRate, target.CritResist)
+	if spec.CanCrit && effCrit > 0 && skillRandFloat() < effCrit {
+		res.IsCrit = true
+		raw *= EffectiveCritMultiplier(caster.CritDamageBonus, target.CritDamageResist)
+	}
+
+	if caster.DamageBonus != 0 {
+		mult := 1.0 + caster.DamageBonus
+		if mult < MinDamageMultiplier {
+			mult = MinDamageMultiplier
+		}
+		raw *= mult
+	}
+
+	if target.DefenseBonus > 0 {
+		reduce := target.DefenseBonus
+		if reduce > MaxBuffDefenseReduction {
+			reduce = MaxBuffDefenseReduction
+		}
+		raw *= (1.0 - reduce)
+	}
+
+	raw = ApplyEnhanceRatio(raw, caster.EnhanceBonus, target.EnhanceReduction)
+
+	dmg := int32(math.Round(raw))
+	if dmg < 1 {
+		dmg = 1
+	}
+
+	res.Amount = dmg
+	if dmg >= target.HP {
+		res.RemainHP = 0
+		res.TargetDead = true
+	} else {
+		res.RemainHP = target.HP - dmg
+	}
+
+	return res
+}

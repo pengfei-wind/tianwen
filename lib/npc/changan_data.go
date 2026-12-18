@@ -756,7 +756,7 @@ var ChanganNPCDefinitions = []Definition{
 		MapID:           2,
 		X:               42,
 		Y:               62,
-		InteractionType: 1,
+		InteractionType: 3,
 		Category:        CategoryFunction,
 		Greeting:        "所谓一生二，二生三，三生万物。理解这个道理，就可逆而行之，令万物化一。",
 		Stats: CombatStats{

@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"fmt"
 	"sort"
 	"strings"
@@ -9,57 +8,20 @@ import (
 	"tw_wind/config"
 	"tw_wind/lib/npc"
 	"tw_wind/lib/protocol"
+	"tw_wind/lib/ui"
 )
 
 var _ npc.ForgeMenuBridge = (*GameSession)(nil)
 
-// Form 188 装备锻造与装备融合面板及控件编号
 const (
-	ForgeFormID   int32 = 188
-	ForgeFormBase int32 = 188000
-
-	ForgeBagGridTable   int32 = 188005
-	ForgeUpperSlotTable int32 = 188006
-	ForgeGemSlotTable   int32 = 188007
-	ForgeSoftLeft       int32 = 188012
-	ForgeSoftRight      int32 = 188013
-
-	ForgeTitleLabel    int32 = 188031
-	ForgeSilverLabel   int32 = 188036
-	ForgeFuseMainLabel int32 = 188037
-	ForgeFuseSacLabel  int32 = 188038
-
-	ForgeBtnQuality   int32 = 188046
-	ForgeBtnEnhance   int32 = 188047
-	ForgeBtnAppraise  int32 = 188048
-	ForgeBtnInspect   int32 = 188049
-	ForgeBtnUnload    int32 = 188050
-	ForgeBtnSocket    int32 = 188051
-	ForgeBtnInlay     int32 = 188052
-	ForgeBtnDowngrade int32 = 188053
-	ForgeBtnFuse      int32 = 188054
-
 	forgeDialogNone int8 = 0
 	forgeDialogMain int8 = 1
 
 	forgeSubViewUpgrade int8 = 0
 	forgeSubViewFuse    int8 = 1
 
-	forgeBagGridCols           = int(BagSlotsPerRow)
-	forgeUpperPopupMenuSpec    = "升级@1_降级@7_提升品质@2_鉴定@3_开凹槽@4_查看@5_取下@6"
-	forgeBagPopupMenuSpec      = "放入@1_查看@2"
-	forgeGemPopupMenuSpec      = "镶嵌@1_查看@2_取下@3"
-	forgeFuseSlotPopupMenuSpec = "查看@1_取下@2"
-	forgeFuseBagPopupMenuSpec  = "设为主装@1_设为被融合@2_查看@3"
+	forgeBagGridCols = ui.BagGridCols
 )
-
-func forgeRel(id int32) int8 {
-	return int8(id - ForgeFormBase)
-}
-
-func isForgeFormResource(resourceID int32) bool {
-	return resourceID == ForgeFormID || (resourceID >= ForgeFormBase && resourceID < ForgeFormBase+1000)
-}
 
 // OpenForgeMenu 打开天工铸造师 Form 6 功能选择菜单（装备升级 / 装备融合）
 func (s *GameSession) OpenForgeMenu(npcID int32) {
@@ -117,30 +79,9 @@ func (s *GameSession) OpenForgeWorkshop(npcDef *npc.Definition) bool {
 		s.forgeUI.npcID = 70038
 	}
 
-	closeOld := protocol.NewPacket(protocol.OpUIForm)
-	closeOld.AddShort(5)
-	closeOld.AddInt(ForgeFormID)
-	_ = s.SendPacket(closeOld)
-
-	uiBytes := BuildForgeWorkshopUI(forgeBagRowCount(s.player))
-	zipBytes := ZipStoredBytes("188.ui", uiBytes)
-
-	assetPkt := protocol.NewPacket(protocol.OpMapAssets)
-	assetPkt.AddByte(44)
-	assetPkt.AddByte(0)
-	assetPkt.AddBytes(zipBytes)
-	_ = s.SendPacket(assetPkt)
-
-	openPkt := protocol.NewPacket(protocol.OpUIForm)
-	openPkt.AddShort(1)
-	openPkt.AddInt(ForgeFormID)
-	openPkt.AddByte(3)
-	openPkt.AddString(forgeUpperPopupMenuSpec)
-	openPkt.AddString(forgeBagPopupMenuSpec)
-	openPkt.AddString(forgeGemPopupMenuSpec)
-	_ = s.SendPacket(openPkt)
-
-	_ = s.SendPacket(forgePlainFlagsPacket())
+	uiBytes := ui.BuildForgeWorkshopUI(forgeBagRowCount(s.player))
+	s.sendUIFormOpen(ui.ForgeFormID, "188.ui", uiBytes, ui.ForgeUpperPopupMenuSpec, ui.ForgeBagPopupMenuSpec, ui.ForgeGemPopupMenuSpec)
+	_ = s.SendPacket(ui.ForgePlainFlagsPacket())
 	s.refreshForgeStateInPlace()
 	return true
 }
@@ -151,116 +92,7 @@ func forgeBagRowCount(p *Player) int {
 	if p != nil && p.Bag != nil && p.Bag.Capacity > 0 {
 		capSlots = int(p.Bag.Capacity)
 	}
-	rows := (capSlots + forgeBagGridCols - 1) / forgeBagGridCols
-	minRows := int(DefaultBagRows)
-	maxRows := int(DefaultBagRows) + int(MaxBagExpandCount)
-	if rows < minRows {
-		return minRows
-	}
-	if rows > maxRows {
-		return maxRows
-	}
-	return rows
-}
-
-// BuildForgeWorkshopUI 构建 Form 188 锻造界面布局
-func BuildForgeWorkshopUI(bagRows int) []byte {
-	minRows := int(DefaultBagRows)
-	maxRows := int(DefaultBagRows) + int(MaxBagExpandCount)
-	if bagRows < minRows {
-		bagRows = minRows
-	}
-	if bagRows > maxRows {
-		bagRows = maxRows
-	}
-
-	body := new(bytes.Buffer)
-	var widgetCount byte
-
-	writeUITable(body, ForgeUpperSlotTable, forgeRel(ForgeBtnInspect), forgeRel(ForgeBtnEnhance), forgeRel(ForgeGemSlotTable), forgeRel(ForgeGemSlotTable), 68, 30, 20, 20, []int16{20}, []int8{20}, uiFlagButton)
-	widgetCount++
-	writeUITable(body, ForgeGemSlotTable, forgeRel(ForgeBtnUnload), forgeRel(ForgeBtnAppraise), forgeRel(ForgeUpperSlotTable), forgeRel(ForgeUpperSlotTable), 152, 30, 20, 20, []int16{20}, []int8{20}, uiFlagButton)
-	widgetCount++
-
-	writeUILabel(body, ForgeBtnEnhance, forgeRel(ForgeUpperSlotTable), forgeRel(ForgeBtnAppraise), forgeRel(ForgeBtnQuality), forgeRel(ForgeBtnDowngrade), 12, 54, 68, 22, uiFlagButton, "升级")
-	widgetCount++
-	writeUILabel(body, ForgeBtnDowngrade, forgeRel(ForgeUpperSlotTable), forgeRel(ForgeBtnSocket), forgeRel(ForgeBtnEnhance), forgeRel(ForgeBtnQuality), 86, 54, 68, 22, uiFlagButton, "降级")
-	widgetCount++
-	writeUILabel(body, ForgeBtnQuality, forgeRel(ForgeGemSlotTable), forgeRel(ForgeBtnInlay), forgeRel(ForgeBtnDowngrade), forgeRel(ForgeBtnEnhance), 160, 54, 68, 22, uiFlagButton, "提升品质")
-	widgetCount++
-
-	writeUILabel(body, ForgeBtnAppraise, forgeRel(ForgeBtnEnhance), forgeRel(ForgeBagGridTable), forgeRel(ForgeBtnInlay), forgeRel(ForgeBtnSocket), 12, 79, 68, 22, uiFlagButton, "鉴定")
-	widgetCount++
-	writeUILabel(body, ForgeBtnSocket, forgeRel(ForgeBtnDowngrade), forgeRel(ForgeBagGridTable), forgeRel(ForgeBtnAppraise), forgeRel(ForgeBtnInlay), 86, 79, 68, 22, uiFlagButton, "开启凹槽")
-	widgetCount++
-	writeUILabel(body, ForgeBtnInlay, forgeRel(ForgeBtnQuality), forgeRel(ForgeBagGridTable), forgeRel(ForgeBtnSocket), forgeRel(ForgeBtnAppraise), 160, 79, 68, 22, uiFlagButton, "镶嵌宝石")
-	widgetCount++
-
-	writeUILabel(body, ForgeSilverLabel, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 20, 105, 200, 15, uiFlagVisible, "银两：0")
-	widgetCount++
-	writeUILabel(body, ForgeTitleLabel, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 20, 122, 200, 15, uiFlagVisible, "名称：")
-	widgetCount++
-
-	cellH := int8(20)
-	btnOffset := int16(8)
-	btnH := int16(24)
-	if bagRows >= maxRows {
-		cellH = 19
-		btnOffset = 4
-		btnH = 22
-	}
-	cols := make([]int16, forgeBagGridCols)
-	for i := range cols {
-		cols[i] = 20
-	}
-	rows := make([]int8, bagRows)
-	for i := range rows {
-		rows[i] = cellH
-	}
-	gridY := int16(140)
-	gridH := int16(bagRows) * int16(cellH)
-	btnY := gridY + gridH + btnOffset
-	writeUITable(body, ForgeBagGridTable, forgeRel(ForgeBtnSocket), forgeRel(ForgeBtnInspect), uiNoNeighbor, uiNoNeighbor, 30, gridY, 180, gridH, cols, rows, uiFlagButton)
-	widgetCount++
-
-	writeUILabel(body, ForgeBtnInspect, forgeRel(ForgeBagGridTable), forgeRel(ForgeUpperSlotTable), forgeRel(ForgeBtnUnload), forgeRel(ForgeBtnUnload), 17, btnY, 84, btnH, uiFlagButton, "查看属性")
-	widgetCount++
-	writeUILabel(body, ForgeBtnUnload, forgeRel(ForgeBagGridTable), forgeRel(ForgeGemSlotTable), forgeRel(ForgeBtnInspect), forgeRel(ForgeBtnInspect), 140, btnY, 84, btnH, uiFlagButton, "取下装备")
-	widgetCount++
-
-	writeUILabel(body, ForgeSoftLeft, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 0, SkillSoftKeyY, 45, 20, uiFlagVisible, "")
-	widgetCount++
-	writeUILabel(body, ForgeSoftRight, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 195, SkillSoftKeyY, 45, 20, uiFlagVisible, "")
-	widgetCount++
-
-	out := new(bytes.Buffer)
-	writeUIFormHeader(out, ForgeFormBase, 1, SkillFormWidth, SkillFormHeight, forgeRel(ForgeBagGridTable), 12, 13, SkillThemedCmd, widgetCount)
-	_, _ = out.Write(body.Bytes())
-	return out.Bytes()
-}
-
-// forgePlainFlagsPacket 仅对文字标签启用无框标记，保留表格线框与选中框
-func forgePlainFlagsPacket() *protocol.Packet {
-	plainLabels := []int32{
-		ForgeSilverLabel,
-		ForgeTitleLabel,
-	}
-
-	pkt := protocol.NewPacket(protocol.OpUIForm)
-	pkt.AddShort(2)
-	pkt.AddInt(ForgeFormID)
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	pkt.AddByte(int8(len(plainLabels)))
-	for _, id := range plainLabels {
-		pkt.AddInt(id)
-		pkt.AddInt(skillPlainTextFlag)
-		pkt.AddInt(1)
-	}
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	return pkt
+	return ui.ClampBagRows((capSlots + forgeBagGridCols - 1) / forgeBagGridCols)
 }
 
 // buildForgeBagGridCells 按背包格位顺序排列网格，越界格顺延填入空位
@@ -347,12 +179,7 @@ func (s *GameSession) refreshForgeStateInPlace() {
 		}
 	}
 
-	chromePkt := protocol.NewPacket(protocol.OpUITextInjector)
-	chromePkt.AddByte(0)
-	chromePkt.AddInt(ForgeFormBase)
-	chromePkt.AddShort(1)
-	chromePkt.AddString("装备锻造_@操作_@返回")
-	_ = s.SendPacket(chromePkt)
+	s.sendUIText(ui.ForgeFormBase, "装备锻造_@操作_@返回")
 
 	upperSpec := "&"
 	gemSpec := "&"
@@ -398,22 +225,10 @@ func (s *GameSession) refreshForgeStateInPlace() {
 
 	silverText := fmt.Sprintf("9储备:%d  银两:%d", s.player.GetReserveCoins(), s.player.GetSilver())
 
-	upperPkt := protocol.NewPacket(protocol.OpUITextInjector)
-	upperPkt.AddByte(0)
-	upperPkt.AddInt(ForgeUpperSlotTable)
-	upperPkt.AddShort(1)
-	upperPkt.AddString(upperSpec)
-	_ = s.SendPacket(upperPkt)
-
-	gemPkt := protocol.NewPacket(protocol.OpUITextInjector)
-	gemPkt.AddByte(0)
-	gemPkt.AddInt(ForgeGemSlotTable)
-	gemPkt.AddShort(1)
-	gemPkt.AddString(gemSpec)
-	_ = s.SendPacket(gemPkt)
-
-	s.sendForgeLabelText(ForgeSilverLabel, silverText)
-	s.sendForgeLabelText(ForgeTitleLabel, titleText)
+	s.sendUIText(ui.ForgeUpperSlotTable, upperSpec)
+	s.sendUIText(ui.ForgeGemSlotTable, gemSpec)
+	s.sendUIText(ui.ForgeSilverLabel, silverText)
+	s.sendUIText(ui.ForgeTitleLabel, titleText)
 
 	grid := s.buildForgeBagGridCells()
 	cells := make([]string, len(grid))
@@ -436,26 +251,12 @@ func (s *GameSession) refreshForgeStateInPlace() {
 		cells[i] = fmt.Sprintf("#%d@%d@1@%d", uint32(cProto), badge, it.InstanceID)
 	}
 
-	bagGridPkt := protocol.NewPacket(protocol.OpUITextInjector)
-	bagGridPkt.AddByte(0)
-	bagGridPkt.AddInt(ForgeBagGridTable)
-	bagGridPkt.AddShort(1)
-	bagGridPkt.AddString(strings.Join(cells, "_@"))
-	_ = s.SendPacket(bagGridPkt)
+	s.sendUIText(ui.ForgeBagGridTable, strings.Join(cells, "_@"))
 }
 
 func (s *GameSession) sendForgeNotice(msg string) {
 	s.SendSystemNotice(msg)
 	s.SendFloatingNotice(msg)
-}
-
-func (s *GameSession) sendForgeLabelText(widgetID int32, text string) {
-	pkt := protocol.NewPacket(protocol.OpUITextInjector)
-	pkt.AddByte(0)
-	pkt.AddInt(widgetID)
-	pkt.AddShort(1)
-	pkt.AddString(text)
-	_ = s.SendPacket(pkt)
 }
 
 // sendForgeItemDetail 复用物品详情逻辑下发 Form 9（OpCode 1032）
@@ -507,11 +308,7 @@ func (s *GameSession) forgeInspectTarget() {
 func (s *GameSession) closeForgePage() {
 	s.forgeUI.close()
 	s.clearSilverFallbackConfirm()
-
-	closePkt := protocol.NewPacket(protocol.OpUIForm)
-	closePkt.AddShort(5)
-	closePkt.AddInt(ForgeFormID)
-	_ = s.SendPacket(closePkt)
+	s.sendUIFormClose(ui.ForgeFormID)
 }
 
 func forgeQualityCost(item *Item) int64 {
@@ -564,12 +361,12 @@ func (s *GameSession) handleForgeUIForm(pkt *protocol.Packet, subCmd, resourceID
 		return
 	}
 
-	if resourceID == ForgeSoftRight || resourceID == SkillSoftRight {
+	if resourceID == ui.ForgeSoftRight || resourceID == ui.SkillSoftRight {
 		s.closeForgePage()
 		return
 	}
 
-	if resourceID == ForgeSoftLeft {
+	if resourceID == ui.ForgeSoftLeft {
 		if s.forgeUI.targetID <= 0 {
 			s.sendForgeNotice("请先选择背包装备")
 			s.refreshForgeStateInPlace()
@@ -580,28 +377,28 @@ func (s *GameSession) handleForgeUIForm(pkt *protocol.Packet, subCmd, resourceID
 	}
 
 	switch resourceID {
-	case ForgeBagGridTable:
+	case ui.ForgeBagGridTable:
 		s.handleForgeBagCellClick(pkt, extra)
-	case ForgeUpperSlotTable:
+	case ui.ForgeUpperSlotTable:
 		s.handleForgeUpperBoxClick(pkt, extra)
-	case ForgeGemSlotTable:
+	case ui.ForgeGemSlotTable:
 		s.handleForgeGemBoxClick(pkt, extra)
-	case ForgeBtnEnhance:
+	case ui.ForgeBtnEnhance:
 		s.forgeUpgradeLevelTier(s.forgeUI.targetID)
-	case ForgeBtnDowngrade:
+	case ui.ForgeBtnDowngrade:
 		s.forgeDowngradeLevelTier(s.forgeUI.targetID)
-	case ForgeBtnQuality:
+	case ui.ForgeBtnQuality:
 		s.forgeUpgradeQuality(s.forgeUI.targetID)
-	case ForgeBtnAppraise:
+	case ui.ForgeBtnAppraise:
 		s.forgeAppraiseItem(s.forgeUI.targetID)
-	case ForgeBtnSocket:
+	case ui.ForgeBtnSocket:
 		s.forgeOpenSocket(s.forgeUI.targetID)
-	case ForgeBtnInlay:
+	case ui.ForgeBtnInlay:
 		s.forgeInlayGem(s.forgeUI.targetID, s.forgeUI.gemID)
-	case ForgeBtnInspect:
+	case ui.ForgeBtnInspect:
 		s.clearSilverFallbackConfirm()
 		s.forgeInspectTarget()
-	case ForgeBtnUnload:
+	case ui.ForgeBtnUnload:
 		s.clearSilverFallbackConfirm()
 		s.forgeUI.targetID = 0
 		s.forgeUI.gemID = 0
@@ -1197,127 +994,11 @@ func (s *GameSession) OpenForgeFuseWorkshop(npcDef *npc.Definition) bool {
 		s.forgeUI.npcID = 70038
 	}
 
-	closeOld := protocol.NewPacket(protocol.OpUIForm)
-	closeOld.AddShort(5)
-	closeOld.AddInt(ForgeFormID)
-	_ = s.SendPacket(closeOld)
-
-	uiBytes := BuildForgeFuseUI(forgeBagRowCount(s.player))
-	zipBytes := ZipStoredBytes("188.ui", uiBytes)
-
-	assetPkt := protocol.NewPacket(protocol.OpMapAssets)
-	assetPkt.AddByte(44)
-	assetPkt.AddByte(0)
-	assetPkt.AddBytes(zipBytes)
-	_ = s.SendPacket(assetPkt)
-
-	openPkt := protocol.NewPacket(protocol.OpUIForm)
-	openPkt.AddShort(1)
-	openPkt.AddInt(ForgeFormID)
-	openPkt.AddByte(3)
-	openPkt.AddString(forgeFuseSlotPopupMenuSpec)
-	openPkt.AddString(forgeFuseBagPopupMenuSpec)
-	openPkt.AddString(forgeFuseSlotPopupMenuSpec)
-	_ = s.SendPacket(openPkt)
-
-	_ = s.SendPacket(forgeFusePlainFlagsPacket())
+	uiBytes := ui.BuildForgeFuseUI(forgeBagRowCount(s.player))
+	s.sendUIFormOpen(ui.ForgeFormID, "188.ui", uiBytes, ui.ForgeFuseSlotPopupMenuSpec, ui.ForgeFuseBagPopupMenuSpec, ui.ForgeFuseSlotPopupMenuSpec)
+	_ = s.SendPacket(ui.ForgeFusePlainFlagsPacket())
 	s.refreshForgeFuseInPlace()
 	return true
-}
-
-// BuildForgeFuseUI 构建 Form 188 装备融合界面布局（左槽主装备保留，右槽被融合装备消耗）
-func BuildForgeFuseUI(bagRows int) []byte {
-	minRows := int(DefaultBagRows)
-	maxRows := int(DefaultBagRows) + int(MaxBagExpandCount)
-	if bagRows < minRows {
-		bagRows = minRows
-	}
-	if bagRows > maxRows {
-		bagRows = maxRows
-	}
-
-	body := new(bytes.Buffer)
-	var widgetCount byte
-
-	writeUILabel(body, ForgeFuseMainLabel, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 22, 24, 96, 15, uiFlagVisible, "主装备(保留)")
-	widgetCount++
-	writeUILabel(body, ForgeFuseSacLabel, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 126, 24, 96, 15, uiFlagVisible, "被融合(消耗)")
-	widgetCount++
-
-	writeUITable(body, ForgeUpperSlotTable, forgeRel(ForgeBtnInspect), forgeRel(ForgeBtnFuse), forgeRel(ForgeGemSlotTable), forgeRel(ForgeGemSlotTable), 60, 42, 20, 20, []int16{20}, []int8{20}, uiFlagButton)
-	widgetCount++
-	writeUITable(body, ForgeGemSlotTable, forgeRel(ForgeBtnUnload), forgeRel(ForgeBtnFuse), forgeRel(ForgeUpperSlotTable), forgeRel(ForgeUpperSlotTable), 160, 42, 20, 20, []int16{20}, []int8{20}, uiFlagButton)
-	widgetCount++
-
-	writeUILabel(body, ForgeBtnFuse, forgeRel(ForgeUpperSlotTable), forgeRel(ForgeBagGridTable), uiNoNeighbor, uiNoNeighbor, 68, 68, 104, 22, uiFlagButton, "装备融合")
-	widgetCount++
-
-	writeUILabel(body, ForgeSilverLabel, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 16, 96, 208, 15, uiFlagVisible, "银两：0")
-	widgetCount++
-	writeUILabel(body, ForgeTitleLabel, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 16, 114, 208, 15, uiFlagVisible, "请放入主装备与被融合装备")
-	widgetCount++
-
-	cellH := int8(20)
-	btnOffset := int16(8)
-	btnH := int16(24)
-	if bagRows >= maxRows {
-		cellH = 19
-		btnOffset = 4
-		btnH = 22
-	}
-	cols := make([]int16, forgeBagGridCols)
-	for i := range cols {
-		cols[i] = 20
-	}
-	rows := make([]int8, bagRows)
-	for i := range rows {
-		rows[i] = cellH
-	}
-	gridY := int16(134)
-	gridH := int16(bagRows) * int16(cellH)
-	btnY := gridY + gridH + btnOffset
-	writeUITable(body, ForgeBagGridTable, forgeRel(ForgeBtnFuse), forgeRel(ForgeBtnInspect), uiNoNeighbor, uiNoNeighbor, 30, gridY, 180, gridH, cols, rows, uiFlagButton)
-	widgetCount++
-
-	writeUILabel(body, ForgeBtnInspect, forgeRel(ForgeBagGridTable), forgeRel(ForgeUpperSlotTable), forgeRel(ForgeBtnUnload), forgeRel(ForgeBtnUnload), 17, btnY, 84, btnH, uiFlagButton, "查看属性")
-	widgetCount++
-	writeUILabel(body, ForgeBtnUnload, forgeRel(ForgeBagGridTable), forgeRel(ForgeGemSlotTable), forgeRel(ForgeBtnInspect), forgeRel(ForgeBtnInspect), 140, btnY, 84, btnH, uiFlagButton, "清空槽位")
-	widgetCount++
-
-	writeUILabel(body, ForgeSoftLeft, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 0, SkillSoftKeyY, 45, 20, uiFlagVisible, "")
-	widgetCount++
-	writeUILabel(body, ForgeSoftRight, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 195, SkillSoftKeyY, 45, 20, uiFlagVisible, "")
-	widgetCount++
-
-	out := new(bytes.Buffer)
-	writeUIFormHeader(out, ForgeFormBase, 1, SkillFormWidth, SkillFormHeight, forgeRel(ForgeBagGridTable), forgeRel(ForgeSoftLeft), forgeRel(ForgeSoftRight), SkillThemedCmd, widgetCount)
-	_, _ = out.Write(body.Bytes())
-	return out.Bytes()
-}
-
-func forgeFusePlainFlagsPacket() *protocol.Packet {
-	plainLabels := []int32{
-		ForgeFuseMainLabel,
-		ForgeFuseSacLabel,
-		ForgeSilverLabel,
-		ForgeTitleLabel,
-	}
-
-	pkt := protocol.NewPacket(protocol.OpUIForm)
-	pkt.AddShort(2)
-	pkt.AddInt(ForgeFormID)
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	pkt.AddByte(int8(len(plainLabels)))
-	for _, id := range plainLabels {
-		pkt.AddInt(id)
-		pkt.AddInt(skillPlainTextFlag)
-		pkt.AddInt(1)
-	}
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	return pkt
 }
 
 func forgeFuseCost(mainItem *Item) int64 {
@@ -1370,15 +1051,9 @@ func (s *GameSession) refreshForgeFuseInPlace() {
 		sacItem = nil
 	}
 
-	chromePkt := protocol.NewPacket(protocol.OpUITextInjector)
-	chromePkt.AddByte(0)
-	chromePkt.AddInt(ForgeFormBase)
-	chromePkt.AddShort(1)
-	chromePkt.AddString("装备融合_@融合_@返回")
-	_ = s.SendPacket(chromePkt)
-
-	s.sendForgeLabelText(ForgeFuseMainLabel, "3主装备(保留)")
-	s.sendForgeLabelText(ForgeFuseSacLabel, "2被融合(消耗)")
+	s.sendUIText(ui.ForgeFormBase, "装备融合_@融合_@返回")
+	s.sendUIText(ui.ForgeFuseMainLabel, "3主装备(保留)")
+	s.sendUIText(ui.ForgeFuseSacLabel, "2被融合(消耗)")
 
 	mainSpec := "&"
 	if mainItem != nil {
@@ -1393,14 +1068,14 @@ func (s *GameSession) refreshForgeFuseInPlace() {
 		sacSpec = fmt.Sprintf("#%d@0@2@%d", uint32(cProto), sacItem.InstanceID)
 	}
 
-	s.sendForgeLabelText(ForgeUpperSlotTable, mainSpec)
-	s.sendForgeLabelText(ForgeGemSlotTable, sacSpec)
+	s.sendUIText(ui.ForgeUpperSlotTable, mainSpec)
+	s.sendUIText(ui.ForgeGemSlotTable, sacSpec)
 
 	silverText := fmt.Sprintf("9储备:%d  银两:%d", s.player.GetReserveCoins(), s.player.GetSilver())
 	if mainItem != nil {
 		silverText = fmt.Sprintf("9费用:%d  储备:%d", forgeFuseCost(mainItem), s.player.GetReserveCoins())
 	}
-	s.sendForgeLabelText(ForgeSilverLabel, silverText)
+	s.sendUIText(ui.ForgeSilverLabel, silverText)
 
 	statusText := "9请放入主装备与被融合装备"
 	switch {
@@ -1421,7 +1096,7 @@ func (s *GameSession) refreshForgeFuseInPlace() {
 			statusText = fmt.Sprintf("9副:%s(%s) 请放主装", sacItem.Name, bonusStr)
 		}
 	}
-	s.sendForgeLabelText(ForgeTitleLabel, statusText)
+	s.sendUIText(ui.ForgeTitleLabel, statusText)
 
 	grid := s.buildForgeBagGridCells()
 	cells := make([]string, len(grid))
@@ -1443,25 +1118,25 @@ func (s *GameSession) refreshForgeFuseInPlace() {
 		}
 		cells[i] = fmt.Sprintf("#%d@%d@1@%d", uint32(cProto), badge, it.InstanceID)
 	}
-	s.sendForgeLabelText(ForgeBagGridTable, strings.Join(cells, "_@"))
+	s.sendUIText(ui.ForgeBagGridTable, strings.Join(cells, "_@"))
 }
 
 func (s *GameSession) handleForgeFuseUIForm(pkt *protocol.Packet, resourceID, extra int32) {
-	if resourceID == ForgeSoftRight || resourceID == SkillSoftRight {
+	if resourceID == ui.ForgeSoftRight || resourceID == ui.SkillSoftRight {
 		s.closeForgePage()
 		return
 	}
 
 	switch resourceID {
-	case ForgeBagGridTable:
+	case ui.ForgeBagGridTable:
 		s.handleForgeFuseBagCellClick(pkt, extra)
-	case ForgeUpperSlotTable:
+	case ui.ForgeUpperSlotTable:
 		s.handleForgeFuseSlotClick(pkt, extra, true)
-	case ForgeGemSlotTable:
+	case ui.ForgeGemSlotTable:
 		s.handleForgeFuseSlotClick(pkt, extra, false)
-	case ForgeBtnFuse, ForgeSoftLeft:
+	case ui.ForgeBtnFuse, ui.ForgeSoftLeft:
 		s.forgeFuseEquipment(s.forgeUI.targetID, s.forgeUI.sacrificeID)
-	case ForgeBtnInspect:
+	case ui.ForgeBtnInspect:
 		s.clearSilverFallbackConfirm()
 		targetID := s.forgeUI.targetID
 		if targetID <= 0 {
@@ -1477,7 +1152,7 @@ func (s *GameSession) handleForgeFuseUIForm(pkt *protocol.Packet, resourceID, ex
 		} else {
 			s.refreshForgeFuseInPlace()
 		}
-	case ForgeBtnUnload:
+	case ui.ForgeBtnUnload:
 		s.clearSilverFallbackConfirm()
 		s.forgeUI.targetID = 0
 		s.forgeUI.sacrificeID = 0

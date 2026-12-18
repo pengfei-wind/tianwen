@@ -129,6 +129,18 @@ func (s *SQLiteStore) initDatabase() error {
 		return fmt.Errorf("创建数据库初始表结构失败: %w", err)
 	}
 
+	repairs := []string{
+		"UPDATE characters SET immortal_crystals = 2147483647 WHERE immortal_crystals > 2147483647;",
+		"UPDATE characters SET immortal_crystals = 0 WHERE immortal_crystals < 0;",
+		"UPDATE characters SET silver_coins = 0 WHERE silver_coins < 0;",
+		"UPDATE characters SET reserve_coins = 0 WHERE reserve_coins < 0;",
+	}
+	for _, stmt := range repairs {
+		if _, err := s.db.Exec(stmt); err != nil {
+			return fmt.Errorf("修复角色货币溢出数据失败: %w", err)
+		}
+	}
+
 	return nil
 }
 

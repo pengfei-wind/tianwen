@@ -1,44 +1,14 @@
 package app
 
 import (
-	"bytes"
 	"fmt"
 	"strings"
 
 	"tw_wind/config"
 	"tw_wind/lib/npc"
 	"tw_wind/lib/protocol"
+	"tw_wind/lib/ui"
 )
-
-// Form 189 羽翼专家面板及控件编号
-const (
-	WingExpertFormID   int32 = 189
-	WingExpertFormBase int32 = 189000
-
-	WingExpertBagGridTable  int32 = 189005
-	WingExpertLeftSlotTable int32 = 189006
-	WingExpertSoftLeft      int32 = 189012
-	WingExpertSoftRight     int32 = 189013
-
-	WingExpertWealthLabel int32 = 189031
-	WingExpertStatusLabel int32 = 189032
-
-	WingExpertBtnCraft     int32 = 189041
-	WingExpertBtnDecompose int32 = 189042
-	WingExpertBtnInspect   int32 = 189044
-	WingExpertBtnUnload    int32 = 189045
-
-	wingExpertLeftPopupMenuSpec = "查看@1_取下@2"
-	wingExpertBagPopupMenuSpec  = "放入@1_查看@2"
-)
-
-func wingExpertRel(id int32) int8 {
-	return int8(id - WingExpertFormBase)
-}
-
-func isWingExpertFormResource(resourceID int32) bool {
-	return resourceID == WingExpertFormID || (resourceID >= WingExpertFormBase && resourceID < WingExpertFormBase+1000)
-}
 
 // OpenWingExpertWorkshop 打开羽翼专家界面（Form 189）
 func (s *GameSession) OpenWingExpertWorkshop(npcDef *npc.Definition) bool {
@@ -55,133 +25,16 @@ func (s *GameSession) OpenWingExpertWorkshop(npcDef *npc.Definition) bool {
 		s.wingExpertUI.npcID = 70013
 	}
 
-	closeOld := protocol.NewPacket(protocol.OpUIForm)
-	closeOld.AddShort(5)
-	closeOld.AddInt(WingExpertFormID)
-	_ = s.SendPacket(closeOld)
-
-	uiBytes := BuildWingExpertUI(forgeBagRowCount(s.player))
-	zipBytes := ZipStoredBytes("189.ui", uiBytes)
-
-	assetPkt := protocol.NewPacket(protocol.OpMapAssets)
-	assetPkt.AddByte(44)
-	assetPkt.AddByte(0)
-	assetPkt.AddBytes(zipBytes)
-	_ = s.SendPacket(assetPkt)
-
-	openPkt := protocol.NewPacket(protocol.OpUIForm)
-	openPkt.AddShort(1)
-	openPkt.AddInt(WingExpertFormID)
-	openPkt.AddByte(2)
-	openPkt.AddString(wingExpertLeftPopupMenuSpec)
-	openPkt.AddString(wingExpertBagPopupMenuSpec)
-	_ = s.SendPacket(openPkt)
-
-	_ = s.SendPacket(wingExpertPlainFlagsPacket())
+	uiBytes := ui.BuildWingExpertUI(forgeBagRowCount(s.player))
+	s.sendUIFormOpen(ui.WingExpertFormID, "189.ui", uiBytes, ui.WingExpertLeftPopupMenuSpec, ui.WingExpertBagPopupMenuSpec)
+	_ = s.SendPacket(ui.WingExpertPlainFlagsPacket())
 	s.refreshWingExpertStateInPlace()
 	return true
-}
-
-// BuildWingExpertUI 构建 Form 189 羽翼专家界面布局
-func BuildWingExpertUI(bagRows int) []byte {
-	minRows := int(DefaultBagRows)
-	maxRows := int(DefaultBagRows) + int(MaxBagExpandCount)
-	if bagRows < minRows {
-		bagRows = minRows
-	}
-	if bagRows > maxRows {
-		bagRows = maxRows
-	}
-
-	body := new(bytes.Buffer)
-	var widgetCount byte
-
-	writeUITable(body, WingExpertLeftSlotTable, wingExpertRel(WingExpertBtnInspect), wingExpertRel(WingExpertBtnCraft), uiNoNeighbor, uiNoNeighbor, 110, 28, 20, 20, []int16{20}, []int8{20}, uiFlagButton)
-	widgetCount++
-
-	writeUILabel(body, WingExpertBtnCraft, wingExpertRel(WingExpertLeftSlotTable), wingExpertRel(WingExpertBagGridTable), uiNoNeighbor, wingExpertRel(WingExpertBtnDecompose), 17, 56, 96, 22, uiFlagButton, "制作羽毛")
-	widgetCount++
-	writeUILabel(body, WingExpertBtnDecompose, wingExpertRel(WingExpertLeftSlotTable), wingExpertRel(WingExpertBagGridTable), wingExpertRel(WingExpertBtnCraft), uiNoNeighbor, 127, 56, 96, 22, uiFlagButton, "分解羽毛")
-	widgetCount++
-
-	writeUILabel(body, WingExpertWealthLabel, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 14, 86, 212, 15, uiFlagVisible, "灵气:0  储备:0")
-	widgetCount++
-	writeUILabel(body, WingExpertStatusLabel, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 14, 104, 212, 15, uiFlagVisible, "请放入精羽制作或成品羽毛分解")
-	widgetCount++
-
-	cellH := int8(20)
-	btnOffset := int16(8)
-	btnH := int16(24)
-	if bagRows >= maxRows {
-		cellH = 19
-		btnOffset = 4
-		btnH = 22
-	}
-	cols := make([]int16, forgeBagGridCols)
-	for i := range cols {
-		cols[i] = 20
-	}
-	rows := make([]int8, bagRows)
-	for i := range rows {
-		rows[i] = cellH
-	}
-	gridY := int16(126)
-	gridH := int16(bagRows) * int16(cellH)
-	btnY := gridY + gridH + btnOffset
-	writeUITable(body, WingExpertBagGridTable, wingExpertRel(WingExpertBtnCraft), wingExpertRel(WingExpertBtnInspect), uiNoNeighbor, uiNoNeighbor, 30, gridY, 180, gridH, cols, rows, uiFlagButton)
-	widgetCount++
-
-	writeUILabel(body, WingExpertBtnInspect, wingExpertRel(WingExpertBagGridTable), wingExpertRel(WingExpertLeftSlotTable), wingExpertRel(WingExpertBtnUnload), wingExpertRel(WingExpertBtnUnload), 17, btnY, 84, btnH, uiFlagButton, "查看属性")
-	widgetCount++
-	writeUILabel(body, WingExpertBtnUnload, wingExpertRel(WingExpertBagGridTable), wingExpertRel(WingExpertLeftSlotTable), wingExpertRel(WingExpertBtnInspect), wingExpertRel(WingExpertBtnInspect), 140, btnY, 84, btnH, uiFlagButton, "取下物品")
-	widgetCount++
-
-	writeUILabel(body, WingExpertSoftLeft, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 0, SkillSoftKeyY, 45, 20, uiFlagVisible, "")
-	widgetCount++
-	writeUILabel(body, WingExpertSoftRight, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, uiNoNeighbor, 195, SkillSoftKeyY, 45, 20, uiFlagVisible, "")
-	widgetCount++
-
-	out := new(bytes.Buffer)
-	writeUIFormHeader(out, WingExpertFormBase, 1, SkillFormWidth, SkillFormHeight, wingExpertRel(WingExpertBagGridTable), wingExpertRel(WingExpertSoftLeft), wingExpertRel(WingExpertSoftRight), SkillThemedCmd, widgetCount)
-	_, _ = out.Write(body.Bytes())
-	return out.Bytes()
-}
-
-func wingExpertPlainFlagsPacket() *protocol.Packet {
-	plainLabels := []int32{
-		WingExpertWealthLabel,
-		WingExpertStatusLabel,
-	}
-
-	pkt := protocol.NewPacket(protocol.OpUIForm)
-	pkt.AddShort(2)
-	pkt.AddInt(WingExpertFormID)
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	pkt.AddByte(int8(len(plainLabels)))
-	for _, id := range plainLabels {
-		pkt.AddInt(id)
-		pkt.AddInt(skillPlainTextFlag)
-		pkt.AddInt(1)
-	}
-	pkt.AddByte(0)
-	pkt.AddByte(0)
-	return pkt
 }
 
 func (s *GameSession) sendWingExpertNotice(msg string) {
 	s.SendSystemNotice(msg)
 	s.SendFloatingNotice(msg)
-}
-
-func (s *GameSession) sendWingExpertText(widgetID int32, text string) {
-	pkt := protocol.NewPacket(protocol.OpUITextInjector)
-	pkt.AddByte(0)
-	pkt.AddInt(widgetID)
-	pkt.AddShort(1)
-	pkt.AddString(text)
-	_ = s.SendPacket(pkt)
 }
 
 func (s *GameSession) findWingExpertLeftItem() *Item {
@@ -206,7 +59,7 @@ func (s *GameSession) refreshWingExpertStateInPlace() {
 		s.wingExpertUI.leftID = 0
 	}
 
-	s.sendWingExpertText(WingExpertFormBase, "羽翼专家_@_@返回")
+	s.sendUIText(ui.WingExpertFormBase, "羽翼专家_@操作_@返回")
 
 	leftSpec := "&"
 	if leftItem != nil {
@@ -216,10 +69,10 @@ func (s *GameSession) refreshWingExpertStateInPlace() {
 		}
 		leftSpec = fmt.Sprintf("#%d@%d@0@%d", uint32(leftItem.TemplateID), badge, leftItem.InstanceID)
 	}
-	s.sendWingExpertText(WingExpertLeftSlotTable, leftSpec)
+	s.sendUIText(ui.WingExpertLeftSlotTable, leftSpec)
 
 	wealthText := fmt.Sprintf("9灵气:%d  储备:%d", s.player.Wealth.Aura, s.player.GetReserveCoins())
-	s.sendWingExpertText(WingExpertWealthLabel, wealthText)
+	s.sendUIText(ui.WingExpertWealthLabel, wealthText)
 
 	statusText := "9请放入精羽制作或成品羽毛分解"
 	if leftItem != nil {
@@ -237,7 +90,7 @@ func (s *GameSession) refreshWingExpertStateInPlace() {
 			statusText = fmt.Sprintf("%d%s  分解返还灵气 +%d", forgeTitleColorDigit(leftItem.Quality), leftItem.Name, refund)
 		}
 	}
-	s.sendWingExpertText(WingExpertStatusLabel, statusText)
+	s.sendUIText(ui.WingExpertStatusLabel, statusText)
 
 	grid := s.buildForgeBagGridCells()
 	cells := make([]string, len(grid))
@@ -259,17 +112,13 @@ func (s *GameSession) refreshWingExpertStateInPlace() {
 		}
 		cells[i] = fmt.Sprintf("#%d@%d@1@%d", uint32(cProto), badge, it.InstanceID)
 	}
-	s.sendWingExpertText(WingExpertBagGridTable, strings.Join(cells, "_@"))
+	s.sendUIText(ui.WingExpertBagGridTable, strings.Join(cells, "_@"))
 }
 
 func (s *GameSession) closeWingExpertPage() {
 	s.wingExpertUI.close()
 	s.clearSilverFallbackConfirm()
-
-	closePkt := protocol.NewPacket(protocol.OpUIForm)
-	closePkt.AddShort(5)
-	closePkt.AddInt(WingExpertFormID)
-	_ = s.SendPacket(closePkt)
+	s.sendUIFormClose(ui.WingExpertFormID)
 }
 
 func (s *GameSession) wingExpertInspectTarget() {
@@ -306,24 +155,34 @@ func (s *GameSession) handleWingExpertUIForm(pkt *protocol.Packet, subCmd, resou
 		s.wingExpertUI.pageOpen = true
 	}
 
-	if resourceID == WingExpertSoftRight || resourceID == SkillSoftRight {
+	if resourceID == ui.WingExpertSoftRight || resourceID == ui.SkillSoftRight {
 		s.closeWingExpertPage()
 		return
 	}
 
 	switch resourceID {
-	case WingExpertBagGridTable:
+	case ui.WingExpertBagGridTable:
 		s.handleWingExpertBagCellClick(pkt, extra)
-	case WingExpertLeftSlotTable:
+	case ui.WingExpertLeftSlotTable:
 		s.handleWingExpertLeftBoxClick(pkt, extra)
-	case WingExpertBtnCraft:
+	case ui.WingExpertBtnCraft:
 		s.wingExpertCraftFeather()
-	case WingExpertBtnDecompose:
+	case ui.WingExpertBtnDecompose:
 		s.wingExpertDecomposeFeather()
-	case WingExpertBtnInspect:
+	case ui.WingExpertSoftLeft:
+		leftItem := s.findWingExpertLeftItem()
+		if leftItem != nil && config.IsFeatherTemplateID(leftItem.TemplateID) {
+			s.wingExpertCraftFeather()
+		} else if leftItem != nil && config.IsCraftedFeatherTemplateID(leftItem.TemplateID) {
+			s.wingExpertDecomposeFeather()
+		} else {
+			s.sendWingExpertNotice("请先从下方背包放入精羽制作或成品羽毛分解")
+			s.refreshWingExpertStateInPlace()
+		}
+	case ui.WingExpertBtnInspect:
 		s.clearSilverFallbackConfirm()
 		s.wingExpertInspectTarget()
-	case WingExpertBtnUnload:
+	case ui.WingExpertBtnUnload:
 		s.clearSilverFallbackConfirm()
 		s.wingExpertUI.leftID = 0
 		s.wingExpertUI.inspectID = 0

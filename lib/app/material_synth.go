@@ -742,8 +742,12 @@ func (s *GameSession) handleMaterialDecomp(pkt *protocol.Packet) {
 		return
 	}
 
-	if decompCount > srcItem.Count {
-		decompCount = srcItem.Count
+	srcTemplateID := srcItem.TemplateID
+	srcName := srcItem.Name
+	isBind := srcItem.IsBind
+	totalAvailable := s.player.CountSynthMaterials(srcTemplateID, true, isBind)
+	if decompCount > totalAvailable {
+		decompCount = totalAvailable
 	}
 	if decompCount <= 0 {
 		s.sendSynthPacket(synthSubCmdClear)
@@ -751,8 +755,6 @@ func (s *GameSession) handleMaterialDecomp(pkt *protocol.Packet) {
 		return
 	}
 
-	srcTemplateID := srcItem.TemplateID
-	isBind := srcItem.IsBind
 	outCount := decompCount * 3
 
 	if !canFitSynthAfterConsume(s.player, itemUID, srcTemplateID, prevID, true, isBind, decompCount, outCount) {
@@ -788,7 +790,12 @@ func (s *GameSession) handleMaterialDecomp(pkt *protocol.Packet) {
 
 	_ = s.SavePlayer()
 	s.sendSynthPacket(synthSubCmdClear)
-	s.SendNotice(fmt.Sprintf("分解成功！获得【%s】x%d", prevName, outCount))
+	remainSrc := s.player.CountSynthMaterials(srcTemplateID, true, isBind)
+	if remainSrc > 0 {
+		s.SendNotice(fmt.Sprintf("分解成功！消耗【%s】x%d，获得【%s】x%d（背包内剩余%s %d）", srcName, decompCount, prevName, outCount, srcName, remainSrc))
+	} else {
+		s.SendNotice(fmt.Sprintf("分解成功！获得【%s】x%d", prevName, outCount))
+	}
 }
 
 // canFitSynthAfterConsume 检查消耗源材料后目标容器是否有足够空间容纳产物

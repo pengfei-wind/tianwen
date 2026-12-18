@@ -11,20 +11,26 @@ import (
 	"tw_wind/lib/protocol"
 )
 
-// sendItemSyncPacket 发送单件物品同步包（OpCode 1008 SubCmd 1）
-// slot > 0 归入已穿装备栏 (ax.b)，slot == 0 归入背包 (ax.a)；gridSlot 为网格索引（背包 0..79，材料背包 80..139）
-func (s *GameSession) sendItemSyncPacket(item *Item, slot int8, gridSlot int16) {
+// buildItemSyncPacket 构建物品同步包（OpCode 1008）
+// subCmd 为 1 时同步到背包或装备栏，为 15 时追加到商店回购列表
+func (s *GameSession) buildItemSyncPacket(subCmd int8, item *Item, slot int8, gridSlot int16, priceOverride int32, bindOverride *bool) *protocol.Packet {
 	if s.player == nil || item == nil {
-		return
+		return nil
 	}
-	isEquip := item.Type == ItemTypeEquip || item.Slot != EquipSlotNone
+	isEquip := isEquipmentItem(item)
 	shortDur := item.Durability
 	shortMaxDur := item.MaxDurability
-	protoID := config.ClientPrototypeID(item.TemplateID, item.Quality)
+	protoID := config.ClientPrototypeID(item.TemplateID, effectiveEquipQuality(item))
 	identifiedShort := int16(0)
 	levelByte := int8(0)
 	ucMonopoly := int16(0)
 	if isEquip {
+		if shortMaxDur <= 0 {
+			shortMaxDur = 100
+		}
+		if shortDur <= 0 {
+			shortDur = shortMaxDur
+		}
 		if item.IsIdentified {
 			identifiedShort = 1
 		}
@@ -39,7 +45,7 @@ func (s *GameSession) sendItemSyncPacket(item *Item, slot int8, gridSlot int16) 
 		shortDur = 1
 		shortMaxDur = 1
 		protoID = item.TemplateID
-		ucMonopoly = 0
+		ucMonopoly = itemMonopolySkipAutoSell
 	} else {
 		cnt := item.Count
 		if cnt <= 0 {
@@ -58,13 +64,30 @@ func (s *GameSession) sendItemSyncPacket(item *Item, slot int8, gridSlot int16) 
 		shortDur = int16(cnt)
 		shortMaxDur = int16(maxStack)
 		protoID = config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(item.TemplateID))
+		ucMonopoly = itemMonopolySkipAutoSell
 		if maxStack > 1 {
-			ucMonopoly = 0x80
+			ucMonopoly |= itemMonopolyStackable
 		}
 	}
 
+	isBound := item.IsBind
+	if bindOverride != nil {
+		isBound = *bindOverride
+	}
+	bindInt := int32(0)
+	boundByte := int8(0)
+	if isBound {
+		bindInt = 3
+		boundByte = 1
+	}
+
+	priceVal := priceOverride
+	if priceVal < 0 {
+		priceVal = ResolveItemBasePrice(item)
+	}
+
 	pkt := protocol.NewPacket(protocol.OpInventorySync)
-	pkt.AddByte(1)                     // SubCmd 1
+	pkt.AddByte(subCmd)                // 1:背包/装备同步, 15:商店回购列表
 	pkt.AddInt(int32(item.InstanceID)) // 物品实例 ID
 	pkt.AddInt(s.player.CharID)
 	pkt.AddShort(shortDur)        // 装备耐久 / 道具堆叠数量
@@ -72,15 +95,11 @@ func (s *GameSession) sendItemSyncPacket(item *Item, slot int8, gridSlot int16) 
 	pkt.AddByte(slot)             // 0:背包格, 1..17:已穿装备槽
 	pkt.AddShort(gridSlot)        // 网格索引（背包 0..79，材料背包 80..139）
 	pkt.AddShort(identifiedShort) // 0:未鉴定, 非0:已鉴定
-	bindInt := int32(0)
-	if item.IsBind {
-		bindInt = 3
-	}
-	pkt.AddInt(bindInt) // 绑定状态（0未绑定，3已绑定）
-	pkt.AddInt(int32(item.RequiredLevel))
+	pkt.AddInt(bindInt)           // 绑定状态（0未绑定，3已绑定）
+	pkt.AddInt(priceVal)          // 基准价格（SubCmd 15 时为原价回购金额）
 	pkt.AddInt(protoID)
 	pkt.AddString(item.Name)
-	pkt.AddShort(ucMonopoly) // 0x80 允许叠堆显示数量角标
+	pkt.AddShort(ucMonopoly) // 0x80 允许叠堆，0x40 跳过商店批量自动筛选
 	userRule := int16(0)
 	if !isEquip && item.Type == ItemTypeConsumable {
 		userRule = 3140
@@ -96,10 +115,6 @@ func (s *GameSession) sendItemSyncPacket(item *Item, slot int8, gridSlot int16) 
 	}
 	pkt.AddShort(userRule) // 使用规则（红蓝药 3140 战内外通用，修为灵气类 1140 仅战外背包可用）
 	pkt.AddByte(levelByte) // 悬浮框需求等级 (uint8)
-	boundByte := int8(0)
-	if item.IsBind {
-		boundByte = 1
-	}
 	pkt.AddByte(boundByte)
 	reqPro := int32(0)
 	if isEquip {
@@ -116,7 +131,16 @@ func (s *GameSession) sendItemSyncPacket(item *Item, slot int8, gridSlot int16) 
 	pkt.AddByte(0)
 	pkt.AddInt(0)
 	pkt.AddInt(0)
-	_ = s.SendPacket(pkt)
+	return pkt
+}
+
+// sendItemSyncPacket 发送单件物品同步包（OpCode 1008 SubCmd 1）
+// slot > 0 归入已穿装备栏 (ax.b)，slot == 0 归入背包 (ax.a)；gridSlot 为网格索引（背包 0..79，材料背包 80..139）
+func (s *GameSession) sendItemSyncPacket(item *Item, slot int8, gridSlot int16) {
+	pkt := s.buildItemSyncPacket(1, item, slot, gridSlot, -1, nil)
+	if pkt != nil {
+		_ = s.SendPacket(pkt)
+	}
 }
 
 // sendPlayerEquips 下发已穿装备、随身背包与材料背包物品（OpCode 1008 SubCmd 1）
@@ -295,7 +319,7 @@ func (s *GameSession) handleInventoryAction(pkt *protocol.Packet) {
 		s.handleUnequipItem(slotVal, int64(instanceIDVal))
 
 	case 28:
-		// 客户端背包物品移动与互换（SubCmd 28: [Short 28, Int id1, Int id2, Byte 0, Short fromSlot, Short toSlot]）
+		// 客户端背包物品移动、互换与同类堆叠合并（SubCmd 28: [Short 28, Int id1, Int id2, Byte 0, Short fromSlot, Short toSlot]）
 		if len(pkt.Elements) < 6 {
 			return
 		}
@@ -304,9 +328,23 @@ func (s *GameSession) handleInventoryAction(pkt *protocol.Packet) {
 		fromSlot, _ := pkt.GetInteger(4)
 		toSlot, _ := pkt.GetInteger(5)
 
-		if s.player.MoveBagItem(int16(fromSlot), int16(toSlot), int64(id1), int64(id2)) {
+		res := s.player.MoveOrMergeBagItem(int16(fromSlot), int16(toSlot), int64(id1), int64(id2))
+		if res.OK {
+			if res.Merged {
+				if res.RemovedID > 0 {
+					rmPkt := protocol.NewPacket(protocol.OpInventoryAction)
+					rmPkt.AddShort(3)
+					rmPkt.AddInt(int32(res.RemovedID))
+					_ = s.SendPacket(rmPkt)
+				}
+				for _, entry := range res.Updated {
+					if entry.Item != nil {
+						s.sendItemSyncPacket(entry.Item, 0, entry.GridSlot)
+					}
+				}
+			}
 			_ = s.SavePlayer()
-			log.Printf("[inv] 玩家 %s 移动物品: slot %d (%d) -> slot %d (%d)", s.player.Name, fromSlot, id1, toSlot, id2)
+			log.Printf("[inv] 玩家 %s 移动物品: slot %d (%d) -> slot %d (%d) merged=%v", s.player.Name, fromSlot, id1, toSlot, id2, res.Merged)
 		}
 
 	case 10:
@@ -1057,11 +1095,11 @@ func (s *GameSession) sendBagCapacityAndWealthSync() {
 	pkt.AddInt(9)
 	pkt.AddInt(int32(s.player.BagExpandCode()))
 	pkt.AddInt(15)
-	pkt.AddInt(clampInt64ToInt32(s.player.Wealth.SilverCoins))
+	pkt.AddInt(clampNonNegativeInt64ToInt32(s.player.Wealth.SilverCoins))
 	pkt.AddInt(40)
-	pkt.AddInt(clampInt64ToInt32(s.player.Wealth.ReserveCoins))
+	pkt.AddInt(clampNonNegativeInt64ToInt32(s.player.Wealth.ReserveCoins))
 	pkt.AddInt(17)
-	pkt.AddInt(s.player.Wealth.ImmortalCrystals)
+	pkt.AddInt(clampNonNegativeInt64ToInt32(int64(s.player.Wealth.ImmortalCrystals)))
 	_ = s.SendPacket(pkt)
 }
 
@@ -1082,17 +1120,27 @@ func (s *GameSession) handleExpandBag(bagTabType int8) {
 	log.Printf("[inv] 玩家 %s 扩容%s: tab=%d cost=%d cap=%d code=%d", s.player.Name, tabName, bagTabType, cost, newCap, s.player.BagExpandCode())
 }
 
-// handleOrganizeBag 整理背包并将物品靠后排列（OpCode 1009 SubCmd 56）
+// handleOrganizeBag 整理背包，合并同类堆叠并将物品靠后排列（OpCode 1009 SubCmd 56）
 func (s *GameSession) handleOrganizeBag(bagTabType int8) {
 	if s.player == nil {
 		return
 	}
-	synced := s.player.OrganizeBagTab(bagTabType)
+	res := s.player.OrganizeBagTabWithResult(bagTabType)
 	_ = s.SavePlayer()
 
-	for _, entry := range synced {
+	for _, rmID := range res.RemovedIDs {
+		rmPkt := protocol.NewPacket(protocol.OpInventoryAction)
+		rmPkt.AddShort(3)
+		rmPkt.AddInt(int32(rmID))
+		_ = s.SendPacket(rmPkt)
+	}
+
+	for _, entry := range res.Synced {
 		if entry.Item == nil {
 			continue
+		}
+		if res.UpdatedIDs[entry.Item.InstanceID] {
+			s.sendItemSyncPacket(entry.Item, 0, entry.GridSlot)
 		}
 		rspPkt := protocol.NewPacket(protocol.OpInventoryAction)
 		rspPkt.AddShort(56)
@@ -1100,11 +1148,7 @@ func (s *GameSession) handleOrganizeBag(bagTabType int8) {
 		rspPkt.AddShort(entry.GridSlot)
 		_ = s.SendPacket(rspPkt)
 	}
-	log.Printf("[inv] 玩家 %s 整理背包 tab=%d count=%d", s.player.Name, bagTabType, len(synced))
-}
-
-func formatItemFallback(item *Item) string {
-	return formatItemFallbackForViewer(item, 0)
+	log.Printf("[inv] 玩家 %s 整理背包 tab=%d count=%d merged_removed=%d", s.player.Name, bagTabType, len(res.Synced), len(res.RemovedIDs))
 }
 
 func formatItemFallbackForViewer(item *Item, viewerSect int8) string {

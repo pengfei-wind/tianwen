@@ -1960,6 +1960,12 @@ func (p *Player) FormatItemDetailSnapshotByInstanceID(id int64, viewerSect int8)
 		p.Storage.mu.RUnlock()
 	}
 
+	if entry, ok := p.FindShopBuyback(id); ok && entry != nil && entry.Item != nil {
+		protoID, desc := formatItemDetailSnapshot(entry.Item, viewerSect)
+		reqSect := resolveItemRequiredSect(entry.Item)
+		return protoID, desc, reqSect, true
+	}
+
 	if protoID, desc, ok := p.findInlaidFeatherDetailByInstanceID(id); ok {
 		return protoID, desc, 0, true
 	}

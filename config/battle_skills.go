@@ -1,85 +1,5 @@
 package config
 
-import (
-	"math"
-	"math/rand"
-)
-
-var skillRandFloat = rand.Float64
-
-// SetSkillRandFloatForTest 替换技能随机源并返回恢复函数，供单元测试使用
-func SetSkillRandFloatForTest(fn func() float64) func() {
-	prev := skillRandFloat
-	if fn != nil {
-		skillRandFloat = fn
-	} else {
-		skillRandFloat = rand.Float64
-	}
-	return func() {
-		skillRandFloat = prev
-	}
-}
-
-// BattleStats 技能结算用的单位战斗属性
-type BattleStats struct {
-	ID               int32 // 参战单位编号
-	Level            int32
-	HP               int32
-	MaxHP            int32
-	MP               int32
-	MaxMP            int32
-	PhysicalAttack   int32
-	MagicalAttack    int32
-	PhysicalDefense  int32
-	MagicalDefense   int32
-	CritRate         float64 // 暴击几率（0.0~1.0）
-	CritResist       float64 // 免爆几率（0.0~1.0）
-	DodgeRate        float64 // 闪避几率（0.0~1.0）
-	DamageBonus      float64 // 附加伤害加成比例
-	DefenseBonus     float64 // 附加减伤比例
-	CritDamageBonus  float64 // 暴击伤害倍率加成
-	CurseResist      float64 // 诅咒控制抗性比例（0.0~1.0）
-	FlatDamage       int32   // 附加固定伤害点数
-	EnhanceBonus     float64 // 攻强增伤比例
-	EnhanceReduction float64 // 防强减伤比例
-}
-
-// EffectiveCritRate 根据暴击率与免爆率计算最终暴击几率
-func EffectiveCritRate(critRate, critResist float64) float64 {
-	eff := critRate - critResist
-	if eff < 0 {
-		return 0
-	}
-	if eff > 1 {
-		return 1
-	}
-	return eff
-}
-
-// ApplyFinalEnhanceDiff 按攻防强化差值比例调整最终伤害
-func ApplyFinalEnhanceDiff(raw, enhanceBonus, enhanceReduction float64) float64 {
-	if enhanceBonus == 0 && enhanceReduction == 0 {
-		return raw
-	}
-	mult := 1.0 + enhanceBonus - enhanceReduction
-	if mult < 0.10 {
-		mult = 0.10
-	}
-	return raw * mult
-}
-
-// SkillHitResult 单次技能对单个目标的结算结果
-type SkillHitResult struct {
-	TargetID   int32
-	Amount     int32 // 伤害量或恢复量
-	IsHeal     bool
-	IsCrit     bool
-	IsDodged   bool
-	RemainHP   int32
-	RemainMP   int32
-	TargetDead bool
-}
-
 // SkillActionPlan 一次技能施放生成的动作指令与多目标命中结果
 type SkillActionPlan struct {
 	SkillID        int32 // 客户端技能 ID
@@ -94,144 +14,14 @@ type SkillActionPlan struct {
 
 // CalculateSingleHit 计算技能对单个目标的伤害或恢复结果
 func (s *SkillLogic) CalculateSingleHit(caster, target BattleStats, skillLevel int32) SkillHitResult {
-	res := SkillHitResult{
-		TargetID: target.ID,
-		RemainHP: target.HP,
-		RemainMP: target.MP,
-	}
-
-	if skillLevel < 1 {
-		skillLevel = 1
-	}
-
-	f := s.Formula
-
-	if f.EffectType == 0 {
-		return res
-	}
-
-	if f.EffectType == EffectTypeHealHP || f.EffectType == EffectTypeHealMP {
-		res.IsHeal = true
-		atk := float64(caster.MagicalAttack)
-		raw := float64(f.BaseAmount) + atk*f.AttackRate + float64(f.LevelScaling*(skillLevel-1))
-		if f.Variance > 0 {
-			factor := 1.0 - f.Variance + skillRandFloat()*(2*f.Variance)
-			raw *= factor
+	if s == nil {
+		return SkillHitResult{
+			TargetID: target.ID,
+			RemainHP: target.HP,
+			RemainMP: target.MP,
 		}
-		amount := int32(math.Round(raw))
-		if amount < 1 {
-			amount = 1
-		}
-		res.Amount = amount
-		if f.EffectType == EffectTypeHealHP {
-			res.RemainHP = target.HP + amount
-			if target.MaxHP > 0 && res.RemainHP > target.MaxHP {
-				res.RemainHP = target.MaxHP
-			}
-		} else {
-			res.RemainMP = target.MP + amount
-			if target.MaxMP > 0 && res.RemainMP > target.MaxMP {
-				res.RemainMP = target.MaxMP
-			}
-		}
-		return res
 	}
-
-	if target.DodgeRate > 0 && skillRandFloat() < target.DodgeRate {
-		res.IsDodged = true
-		return res
-	}
-
-	var atk, def float64
-	switch f.EffectType {
-	case EffectTypePhysicalDamage:
-		atk = float64(caster.PhysicalAttack)
-		def = float64(target.PhysicalDefense)
-	case EffectTypeMagicalDamage:
-		atk = float64(caster.MagicalAttack)
-		def = float64(target.MagicalDefense)
-	case EffectTypeTrueDamage:
-		atk = float64(caster.MagicalAttack)
-		if caster.PhysicalAttack > caster.MagicalAttack {
-			atk = float64(caster.PhysicalAttack)
-		}
-		def = 0
-	}
-
-	defRate := f.DefenseRate
-	if defRate == 0 && f.EffectType != EffectTypeTrueDamage {
-		defRate = 1.0
-	}
-	rate := f.AttackRate
-	if rate <= 0 {
-		rate = 1.0
-	}
-
-	baseDiff := atk - def*defRate
-	if baseDiff < 0 {
-		baseDiff = 0
-	}
-	flatDamage := float64(f.BaseAmount) + float64(f.LevelScaling*(skillLevel-1)) + float64(caster.FlatDamage)
-	raw := (baseDiff + flatDamage) * rate
-
-	minFloor := (float64(f.BaseAmount)*0.20 + float64(skillLevel)*5.0) * rate
-	if minFloor < 1.0 {
-		minFloor = 1.0
-	}
-	if raw < minFloor {
-		raw = minFloor
-	}
-
-	if f.Variance > 0 {
-		factor := 1.0 - f.Variance + skillRandFloat()*(2*f.Variance)
-		raw *= factor
-	}
-
-	effCrit := EffectiveCritRate(caster.CritRate, target.CritResist)
-	if f.CanCrit && effCrit > 0 && skillRandFloat() < effCrit {
-		res.IsCrit = true
-		mult := f.CritMultiplier
-		if mult <= 1.0 {
-			mult = 1.5
-		}
-		if caster.CritDamageBonus > 0 {
-			mult += caster.CritDamageBonus
-		}
-		raw *= mult
-	}
-
-	if caster.DamageBonus != 0 {
-		mult := 1.0 + caster.DamageBonus
-		if mult < 0.10 {
-			mult = 0.10
-		}
-		raw *= mult
-	}
-
-	if target.DefenseBonus > 0 {
-		reduce := target.DefenseBonus
-		if reduce > 0.80 {
-			reduce = 0.80
-		}
-		raw *= (1.0 - reduce)
-	}
-
-	raw = ApplyFinalEnhanceDiff(raw, caster.EnhanceBonus, target.EnhanceReduction)
-
-	dmg := int32(math.Round(raw))
-	if dmg < 1 {
-		dmg = 1
-	}
-
-	res.Amount = dmg
-	if dmg >= target.HP {
-		res.RemainHP = 0
-		res.TargetDead = true
-	} else {
-		res.RemainHP = target.HP - dmg
-	}
-
-	return res
+	return ResolveDamageHit(caster, target, SkillHitSpec(s.Formula, skillLevel))
 }
 
 // ClientAttackerEffect 返回下发客户端的施法者动作码，冲刺技能个位保持为 2
@@ -373,14 +163,12 @@ func registerKunlunBattleSkills() {
 		CostMP:     20,
 		Element:    "火",
 		Formula: SkillFormula{
-			EffectType:     EffectTypeMagicalDamage,
-			BaseAmount:     260,
-			AttackRate:     1.40,
-			LevelScaling:   25,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.60,
-			DefenseRate:    0.90,
+			EffectType:   EffectTypeMagicalDamage,
+			BaseAmount:   260,
+			AttackRate:   1.40,
+			LevelScaling: 25,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -398,14 +186,12 @@ func registerKunlunBattleSkills() {
 		AutoCastWithoutTarget: false,
 		Element:               "火",
 		Formula: SkillFormula{
-			EffectType:     EffectTypeMagicalDamage,
-			BaseAmount:     180,
-			AttackRate:     1.05,
-			LevelScaling:   18,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.50,
-			DefenseRate:    0.85,
+			EffectType:   EffectTypeMagicalDamage,
+			BaseAmount:   180,
+			AttackRate:   1.05,
+			LevelScaling: 18,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -449,14 +235,12 @@ func registerKunlunBattleSkills() {
 		AutoCastWithoutTarget: false,
 		Element:               "火",
 		Formula: SkillFormula{
-			EffectType:     EffectTypeMagicalDamage,
-			BaseAmount:     150,
-			AttackRate:     0.90,
-			LevelScaling:   15,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.50,
-			DefenseRate:    0.85,
+			EffectType:   EffectTypeMagicalDamage,
+			BaseAmount:   150,
+			AttackRate:   0.90,
+			LevelScaling: 15,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -472,14 +256,12 @@ func registerKunlunBattleSkills() {
 		CostMP:     18,
 		Element:    "火",
 		Formula: SkillFormula{
-			EffectType:     EffectTypeMagicalDamage,
-			BaseAmount:     230,
-			AttackRate:     1.30,
-			LevelScaling:   22,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.65,
-			DefenseRate:    0.80,
+			EffectType:   EffectTypeMagicalDamage,
+			BaseAmount:   230,
+			AttackRate:   1.30,
+			LevelScaling: 22,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -556,14 +338,12 @@ func registerKunlunBattleSkills() {
 		CostMP:      25,
 		Element:     "雷",
 		Formula: SkillFormula{
-			EffectType:     EffectTypeMagicalDamage,
-			BaseAmount:     210,
-			AttackRate:     1.15,
-			LevelScaling:   22,
-			Variance:       0.06,
-			CanCrit:        true,
-			CritMultiplier: 1.60,
-			DefenseRate:    0.90,
+			EffectType:   EffectTypeMagicalDamage,
+			BaseAmount:   210,
+			AttackRate:   1.15,
+			LevelScaling: 22,
+			Variance:     0.06,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -579,14 +359,12 @@ func registerKunlunBattleSkills() {
 		CostMP:     20,
 		Element:    "雷",
 		Formula: SkillFormula{
-			EffectType:     EffectTypeMagicalDamage,
-			BaseAmount:     300,
-			AttackRate:     1.50,
-			LevelScaling:   30,
-			Variance:       0.06,
-			CanCrit:        true,
-			CritMultiplier: 2.00,
-			DefenseRate:    0.85,
+			EffectType:   EffectTypeMagicalDamage,
+			BaseAmount:   300,
+			AttackRate:   1.50,
+			LevelScaling: 30,
+			Variance:     0.06,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -622,14 +400,12 @@ func registerShushanBattleSkills() {
 		TargetMode: SkillTargetSingle,
 		CostMP:     15,
 		Formula: SkillFormula{
-			EffectType:     EffectTypePhysicalDamage,
-			BaseAmount:     200,
-			AttackRate:     1.30,
-			LevelScaling:   20,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.50,
-			DefenseRate:    0.90,
+			EffectType:   EffectTypePhysicalDamage,
+			BaseAmount:   200,
+			AttackRate:   1.30,
+			LevelScaling: 20,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionDash,
@@ -654,14 +430,12 @@ func registerShushanBattleSkills() {
 		},
 		CostMP: 25,
 		Formula: SkillFormula{
-			EffectType:     EffectTypePhysicalDamage,
-			BaseAmount:     160,
-			AttackRate:     1.10,
-			LevelScaling:   16,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.55,
-			DefenseRate:    0.85,
+			EffectType:   EffectTypePhysicalDamage,
+			BaseAmount:   160,
+			AttackRate:   1.10,
+			LevelScaling: 16,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -677,14 +451,12 @@ func registerShushanBattleSkills() {
 		TargetCount: 3,
 		CostMP:      20,
 		Formula: SkillFormula{
-			EffectType:     EffectTypePhysicalDamage,
-			BaseAmount:     185,
-			AttackRate:     1.20,
-			LevelScaling:   18,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.50,
-			DefenseRate:    0.90,
+			EffectType:   EffectTypePhysicalDamage,
+			BaseAmount:   185,
+			AttackRate:   1.20,
+			LevelScaling: 18,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -748,14 +520,12 @@ func registerShushanBattleSkills() {
 		TargetMode: SkillTargetSingle,
 		CostMP:     20,
 		Formula: SkillFormula{
-			EffectType:     EffectTypePhysicalDamage,
-			BaseAmount:     290,
-			AttackRate:     1.55,
-			LevelScaling:   28,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.70,
-			DefenseRate:    0.80,
+			EffectType:   EffectTypePhysicalDamage,
+			BaseAmount:   290,
+			AttackRate:   1.55,
+			LevelScaling: 28,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionDash,
@@ -789,14 +559,12 @@ func registerShushanBattleSkills() {
 		TargetCount: 4,
 		CostMP:      22,
 		Formula: SkillFormula{
-			EffectType:     EffectTypePhysicalDamage,
-			BaseAmount:     195,
-			AttackRate:     1.22,
-			LevelScaling:   20,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.60,
-			DefenseRate:    0.88,
+			EffectType:   EffectTypePhysicalDamage,
+			BaseAmount:   195,
+			AttackRate:   1.22,
+			LevelScaling: 20,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -870,14 +638,12 @@ func registerPenglaiBattleSkills() {
 		TargetCount: 5,
 		CostMP:      20,
 		Formula: SkillFormula{
-			EffectType:     EffectTypeMagicalDamage,
-			BaseAmount:     240,
-			AttackRate:     1.30,
-			LevelScaling:   22,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.50,
-			DefenseRate:    0.90,
+			EffectType:   EffectTypeMagicalDamage,
+			BaseAmount:   240,
+			AttackRate:   1.30,
+			LevelScaling: 22,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -1005,14 +771,12 @@ func registerPenglaiBattleSkills() {
 		TargetMode: SkillTargetSingle,
 		CostMP:     18,
 		Formula: SkillFormula{
-			EffectType:     EffectTypeMagicalDamage,
-			BaseAmount:     190,
-			AttackRate:     1.15,
-			LevelScaling:   20,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.50,
-			DefenseRate:    0.90,
+			EffectType:   EffectTypeMagicalDamage,
+			BaseAmount:   190,
+			AttackRate:   1.15,
+			LevelScaling: 20,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -1083,14 +847,12 @@ func registerWushuangBattleSkills() {
 		TargetMode: SkillTargetSingle,
 		CostMP:     15,
 		Formula: SkillFormula{
-			EffectType:     EffectTypePhysicalDamage,
-			BaseAmount:     280,
-			AttackRate:     1.45,
-			LevelScaling:   26,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.65,
-			DefenseRate:    0.85,
+			EffectType:   EffectTypePhysicalDamage,
+			BaseAmount:   280,
+			AttackRate:   1.45,
+			LevelScaling: 26,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionDash,
@@ -1106,14 +868,12 @@ func registerWushuangBattleSkills() {
 		TargetCount: 3,
 		CostMP:      22,
 		Formula: SkillFormula{
-			EffectType:     EffectTypePhysicalDamage,
-			BaseAmount:     200,
-			AttackRate:     1.20,
-			LevelScaling:   20,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.55,
-			DefenseRate:    0.90,
+			EffectType:   EffectTypePhysicalDamage,
+			BaseAmount:   200,
+			AttackRate:   1.20,
+			LevelScaling: 20,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -1129,14 +889,12 @@ func registerWushuangBattleSkills() {
 		TargetCount: 1,
 		CostMP:      20,
 		Formula: SkillFormula{
-			EffectType:     EffectTypePhysicalDamage,
-			BaseAmount:     190,
-			AttackRate:     1.15,
-			LevelScaling:   18,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.50,
-			DefenseRate:    0.85,
+			EffectType:   EffectTypePhysicalDamage,
+			BaseAmount:   190,
+			AttackRate:   1.15,
+			LevelScaling: 18,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionDash,
@@ -1169,14 +927,12 @@ func registerWushuangBattleSkills() {
 		TargetMode: SkillTargetSingle,
 		CostMP:     18,
 		Formula: SkillFormula{
-			EffectType:     EffectTypePhysicalDamage,
-			BaseAmount:     260,
-			AttackRate:     1.50,
-			LevelScaling:   25,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.80,
-			DefenseRate:    0.80,
+			EffectType:   EffectTypePhysicalDamage,
+			BaseAmount:   260,
+			AttackRate:   1.50,
+			LevelScaling: 25,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionDash,
@@ -1192,14 +948,12 @@ func registerWushuangBattleSkills() {
 		TargetCount: 5,
 		CostMP:      25,
 		Formula: SkillFormula{
-			EffectType:     EffectTypePhysicalDamage,
-			BaseAmount:     170,
-			AttackRate:     1.05,
-			LevelScaling:   16,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.50,
-			DefenseRate:    0.90,
+			EffectType:   EffectTypePhysicalDamage,
+			BaseAmount:   170,
+			AttackRate:   1.05,
+			LevelScaling: 16,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -1234,14 +988,12 @@ func registerBiyunBattleSkills() {
 		TargetMode: SkillTargetSingle,
 		CostMP:     15,
 		Formula: SkillFormula{
-			EffectType:     EffectTypePhysicalDamage,
-			BaseAmount:     210,
-			AttackRate:     1.35,
-			LevelScaling:   22,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.70,
-			DefenseRate:    0.85,
+			EffectType:   EffectTypePhysicalDamage,
+			BaseAmount:   210,
+			AttackRate:   1.35,
+			LevelScaling: 22,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionDash,
@@ -1257,14 +1009,12 @@ func registerBiyunBattleSkills() {
 		TargetCount: 4,
 		CostMP:      20,
 		Formula: SkillFormula{
-			EffectType:     EffectTypePhysicalDamage,
-			BaseAmount:     150,
-			AttackRate:     1.00,
-			LevelScaling:   15,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.50,
-			DefenseRate:    0.90,
+			EffectType:   EffectTypePhysicalDamage,
+			BaseAmount:   150,
+			AttackRate:   1.00,
+			LevelScaling: 15,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -1297,14 +1047,12 @@ func registerBiyunBattleSkills() {
 		TargetMode: SkillTargetSingle,
 		CostMP:     22,
 		Formula: SkillFormula{
-			EffectType:     EffectTypePhysicalDamage,
-			BaseAmount:     240,
-			AttackRate:     1.35,
-			LevelScaling:   25,
-			Variance:       0.04,
-			CanCrit:        true,
-			CritMultiplier: 1.80,
-			DefenseRate:    0.85,
+			EffectType:   EffectTypePhysicalDamage,
+			BaseAmount:   240,
+			AttackRate:   1.35,
+			LevelScaling: 25,
+			Variance:     0.04,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:     SkillMotionCast,
@@ -1321,14 +1069,12 @@ func registerBiyunBattleSkills() {
 		TargetCount: 3,
 		CostMP:      20,
 		Formula: SkillFormula{
-			EffectType:     EffectTypePhysicalDamage,
-			BaseAmount:     180,
-			AttackRate:     1.10,
-			LevelScaling:   18,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.50,
-			DefenseRate:    0.90,
+			EffectType:   EffectTypePhysicalDamage,
+			BaseAmount:   180,
+			AttackRate:   1.10,
+			LevelScaling: 18,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionDash,
@@ -1344,14 +1090,12 @@ func registerBiyunBattleSkills() {
 		TargetCount: 5,
 		CostMP:      25,
 		Formula: SkillFormula{
-			EffectType:     EffectTypePhysicalDamage,
-			BaseAmount:     160,
-			AttackRate:     1.05,
-			LevelScaling:   16,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.50,
-			DefenseRate:    0.90,
+			EffectType:   EffectTypePhysicalDamage,
+			BaseAmount:   160,
+			AttackRate:   1.05,
+			LevelScaling: 16,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -1366,14 +1110,12 @@ func registerBiyunBattleSkills() {
 		TargetMode: SkillTargetSingle,
 		CostMP:     18,
 		Formula: SkillFormula{
-			EffectType:     EffectTypeMagicalDamage,
-			BaseAmount:     220,
-			AttackRate:     1.25,
-			LevelScaling:   20,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.55,
-			DefenseRate:    0.90,
+			EffectType:   EffectTypeMagicalDamage,
+			BaseAmount:   220,
+			AttackRate:   1.25,
+			LevelScaling: 20,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -1382,25 +1124,31 @@ func registerBiyunBattleSkills() {
 	})
 
 	RegisterSkillLogicByName("龙啸九天", &SkillLogic{
-		Sect:        "碧云",
-		Name:        "龙啸九天",
-		Scope:       SkillScopeEnemy,
-		TargetMode:  SkillTargetAll,
-		TargetCount: 5,
-		CostMP:      30,
+		Sect:           "碧云",
+		Name:           "龙啸九天",
+		Scope:          SkillScopeEnemy,
+		TargetEnemyPet: true,
+		TargetMode:     SkillTargetSingle,
+		TargetCount:    1,
+		CostMP:         40,
 		Formula: SkillFormula{
-			EffectType:     EffectTypePhysicalDamage,
-			BaseAmount:     230,
-			AttackRate:     1.30,
-			LevelScaling:   25,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.65,
-			DefenseRate:    0.85,
+			EffectType: 0,
+		},
+		Buff: &SkillBuffConfig{
+			TargetSelf:    false,
+			Name:          "龙啸九天状态",
+			BuffType:      BuffTypeCharm,
+			Duration:      3,
+			IsPermanent:   false,
+			DisplayText:   "魅惑",
+			DisplayVisual: 44,
+			Effects: []BuffEffectStat{
+				{EffectKey: "魅惑率", BaseValue: 0.55, LevelGrowth: 0.03, IsPercent: true},
+			},
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualGoldDragon,
+			TargetEffect: VisualHeart,
 		},
 	})
 
@@ -1417,14 +1165,12 @@ func registerBiyunBattleSkills() {
 		HitEffects:              []int32{201000, 201001},
 		BreakGuardAfterFirstHit: true,
 		Formula: SkillFormula{
-			EffectType:     EffectTypePhysicalDamage,
-			BaseAmount:     100,
-			AttackRate:     0.60,
-			LevelScaling:   15,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 2.00,
-			DefenseRate:    0.90,
+			EffectType:   EffectTypePhysicalDamage,
+			BaseAmount:   100,
+			AttackRate:   0.60,
+			LevelScaling: 15,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:     SkillMotionCast,
@@ -1440,14 +1186,12 @@ func registerBiyunBattleSkills() {
 		TargetMode: SkillTargetSingle,
 		CostMP:     20,
 		Formula: SkillFormula{
-			EffectType:     EffectTypePhysicalDamage,
-			BaseAmount:     270,
-			AttackRate:     1.45,
-			LevelScaling:   26,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.75,
-			DefenseRate:    0.85,
+			EffectType:   EffectTypePhysicalDamage,
+			BaseAmount:   270,
+			AttackRate:   1.45,
+			LevelScaling: 26,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionDash,
@@ -1502,20 +1246,25 @@ func registerBiyunBattleSkills() {
 	})
 
 	RegisterSkillLogicByName("亢龙有悔", &SkillLogic{
-		Sect:       "碧云",
-		Name:       "亢龙有悔",
-		Scope:      SkillScopeAlly,
-		TargetMode: SkillTargetSingle,
-		CostMP:     25,
+		Sect:                  "碧云",
+		Name:                  "亢龙有悔",
+		Scope:                 SkillScopeAlly,
+		TargetOwnPet:          true,
+		AutoCastWithoutTarget: true,
+		TargetMode:            SkillTargetSingle,
+		TargetCount:           1,
+		CostMP:                25,
 		Formula: SkillFormula{
-			EffectType:   EffectTypeHealHP,
-			BaseAmount:   240,
-			AttackRate:   1.10,
-			LevelScaling: 25,
+			EffectType:      EffectTypeHealHP,
+			TargetMaxHPRate: 0.30,
+			BaseAmount:      300,
+			AttackRate:      0,
+			LevelScaling:    300,
+			Variance:        0.05,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualHeal,
+			TargetEffect: VisualHalo,
 		},
 	})
 
@@ -1571,14 +1320,12 @@ func registerYingwuBattleSkills() {
 		TargetMode: SkillTargetSingle,
 		CostMP:     15,
 		Formula: SkillFormula{
-			EffectType:     EffectTypePhysicalDamage,
-			BaseAmount:     240,
-			AttackRate:     1.35,
-			LevelScaling:   24,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.65,
-			DefenseRate:    0.85,
+			EffectType:   EffectTypePhysicalDamage,
+			BaseAmount:   240,
+			AttackRate:   1.35,
+			LevelScaling: 24,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionDash,
@@ -1594,14 +1341,12 @@ func registerYingwuBattleSkills() {
 		TargetCount: 3,
 		CostMP:      20,
 		Formula: SkillFormula{
-			EffectType:     EffectTypePhysicalDamage,
-			BaseAmount:     170,
-			AttackRate:     1.10,
-			LevelScaling:   17,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.55,
-			DefenseRate:    0.90,
+			EffectType:   EffectTypePhysicalDamage,
+			BaseAmount:   170,
+			AttackRate:   1.10,
+			LevelScaling: 17,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionDash,
@@ -1616,14 +1361,12 @@ func registerYingwuBattleSkills() {
 		TargetMode: SkillTargetSingle,
 		CostMP:     18,
 		Formula: SkillFormula{
-			EffectType:     EffectTypePhysicalDamage,
-			BaseAmount:     220,
-			AttackRate:     1.30,
-			LevelScaling:   22,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.60,
-			DefenseRate:    0.88,
+			EffectType:   EffectTypePhysicalDamage,
+			BaseAmount:   220,
+			AttackRate:   1.30,
+			LevelScaling: 22,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionDash,
@@ -1675,14 +1418,12 @@ func registerYingwuBattleSkills() {
 		TargetCount: 5,
 		CostMP:      25,
 		Formula: SkillFormula{
-			EffectType:     EffectTypePhysicalDamage,
-			BaseAmount:     160,
-			AttackRate:     1.00,
-			LevelScaling:   16,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.50,
-			DefenseRate:    0.90,
+			EffectType:   EffectTypePhysicalDamage,
+			BaseAmount:   160,
+			AttackRate:   1.00,
+			LevelScaling: 16,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -1697,14 +1438,12 @@ func registerYingwuBattleSkills() {
 		TargetMode: SkillTargetSingle,
 		CostMP:     22,
 		Formula: SkillFormula{
-			EffectType:     EffectTypePhysicalDamage,
-			BaseAmount:     295,
-			AttackRate:     1.55,
-			LevelScaling:   30,
-			Variance:       0.06,
-			CanCrit:        true,
-			CritMultiplier: 1.85,
-			DefenseRate:    0.80,
+			EffectType:   EffectTypePhysicalDamage,
+			BaseAmount:   295,
+			AttackRate:   1.55,
+			LevelScaling: 30,
+			Variance:     0.06,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionDash,
@@ -1755,14 +1494,12 @@ func registerYingwuBattleSkills() {
 		TargetMode: SkillTargetSingle,
 		CostMP:     20,
 		Formula: SkillFormula{
-			EffectType:     EffectTypePhysicalDamage,
-			BaseAmount:     270,
-			AttackRate:     1.48,
-			LevelScaling:   26,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.75,
-			DefenseRate:    0.82,
+			EffectType:   EffectTypePhysicalDamage,
+			BaseAmount:   270,
+			AttackRate:   1.48,
+			LevelScaling: 26,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionDash,
@@ -1797,14 +1534,12 @@ func registerXinghunBattleSkills() {
 		TargetMode: SkillTargetSingle,
 		CostMP:     15,
 		Formula: SkillFormula{
-			EffectType:     EffectTypeMagicalDamage,
-			BaseAmount:     250,
-			AttackRate:     1.35,
-			LevelScaling:   25,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.60,
-			DefenseRate:    0.90,
+			EffectType:   EffectTypeMagicalDamage,
+			BaseAmount:   250,
+			AttackRate:   1.35,
+			LevelScaling: 25,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -1819,14 +1554,12 @@ func registerXinghunBattleSkills() {
 		TargetMode: SkillTargetSingle,
 		CostMP:     18,
 		Formula: SkillFormula{
-			EffectType:     EffectTypeMagicalDamage,
-			BaseAmount:     270,
-			AttackRate:     1.42,
-			LevelScaling:   26,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.65,
-			DefenseRate:    0.85,
+			EffectType:   EffectTypeMagicalDamage,
+			BaseAmount:   270,
+			AttackRate:   1.42,
+			LevelScaling: 26,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -1842,14 +1575,12 @@ func registerXinghunBattleSkills() {
 		TargetCount: 3,
 		CostMP:      20,
 		Formula: SkillFormula{
-			EffectType:     EffectTypeMagicalDamage,
-			BaseAmount:     190,
-			AttackRate:     1.15,
-			LevelScaling:   19,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.50,
-			DefenseRate:    0.90,
+			EffectType:   EffectTypeMagicalDamage,
+			BaseAmount:   190,
+			AttackRate:   1.15,
+			LevelScaling: 19,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -1864,14 +1595,12 @@ func registerXinghunBattleSkills() {
 		TargetMode: SkillTargetSingle,
 		CostMP:     20,
 		Formula: SkillFormula{
-			EffectType:     EffectTypeMagicalDamage,
-			BaseAmount:     220,
-			AttackRate:     1.25,
-			LevelScaling:   22,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.50,
-			DefenseRate:    0.85,
+			EffectType:   EffectTypeMagicalDamage,
+			BaseAmount:   220,
+			AttackRate:   1.25,
+			LevelScaling: 22,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -1886,14 +1615,12 @@ func registerXinghunBattleSkills() {
 		TargetMode: SkillTargetSingle,
 		CostMP:     18,
 		Formula: SkillFormula{
-			EffectType:     EffectTypeMagicalDamage,
-			BaseAmount:     180,
-			AttackRate:     1.10,
-			LevelScaling:   18,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.50,
-			DefenseRate:    0.90,
+			EffectType:   EffectTypeMagicalDamage,
+			BaseAmount:   180,
+			AttackRate:   1.10,
+			LevelScaling: 18,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -1945,14 +1672,12 @@ func registerXinghunBattleSkills() {
 		TargetCount: 4,
 		CostMP:      22,
 		Formula: SkillFormula{
-			EffectType:     EffectTypeMagicalDamage,
-			BaseAmount:     180,
-			AttackRate:     1.12,
-			LevelScaling:   18,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.50,
-			DefenseRate:    0.90,
+			EffectType:   EffectTypeMagicalDamage,
+			BaseAmount:   180,
+			AttackRate:   1.12,
+			LevelScaling: 18,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -1968,14 +1693,12 @@ func registerXinghunBattleSkills() {
 		TargetCount: 4,
 		CostMP:      20,
 		Formula: SkillFormula{
-			EffectType:     EffectTypeMagicalDamage,
-			BaseAmount:     175,
-			AttackRate:     1.10,
-			LevelScaling:   18,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.50,
-			DefenseRate:    0.90,
+			EffectType:   EffectTypeMagicalDamage,
+			BaseAmount:   175,
+			AttackRate:   1.10,
+			LevelScaling: 18,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -1991,14 +1714,12 @@ func registerXinghunBattleSkills() {
 		TargetCount: 5,
 		CostMP:      25,
 		Formula: SkillFormula{
-			EffectType:     EffectTypeMagicalDamage,
-			BaseAmount:     210,
-			AttackRate:     1.25,
-			LevelScaling:   22,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.60,
-			DefenseRate:    0.85,
+			EffectType:   EffectTypeMagicalDamage,
+			BaseAmount:   210,
+			AttackRate:   1.25,
+			LevelScaling: 22,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -2015,14 +1736,12 @@ func registerTianxuanBattleSkills() {
 		TargetMode: SkillTargetSingle,
 		CostMP:     15,
 		Formula: SkillFormula{
-			EffectType:     EffectTypeMagicalDamage,
-			BaseAmount:     230,
-			AttackRate:     1.30,
-			LevelScaling:   22,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.55,
-			DefenseRate:    0.90,
+			EffectType:   EffectTypeMagicalDamage,
+			BaseAmount:   230,
+			AttackRate:   1.30,
+			LevelScaling: 22,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -2038,14 +1757,12 @@ func registerTianxuanBattleSkills() {
 		TargetCount: 3,
 		CostMP:      20,
 		Formula: SkillFormula{
-			EffectType:     EffectTypeMagicalDamage,
-			BaseAmount:     180,
-			AttackRate:     1.15,
-			LevelScaling:   19,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.50,
-			DefenseRate:    0.90,
+			EffectType:   EffectTypeMagicalDamage,
+			BaseAmount:   180,
+			AttackRate:   1.15,
+			LevelScaling: 19,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -2061,14 +1778,12 @@ func registerTianxuanBattleSkills() {
 		TargetCount: 4,
 		CostMP:      20,
 		Formula: SkillFormula{
-			EffectType:     EffectTypeMagicalDamage,
-			BaseAmount:     165,
-			AttackRate:     1.05,
-			LevelScaling:   17,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.50,
-			DefenseRate:    0.90,
+			EffectType:   EffectTypeMagicalDamage,
+			BaseAmount:   165,
+			AttackRate:   1.05,
+			LevelScaling: 17,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -2083,14 +1798,12 @@ func registerTianxuanBattleSkills() {
 		TargetMode: SkillTargetSingle,
 		CostMP:     22,
 		Formula: SkillFormula{
-			EffectType:     EffectTypeMagicalDamage,
-			BaseAmount:     265,
-			AttackRate:     1.42,
-			LevelScaling:   26,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.65,
-			DefenseRate:    0.85,
+			EffectType:   EffectTypeMagicalDamage,
+			BaseAmount:   265,
+			AttackRate:   1.42,
+			LevelScaling: 26,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -2195,14 +1908,12 @@ func registerTianxuanBattleSkills() {
 		TargetMode: SkillTargetSingle,
 		CostMP:     18,
 		Formula: SkillFormula{
-			EffectType:     EffectTypeMagicalDamage,
-			BaseAmount:     245,
-			AttackRate:     1.35,
-			LevelScaling:   24,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.60,
-			DefenseRate:    0.88,
+			EffectType:   EffectTypeMagicalDamage,
+			BaseAmount:   245,
+			AttackRate:   1.35,
+			LevelScaling: 24,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -2237,14 +1948,12 @@ func registerTianxuanBattleSkills() {
 		TargetCount: 5,
 		CostMP:      25,
 		Formula: SkillFormula{
-			EffectType:     EffectTypeMagicalDamage,
-			BaseAmount:     195,
-			AttackRate:     1.20,
-			LevelScaling:   20,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.55,
-			DefenseRate:    0.88,
+			EffectType:   EffectTypeMagicalDamage,
+			BaseAmount:   195,
+			AttackRate:   1.20,
+			LevelScaling: 20,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -2259,14 +1968,12 @@ func registerTianxuanBattleSkills() {
 		TargetMode: SkillTargetSingle,
 		CostMP:     20,
 		Formula: SkillFormula{
-			EffectType:     EffectTypeMagicalDamage,
-			BaseAmount:     280,
-			AttackRate:     1.48,
-			LevelScaling:   28,
-			Variance:       0.05,
-			CanCrit:        true,
-			CritMultiplier: 1.70,
-			DefenseRate:    0.85,
+			EffectType:   EffectTypeMagicalDamage,
+			BaseAmount:   280,
+			AttackRate:   1.48,
+			LevelScaling: 28,
+			Variance:     0.05,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionDash,

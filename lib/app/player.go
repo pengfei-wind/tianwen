@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"tw_wind/lib/skill"
 )
 
 // MartialSoul 武魂系统，记录十三星宿槽位等级、套装档位与附体加成
@@ -118,18 +120,6 @@ func (m *Mount) GetBonusStats() CombatStats {
 	}
 	return CombatStats{}
 }
-
-// 辅助生活技能编号
-const (
-	LifeSkillFitness    int32 = 101 // 强身术：按百分比提升气血上限
-	LifeSkillMeditation int32 = 102 // 冥想术：提升法力上限点数
-	LifeSkillAlchemy    int32 = 103 // 炼药术：提高炼药品质成功率
-	LifeSkillCooking    int32 = 104 // 烹饪术：提高烹饪品质
-	LifeSkillForging    int32 = 105 // 打造术：制造高品质武器
-	LifeSkillTailoring  int32 = 106 // 裁缝术：制造高品质护具
-	LifeSkillBreathing  int32 = 107 // 调息术：每回合初回复气血
-	LifeSkillFocus      int32 = 108 // 凝神术：每回合初回复法力
-)
 
 // TitleDefinition 称号配置
 type TitleDefinition struct {
@@ -247,40 +237,6 @@ const (
 	StateBattleEnded     BattleState = 4 // 战斗结束
 )
 
-// CombatBuff 战斗持续状态
-type CombatBuff struct {
-	BuffID     int32
-	Name       string
-	Duration   int8
-	EffectType int8 // 0:控场封印, 1:属性增减, 2:持续掉血, 3:持续回血, 4:护盾减伤
-	Value      int32
-	Rate       float64
-}
-
-// CombatUnit 战场参战单位（玩家、宠物与怪物共用）
-type CombatUnit struct {
-	UnitID            int32 // 战场临时编号 (1..10)
-	EntityID          int32 // CharID 或 PetID
-	EntityType        int8  // 0:玩家, 1:宠物, 2:怪物
-	Name              string
-	Level             int8
-	IsEnemy           bool
-	Position          int16 // 阵位：我方 1-5 角色、6-10 宠物，敌方 1-10
-	HP                int32
-	MP                int32
-	SP                int16
-	Stats             CombatStats
-	IsAlive           bool
-	IsDefending       bool
-	CanCastSkill      bool
-	CanPhysicalAttack bool
-	CanUseItem        bool
-	IsConfused        bool
-	GhostCountdown    int8 // 鬼魂倒地复活剩余回合数，0 为非鬼魂或未倒地
-	Buffs             []CombatBuff
-	SkillIDs          []int32
-}
-
 // Player 玩家角色数据
 type Player struct {
 	mu sync.RWMutex `json:"-"`
@@ -338,9 +294,10 @@ type Player struct {
 	Equipment           *Inventory
 	Storage             *Inventory
 	EssenceSlot         *Inventory
-	BagExpandCount      int8 // 随身背包扩容次数 (0..3，每次 +9 格)
-	MaterialExpandCount int8 // 材料背包扩容次数 (0..5，每次 +9 格)
-	StorageExpandCount  int8 // 仓库扩容次数 (0..8，对应 18..90 格)
+	ShopBuyback         []*ShopBuybackEntry `json:"shop_buyback,omitempty"`
+	BagExpandCount      int8                // 随身背包扩容次数 (0..3，每次 +9 格)
+	MaterialExpandCount int8                // 材料背包扩容次数 (0..5，每次 +9 格)
+	StorageExpandCount  int8                // 仓库扩容次数 (0..8，对应 18..90 格)
 
 	Mounts       []*Mount
 	CurrentMount *Mount
@@ -646,11 +603,11 @@ func (p *Player) computeTotalStatsLocked() CombatStats {
 	}
 
 	// 强身术按百分比提升气血上限，冥想术按固定点数提升法力上限
-	if fitnessLvl, ok := p.LifeSkills[LifeSkillFitness]; ok && fitnessLvl > 0 {
+	if fitnessLvl, ok := p.LifeSkills[skill.LifeSkillFitness]; ok && fitnessLvl > 0 {
 		rate := float64(fitnessLvl) * 0.01
 		total.MaxHP += int32(math.Round(float64(total.MaxHP) * rate))
 	}
-	if medLvl, ok := p.LifeSkills[LifeSkillMeditation]; ok && medLvl > 0 {
+	if medLvl, ok := p.LifeSkills[skill.LifeSkillMeditation]; ok && medLvl > 0 {
 		total.MaxMP += int32(medLvl) * 20
 	}
 
@@ -711,9 +668,10 @@ func (p *Player) FormatAttributeTabStrings() []string {
 	}
 	appendNonZeroPct("物暴几率", stats.PhysCrit)
 	appendNonZeroPct("法暴几率", stats.MagCrit)
-	if stats.CritDamage > 15000 {
-		appendNonZeroPct("物暴加强", stats.CritDamage-15000)
+	if stats.CritDamage > BaseCritDamageBP {
+		appendNonZeroPct("物暴加强", stats.CritDamage-BaseCritDamageBP)
 	}
+	appendNonZeroPct("暴伤回避", stats.CritDamageResist)
 	appendNonZeroPct("攻击强化", stats.PhysDamageBonus)
 	appendNonZeroPct("法攻强化", stats.MagDamageBonus)
 	appendNonZeroPct("防御强化", stats.PhysDamageReduce)
@@ -750,36 +708,6 @@ func (p *Player) FormatAttributeTabStrings() []string {
 	return []string{tab0, tab1, tab2, tab3}
 }
 
-// ToCombatUnit 转换为战场参战单位
-func (p *Player) ToCombatUnit(unitID int32) *CombatUnit {
-	stats := p.TotalStats
-	if stats.MaxHP == 0 {
-		stats = p.GetTotalStats()
-	}
-	return &CombatUnit{
-		UnitID:            unitID,
-		EntityID:          p.CharID,
-		EntityType:        0,
-		Name:              p.Name,
-		Level:             p.Level,
-		IsEnemy:           false,
-		Position:          int16(unitID),
-		HP:                p.HP,
-		MP:                p.MP,
-		SP:                p.SP,
-		Stats:             stats,
-		IsAlive:           p.HP > 0,
-		IsDefending:       false,
-		CanCastSkill:      true,
-		CanPhysicalAttack: true,
-		CanUseItem:        true,
-		IsConfused:        false,
-		GhostCountdown:    0,
-		Buffs:             make([]CombatBuff, 0),
-		SkillIDs:          make([]int32, 0),
-	}
-}
-
 func (p *Player) GetID() int32 {
 	return p.CharID
 }
@@ -792,15 +720,42 @@ func (p *Player) GetLevel() int8 {
 	return p.Level
 }
 
+func addInt32Saturated(cur, amount int32) int32 {
+	if cur < 0 {
+		cur = 0
+	}
+	if amount <= 0 {
+		return cur
+	}
+	sum := int64(cur) + int64(amount)
+	if sum > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	return int32(sum)
+}
+
+func addInt64Saturated(cur, amount int64) int64 {
+	if cur < 0 {
+		cur = 0
+	}
+	if amount <= 0 {
+		return cur
+	}
+	if cur > math.MaxInt64-amount {
+		return math.MaxInt64
+	}
+	return cur + amount
+}
+
 func (p *Player) GetSilver() int64 {
 	return p.Wealth.SilverCoins
 }
 
 func (p *Player) AddSilver(amount int64) {
-	if amount <= 0 {
+	if p == nil || amount <= 0 {
 		return
 	}
-	p.Wealth.SilverCoins += amount
+	p.Wealth.SilverCoins = addInt64Saturated(p.Wealth.SilverCoins, amount)
 }
 
 func (p *Player) DeductSilver(amount int64) bool {
@@ -825,7 +780,19 @@ func (p *Player) AddReserveCoins(amount int64) {
 	if p == nil || amount <= 0 {
 		return
 	}
-	p.Wealth.ReserveCoins += amount
+	p.Wealth.ReserveCoins = addInt64Saturated(p.Wealth.ReserveCoins, amount)
+}
+
+// DeductReserveCoins 扣除指定数量储备金，余额不足时返回 false
+func (p *Player) DeductReserveCoins(amount int64) bool {
+	if amount <= 0 {
+		return true
+	}
+	if p == nil || p.Wealth.ReserveCoins < amount {
+		return false
+	}
+	p.Wealth.ReserveCoins -= amount
+	return true
 }
 
 // RefundCoins 按原扣款来源退回储备金与银两
@@ -834,10 +801,10 @@ func (p *Player) RefundCoins(reserveAmount, silverAmount int64) {
 		return
 	}
 	if reserveAmount > 0 {
-		p.Wealth.ReserveCoins += reserveAmount
+		p.Wealth.ReserveCoins = addInt64Saturated(p.Wealth.ReserveCoins, reserveAmount)
 	}
 	if silverAmount > 0 {
-		p.Wealth.SilverCoins += silverAmount
+		p.Wealth.SilverCoins = addInt64Saturated(p.Wealth.SilverCoins, silverAmount)
 	}
 }
 
@@ -882,10 +849,10 @@ func (p *Player) GetExp() int64 {
 }
 
 func (p *Player) AddExp(amount int64) {
-	if amount <= 0 {
+	if p == nil || amount <= 0 {
 		return
 	}
-	p.Exp += amount
+	p.Exp = addInt64Saturated(p.Exp, amount)
 }
 
 func (p *Player) GetPosition() (int32, int16, int16) {
@@ -893,14 +860,17 @@ func (p *Player) GetPosition() (int32, int16, int16) {
 }
 
 func (p *Player) GetCrystals() int32 {
+	if p == nil || p.Wealth.ImmortalCrystals < 0 {
+		return 0
+	}
 	return p.Wealth.ImmortalCrystals
 }
 
 func (p *Player) AddCrystals(amount int32) {
-	if amount <= 0 {
+	if p == nil || amount <= 0 {
 		return
 	}
-	p.Wealth.ImmortalCrystals += amount
+	p.Wealth.ImmortalCrystals = addInt32Saturated(p.Wealth.ImmortalCrystals, amount)
 }
 
 func (p *Player) DeductCrystals(amount int32) bool {
@@ -919,10 +889,10 @@ func (p *Player) GetTongBao() int32 {
 }
 
 func (p *Player) AddTongBao(amount int32) {
-	if amount <= 0 {
+	if p == nil || amount <= 0 {
 		return
 	}
-	p.Wealth.TongBao += amount
+	p.Wealth.TongBao = addInt32Saturated(p.Wealth.TongBao, amount)
 }
 
 func (p *Player) DeductTongBao(amount int32) bool {

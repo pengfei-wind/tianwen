@@ -752,17 +752,6 @@ func sendOtherPlayerToSession(dst *GameSession, other scenePlayerSnapshot) {
 	sendPlayerAppearanceLayers(dst, other)
 }
 
-func broadcastPacketToSessions(recipients []*GameSession, pkt *protocol.Packet) {
-	if pkt == nil || len(recipients) == 0 {
-		return
-	}
-	for _, dst := range recipients {
-		if dst != nil {
-			_ = dst.SendPacket(pkt)
-		}
-	}
-}
-
 func broadcastPlayerLeaveToSessions(recipients []*GameSession, charID, mapID int32) {
 	if len(recipients) == 0 || charID <= 0 {
 		return

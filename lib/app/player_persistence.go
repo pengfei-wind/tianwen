@@ -97,6 +97,27 @@ func NewPlayerFromRecord(rec *storage.CharacterRecord) (*Player, error) {
 	p.Wealth.SilverCoins = rec.SilverCoins
 	p.Wealth.ReserveCoins = rec.ReserveCoins
 	p.Wealth.ImmortalCrystals = rec.ImmortalCrystals
+	if p.Wealth.SilverCoins < 0 {
+		p.Wealth.SilverCoins = 0
+	}
+	if p.Wealth.ReserveCoins < 0 {
+		p.Wealth.ReserveCoins = 0
+	}
+	if p.Wealth.StorageSilver < 0 {
+		p.Wealth.StorageSilver = 0
+	}
+	if p.Wealth.ImmortalCrystals < 0 {
+		p.Wealth.ImmortalCrystals = 0
+	}
+	if p.Wealth.TongBao < 0 {
+		p.Wealth.TongBao = 0
+	}
+	if p.Wealth.Cultivation < 0 {
+		p.Wealth.Cultivation = 0
+	}
+	if p.Wealth.Aura < 0 {
+		p.Wealth.Aura = 0
+	}
 	p.Revision = rec.Revision
 	p.Team = TeamInfo{}
 
@@ -252,6 +273,24 @@ func NewPlayerFromRecord(rec *storage.CharacterRecord) (*Player, error) {
 			}
 		}
 		p.MaterialBag.mu.RUnlock()
+	}
+
+	if len(p.ShopBuyback) > 0 {
+		valid := p.ShopBuyback[:0]
+		for _, entry := range p.ShopBuyback {
+			if entry == nil || entry.Item == nil {
+				continue
+			}
+			if entry.Item.Type == ItemTypeEquip {
+				entry.Item.SyncMetaFromTemplate()
+			}
+			normalizeItemLegacyGems(entry.Item)
+			valid = append(valid, entry)
+		}
+		if len(valid) > MaxShopBuybackItems {
+			valid = valid[len(valid)-MaxShopBuybackItems:]
+		}
+		p.ShopBuyback = valid
 	}
 
 	p.ClearAllEquipmentEnhancements()

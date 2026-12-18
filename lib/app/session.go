@@ -66,245 +66,6 @@ func (m *MapManager) GetMap(mapID int32) (*tw_map.MapScene, bool) {
 
 var nextGameSessionID uint64
 
-// skillPanelState 技能面板翻页与详情状态
-type skillPanelState struct {
-	pageOpen          bool
-	listPage          int
-	listTab           int
-	detailOpen        bool
-	detailRow         int
-	activeToggleSkill string
-}
-
-func (st *skillPanelState) reset() {
-	st.pageOpen = false
-	st.listPage = 0
-	st.listTab = 0
-	st.detailOpen = false
-	st.detailRow = 0
-}
-
-func (st *skillPanelState) close() {
-	st.pageOpen = false
-	st.detailOpen = false
-}
-
-// forgePanelState 锻造与装备融合面板选中状态
-type forgePanelState struct {
-	pageOpen      bool
-	pendingDialog int8
-	subView       int8
-	tab           int
-	page          int
-	detailOpen    bool
-	targetID      int64
-	gemID         int64
-	sacrificeID   int64
-	npcID         int32
-}
-
-func (st *forgePanelState) reset() {
-	*st = forgePanelState{}
-}
-
-func (st *forgePanelState) close() {
-	st.pageOpen = false
-	st.pendingDialog = 0
-	st.subView = 0
-	st.detailOpen = false
-	st.targetID = 0
-	st.gemID = 0
-	st.sacrificeID = 0
-}
-
-// wingExpertPanelState 羽翼合成与分解界面状态
-type wingExpertPanelState struct {
-	pageOpen  bool
-	leftID    int64
-	inspectID int64
-	npcID     int32
-}
-
-func (st *wingExpertPanelState) reset() {
-	*st = wingExpertPanelState{}
-}
-
-func (st *wingExpertPanelState) close() {
-	st.pageOpen = false
-	st.leftID = 0
-	st.inspectID = 0
-}
-
-// equipCraftPanelState 装备锻造大师目录与配方界面状态
-type equipCraftPanelState struct {
-	pageOpen           bool
-	pendingDialog      int8
-	subView            int8
-	bagTab             int8
-	npcID              int32
-	groupIdx           int
-	tabIdx             int
-	page               int
-	selectedTemplateID int32
-	targetTemplateID   int32
-	matItemID          int64
-}
-
-func (st *equipCraftPanelState) reset() {
-	*st = equipCraftPanelState{}
-}
-
-func (st *equipCraftPanelState) close() {
-	st.pageOpen = false
-	st.pendingDialog = equipCraftDialogNone
-	st.subView = 0
-	st.bagTab = 0
-	st.selectedTemplateID = 0
-	st.targetTemplateID = 0
-	st.matItemID = 0
-}
-
-// giftPanelState 赠送界面状态
-type giftPanelState struct {
-	pageOpen   bool
-	targetID   int32
-	targetName string
-}
-
-func (st *giftPanelState) reset() {
-	*st = giftPanelState{}
-}
-
-// wuhunPanelState 武魂界面状态
-type wuhunPanelState struct {
-	pageOpen           bool
-	selectedSlot       int
-	subView            int
-	silverConfirmState int8
-}
-
-func (st *wuhunPanelState) reset() {
-	*st = wuhunPanelState{}
-}
-
-func (st *wuhunPanelState) close() {
-	st.pageOpen = false
-	st.subView = wuhunSubViewMain
-}
-
-// mohunPanelState 魔魂与猎魔界面状态
-type mohunPanelState struct {
-	pageOpen            bool
-	tab                 int
-	subView             int
-	selectedID          int64
-	selectedEquipped    bool
-	selectedInHunt      bool
-	selectedInExchange  bool
-	selectedSlot        int
-	huntTier            int
-	exchangePage        int
-	exchangeSelectedIdx int
-	pendingHuntConfirm  bool
-	pendingHuntTier     int
-	pendingHuntCount    int
-}
-
-func (st *mohunPanelState) reset() {
-	*st = mohunPanelState{}
-}
-
-func (st *mohunPanelState) close() {
-	st.pageOpen = false
-	st.subView = mohunSubViewMain
-	st.selectedInHunt = false
-	st.selectedInExchange = false
-	st.pendingHuntConfirm = false
-}
-
-// advancedPanelState 人物高级属性面板状态
-type advancedPanelState struct {
-	pageOpen bool
-	tab      int
-}
-
-func (st *advancedPanelState) reset() {
-	*st = advancedPanelState{}
-}
-
-// seePlayerPanelState 查看他人信息面板状态
-type seePlayerPanelState struct {
-	pageOpen   bool
-	tab        int
-	subView    int
-	targetID   int32
-	targetName string
-}
-
-func (st *seePlayerPanelState) reset() {
-	*st = seePlayerPanelState{}
-}
-
-func (st *seePlayerPanelState) close() {
-	st.pageOpen = false
-	st.subView = seePlayerSubViewMain
-}
-
-// synthPanelState 材料合成与批量使用弹窗状态
-type synthPanelState struct {
-	pendingBatchConsumableID int64
-	pendingDialog            int8
-	pendingNPCID             int32
-	quickMode                bool
-	cancelMu                 sync.Mutex
-	cancelCh                 chan struct{}
-}
-
-func (st *synthPanelState) reset() {
-	st.pendingBatchConsumableID = 0
-	st.pendingDialog = synthDialogNone
-	st.pendingNPCID = 0
-	st.quickMode = false
-}
-
-// shopConfirmState 商店储备金不足时的二次确认状态
-type shopConfirmState struct {
-	silverConfirmKey string
-	shopPending      bool
-	npcID            int32
-	protoID          int32
-	qty              int32
-}
-
-func (st *shopConfirmState) reset() {
-	*st = shopConfirmState{}
-}
-
-// warehousePanelState 仓库对话菜单状态
-type warehousePanelState struct {
-	menuOpen bool
-	npcID    int32
-}
-
-func (st *warehousePanelState) reset() {
-	*st = warehousePanelState{}
-}
-
-// bulkAllocPanelState 批量加点界面状态与输入框缓存
-type bulkAllocPanelState struct {
-	pageOpen      bool
-	pendingInputs [5]string
-}
-
-func (st *bulkAllocPanelState) close() {
-	st.pageOpen = false
-	st.pendingInputs = [5]string{}
-}
-
-func (st *bulkAllocPanelState) reset() {
-	st.close()
-}
-
 // GameSession 单个客户端 TCP 会话
 type GameSession struct {
 	id                uint64
@@ -317,6 +78,7 @@ type GameSession struct {
 	scene             *tw_map.MapScene
 	sceneReady        bool
 	loginNoticeSent   bool
+	buybackSynced     bool
 	mu                sync.Mutex
 	writeMu           sync.Mutex
 	closed            atomic.Bool
@@ -344,23 +106,6 @@ type GameSession struct {
 	suppressNextBattleMapReload bool
 	hasSyncedRealmBadge         bool
 	lastSyncedRealmBadge        int8
-}
-
-func (s *GameSession) closeMutuallyExclusivePanels() {
-	s.skillUI.close()
-	s.forgeUI.close()
-	s.wingExpertUI.close()
-	s.equipCraftUI.close()
-	s.giftUI.reset()
-	s.wuhunUI.close()
-	s.mohunUI.close()
-	s.seePlayerUI.close()
-	s.advancedUI.pageOpen = false
-	s.clearMohunInspectState()
-	s.clearPetMountOwnState()
-	s.warehouseUI.reset()
-	s.bulkAllocUI.close()
-	s.clearSilverFallbackConfirm()
 }
 
 // NewGameSession 创建会话
@@ -676,6 +421,16 @@ func (s *GameSession) Close() {
 	}
 }
 
+func clampNonNegativeInt64ToInt32(v int64) int32 {
+	if v < 0 {
+		return 0
+	}
+	if v > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	return int32(v)
+}
+
 func clampInt64ToInt32(v int64) int32 {
 	if v > math.MaxInt32 {
 		return math.MaxInt32
@@ -686,8 +441,8 @@ func clampInt64ToInt32(v int64) int32 {
 	return int32(v)
 }
 
-// SyncWealth 同步货币、背包装备与属性面板（OpCode 1017）
-func (s *GameSession) SyncWealth() {
+// syncCurrencyOnly 仅下发角色银两、储备金与仙晶同步包（OpCode 1017）
+func (s *GameSession) syncCurrencyOnly() {
 	if s.player == nil {
 		return
 	}
@@ -696,13 +451,20 @@ func (s *GameSession) SyncWealth() {
 	pkt.AddInt(s.player.CharID)
 	pkt.AddInt(3)
 	pkt.AddInt(15)
-	pkt.AddInt(clampInt64ToInt32(s.player.Wealth.SilverCoins))
+	pkt.AddInt(clampNonNegativeInt64ToInt32(s.player.Wealth.SilverCoins))
 	pkt.AddInt(40)
-	pkt.AddInt(clampInt64ToInt32(s.player.Wealth.ReserveCoins))
+	pkt.AddInt(clampNonNegativeInt64ToInt32(s.player.Wealth.ReserveCoins))
 	pkt.AddInt(17)
-	pkt.AddInt(s.player.Wealth.ImmortalCrystals)
+	pkt.AddInt(clampNonNegativeInt64ToInt32(int64(s.player.Wealth.ImmortalCrystals)))
 	_ = s.SendPacket(pkt)
+}
 
+// SyncWealth 同步货币、背包装备与属性面板（OpCode 1017）
+func (s *GameSession) SyncWealth() {
+	if s.player == nil {
+		return
+	}
+	s.syncCurrencyOnly()
 	s.sendPlayerEquips()
 	s.sendCharacterAttributesPanel()
 
