@@ -114,8 +114,18 @@ func envOrDefault(key, fallback string) string {
 	return fallback
 }
 
+// RunHooks 服务端生命周期钩子，供程序入口在存储与主通信服务就绪后挂载同进程扩展服务
+type RunHooks struct {
+	OnReady func(ctx context.Context, dbPath string, store storage.Store) (cleanup func(), err error)
+}
+
 // Run 初始化配置与数据库，启动服务并等待停服信号
 func Run() error {
+	return RunWithHooks(RunHooks{})
+}
+
+// RunWithHooks 初始化配置与数据库，启动主通信服务并按生命周期钩子托管同进程扩展服务
+func RunWithHooks(hooks RunHooks) error {
 	log.Println("[app] 服务启动中...")
 
 	if err := config.InitSkills(); err != nil {
@@ -142,9 +152,27 @@ func Run() error {
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	var cleanup func()
+	if hooks.OnReady != nil {
+		var hookErr error
+		cleanup, hookErr = hooks.OnReady(sigCtx, dbPath, store)
+		if hookErr != nil {
+			_ = tcpLn.Close()
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = httpSrv.Shutdown(shutdownCtx)
+			_ = DefaultRuntime.Close()
+			return hookErr
+		}
+	}
+
 	<-sigCtx.Done()
 
 	log.Println("[app] 收到停服信号，正在保存角色并关闭服务...")
+	if cleanup != nil {
+		cleanup()
+	}
 	_ = tcpLn.Close()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

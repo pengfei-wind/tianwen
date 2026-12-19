@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>tw_wind admin</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%231f2328'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='monospace' font-size='15' font-weight='bold' fill='%23ffffff'%3Etw%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <div id="boot-screen" class="boot-screen">
+    <div class="boot-spinner"></div>
+    <p class="boot-text">checking session...</p>
+  </div>
+
+  <section id="login-screen" class="login-screen hidden" aria-label="管理员登录">
+    <div class="login-card">
+      <div class="login-brand">
+        <h1 class="login-title">tw_wind / admin</h1>
+      </div>
+
+      <div id="init-warning" class="alert alert-warning hidden" role="alert">
+        <div class="alert-title">未初始化管理员</div>
+        <p class="alert-body">请先在服务器上编辑 data/admin.ini 填入账号和密码后登录：</p>
+        <code class="code-block">data/admin.ini</code>
+      </div>
+
+      <div id="login-error" class="alert alert-danger hidden" role="alert"></div>
+
+      <form id="login-form" class="form-stack" novalidate>
+        <div class="field-group">
+          <label class="field-label" for="login-username">账号</label>
+          <input id="login-username" name="username" type="text" class="input" autocomplete="username" placeholder="username" required>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="login-password">密码</label>
+          <input id="login-password" name="password" type="password" class="input" autocomplete="current-password" placeholder="password" required>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label" for="login-totp">TOTP <span class="field-hint">(可选，启用 2FA 时填写)</span></label>
+          <input id="login-totp" name="totp_code" type="text" class="input mono" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6-digit code">
+        </div>
+
+        <div id="login-access-key-group" class="field-group hidden">
+          <label class="field-label" for="login-access-key">Access Key</label>
+          <input id="login-access-key" name="access_key" type="password" class="input mono" autocomplete="off" placeholder="TW_ADMIN_ACCESS_KEY">
+        </div>
+
+        <button id="login-submit-btn" type="submit" class="btn btn-primary btn-block">登录</button>
+      </form>
+    </div>
+  </section>
+
+  <div id="app-shell" class="app-shell hidden">
+    <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+
+    <aside id="sidebar" class="sidebar" aria-label="主导航">
+      <div class="sidebar-header">
+        <div class="sidebar-brand">
+          <div class="sidebar-title">tw_wind admin</div>
+        </div>
+        <button id="btn-sidebar-close" type="button" class="btn-icon mobile-only" aria-label="收起导航">×</button>
+      </div>
+
+      <nav class="sidebar-nav" id="sidebar-nav">
+        <button type="button" class="nav-item" data-view="dashboard">
+          <svg class="nav-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="7" rx="1" fill="none" stroke="currentColor" stroke-width="1.8"/>
+            <rect x="14" y="3" width="7" height="7" rx="1" fill="none" stroke="currentColor" stroke-width="1.8"/>
+            <rect x="3" y="14" width="7" height="7" rx="1" fill="none" stroke="currentColor" stroke-width="1.8"/>
+            <rect x="14" y="14" width="7" height="7" rx="1" fill="none" stroke="currentColor" stroke-width="1.8"/>
+          </svg>
+          <span>概览</span>
+        </button>
+
+        <button type="button" class="nav-item" data-view="accounts">
+          <svg class="nav-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+            <circle cx="9" cy="8" r="3.5" fill="none" stroke="currentColor" stroke-width="1.8"/>
+            <path d="M3 19.5c0-3.2 2.7-5.5 6-5.5s6 2.3 6 5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            <circle cx="17" cy="9" r="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/>
+            <path d="M16.5 14.5c2.2.4 4.5 1.9 4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+          <span>账号</span>
+        </button>
+
+        <button type="button" class="nav-item" data-view="characters">
+          <svg class="nav-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+            <path d="M12 3l7 4v5c0 4.6-3 7.8-7 9-4-1.2-7-4.4-7-9V7l7-4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+            <path d="M9.5 12.2l1.8 1.8 3.6-3.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span>角色</span>
+        </button>
+
+        <button type="button" class="nav-item" data-view="mails">
+          <svg class="nav-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+            <rect x="3" y="5" width="18" height="14" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/>
+            <path d="M4 7l8 6 8-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+          </svg>
+          <span>邮件 / 发物</span>
+        </button>
+
+        <button type="button" class="nav-item" data-view="transfers">
+          <svg class="nav-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+            <path d="M4 8h15m0 0l-4-4m4 4l-4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M20 16H5m0 0l4-4m-4 4l4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span>转移记录</span>
+        </button>
+
+        <button type="button" class="nav-item" data-view="audit">
+          <svg class="nav-icon" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+            <path d="M7 4h10a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="1.8"/>
+            <path d="M9 9h6M9 13h6M9 17h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+          <span>审计与安全</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="admin-profile">
+          <div class="admin-profile-top">
+            <span id="admin-username-label" class="admin-name mono">-</span>
+            <span id="admin-role-badge" class="badge badge-neutral">-</span>
+          </div>
+          <div id="admin-meta-label" class="admin-meta mono">TOTP: -</div>
+        </div>
+        <div class="sidebar-footer-actions">
+          <button id="btn-change-password" type="button" class="btn btn-secondary btn-sm">改密</button>
+          <button id="btn-logout" type="button" class="btn btn-ghost-danger btn-sm">退出</button>
+        </div>
+      </div>
+    </aside>
+
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="btn-sidebar-open" type="button" class="btn-icon mobile-only" aria-label="展开导航">☰</button>
+          <div class="topbar-title-row">
+            <h2 id="view-title" class="topbar-title">概览</h2>
+            <p id="view-subtitle" class="topbar-subtitle">sqlite · overview</p>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <span id="readonly-indicator" class="badge badge-warning hidden">只读</span>
+          <span id="session-expiry-badge" class="session-pill mono" title="当前会话有效期">ttl: -</span>
+          <button id="btn-global-refresh" type="button" class="btn btn-secondary btn-sm">刷新</button>
+        </div>
+      </header>
+
+      <main class="main-content">
+        <section id="view-dashboard" class="view-section hidden">
+          <div id="dashboard-chain-banner" class="banner hidden"></div>
+          <div id="dashboard-stats-grid" class="stats-grid"></div>
+
+          <div class="two-col-grid">
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">运行与安全配置</h3>
+                <button id="btn-trigger-backup" type="button" class="btn btn-secondary btn-sm hidden">快照备份</button>
+              </div>
+              <div id="dashboard-security-body" class="kv-grid"></div>
+              <div id="dashboard-backup-result" class="backup-result hidden"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">最近操作记录</h3>
+                <button id="btn-goto-audit" type="button" class="btn btn-ghost btn-sm">全部</button>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>时间</th>
+                      <th>管理员</th>
+                      <th>动作</th>
+                      <th>目标</th>
+                      <th>来源 IP</th>
+                    </tr>
+                  </thead>
+                  <tbody id="dashboard-recent-audits"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-accounts" class="view-section hidden">
+          <div class="card">
+            <div class="toolbar">
+              <form id="accounts-filter-form" class="filter-bar">
+                <input id="accounts-keyword" type="text" class="input" placeholder="搜索用户名或账号 ID">
+                <select id="accounts-status" class="select">
+                  <option value="">全部状态</option>
+                  <option value="0">正常 (0)</option>
+                  <option value="1">禁言 (1)</option>
+                  <option value="2">封禁 (2)</option>
+                </select>
+                <button type="submit" class="btn btn-secondary">查询</button>
+                <button id="accounts-reset-btn" type="button" class="btn btn-ghost">重置</button>
+              </form>
+              <div class="toolbar-actions">
+                <button id="btn-create-account" type="button" class="btn btn-primary hidden">新建游戏账号</button>
+              </div>
+            </div>
+
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>账号 ID</th>
+                    <th>用户名</th>
+                    <th>VIP</th>
+                    <th>状态</th>
+                    <th>二级密码</th>
+                    <th>角色数</th>
+                    <th>创建时间</th>
+                    <th>最近登录</th>
+                    <th class="col-actions">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="accounts-table-body"></tbody>
+              </table>
+            </div>
+            <div id="accounts-pagination" class="pagination-bar"></div>
+          </div>
+        </section>
+
+        <section id="view-characters" class="view-section hidden">
+          <div class="card">
+            <div class="toolbar">
+              <form id="chars-filter-form" class="filter-bar">
+                <input id="chars-keyword" type="text" class="input" placeholder="角色名 / 角色 ID / 账号名">
+                <select id="chars-status" class="select">
+                  <option value="">全部状态</option>
+                  <option value="0">正常 (0)</option>
+                  <option value="1">冻结 (1)</option>
+                  <option value="2">在售 (2)</option>
+                </select>
+                <select id="chars-sect" class="select">
+                  <option value="">全部门派</option>
+                  <option value="1">无双 (1)</option>
+                  <option value="2">影舞 (2)</option>
+                  <option value="3">碧云 (3)</option>
+                  <option value="4">蜀山 (4)</option>
+                  <option value="5">昆仑 (5)</option>
+                  <option value="6">蓬莱 (6)</option>
+                  <option value="7">星魂 (7)</option>
+                  <option value="8">天玄 (8)</option>
+                </select>
+                <input id="chars-min-level" type="number" class="input input-xs mono" min="0" max="200" placeholder="最低等级">
+                <input id="chars-max-level" type="number" class="input input-xs mono" min="0" max="200" placeholder="最高等级">
+                <button type="submit" class="btn btn-secondary">查询</button>
+                <button id="chars-reset-btn" type="button" class="btn btn-ghost">重置</button>
+              </form>
+            </div>
+
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>角色 ID</th>
+                    <th>角色名</th>
+                    <th>所属账号 / 槽位</th>
+                    <th>门派 / 种族</th>
+                    <th>等级 / 转生</th>
+                    <th>状态</th>
+                    <th>银两 / 储备 / 仙晶</th>
+                    <th>Revision</th>
+                    <th>最近更新</th>
+                    <th class="col-actions">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="chars-table-body"></tbody>
+              </table>
+            </div>
+            <div id="chars-pagination" class="pagination-bar"></div>
+          </div>
+        </section>
+
+        <section id="view-mails" class="view-section hidden">
+          <div class="mails-layout">
+            <div id="gm-mail-card" class="card">
+              <div class="card-header">
+                <h3 class="card-title">发送系统邮件</h3>
+              </div>
+              <div id="gm-mail-readonly-note" class="alert alert-info hidden">
+                当前账号为只读权限，仅可检索与查看游戏内邮件。
+              </div>
+              <form id="gm-mail-form" class="form-stack">
+                <div class="form-row-2">
+                  <div class="field-group">
+                    <label class="field-label" for="mail-receiver-id">收件角色 ID</label>
+                    <input id="mail-receiver-id" type="number" class="input mono" min="1" placeholder="留空则按角色名匹配">
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" for="mail-receiver-name">收件角色名</label>
+                    <input id="mail-receiver-name" type="text" class="input" placeholder="与角色 ID 二选一">
+                  </div>
+                </div>
+
+                <div class="form-row-2">
+                  <div class="field-group">
+                    <label class="field-label" for="mail-sender-name">发件人称谓</label>
+                    <input id="mail-sender-name" type="text" class="input" value="系统GM" placeholder="系统GM">
+                  </div>
+                  <div class="field-group">
+                    <label class="field-label" for="mail-silver">附带银两</label>
+                    <input id="mail-silver" type="number" class="input mono" min="0" value="0">
+                  </div>
+                </div>
+
+                <div class="field-group">
+                  <label class="field-label" for="mail-title">邮件标题</label>
+                  <input id="mail-title" type="text" class="input" maxlength="80" placeholder="例如：维护补偿奖励" required>
+                </div>
+
+                <div class="field-group">
+                  <label class="field-label" for="mail-content">邮件正文</label>
+                  <textarea id="mail-content" class="textarea" rows="3" placeholder="请输入邮件正文内容"></textarea>
+                </div>
+
+                <div class="subpanel">
+                  <div class="subpanel-header">
+                    <span class="subpanel-title">可选物品附件（游戏配置目录检索）</span>
+                    <button id="mail-clear-attach" type="button" class="btn btn-ghost btn-xs hidden">清空附件</button>
+                  </div>
+                  <div id="mail-catalog-picker"></div>
+                  <div id="mail-attach-selected" class="selected-item-bar hidden"></div>
+                  <div id="mail-attach-options" class="form-row-2 hidden">
+                    <div class="field-group">
+                      <label class="field-label" for="mail-attach-count">发放数量</label>
+                      <input id="mail-attach-count" type="number" class="input mono" min="1" value="1">
+                    </div>
+                    <div class="field-group checkbox-align">
+                      <label class="checkbox-label">
+                        <input id="mail-attach-bind" type="checkbox">
+                        <span>绑定物品（不可交易）</span>
+                      </label>
+                    </div>
+                  </div>
+                  <div id="mail-attach-equip-editor" class="hidden"></div>
+                </div>
+
+                <button id="mail-send-btn" type="submit" class="btn btn-primary">发送系统邮件</button>
+              </form>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">邮件列表</h3>
+              </div>
+              <div class="toolbar">
+                <form id="mails-filter-form" class="filter-bar">
+                  <input id="mails-receiver-id" type="number" class="input input-sm mono" min="1" placeholder="收件角色 ID">
+                  <input id="mails-keyword" type="text" class="input" placeholder="标题 / 发件人 / 收件人">
+                  <label class="checkbox-label">
+                    <input id="mails-unclaimed-only" type="checkbox">
+                    <span>仅看未领取附件</span>
+                  </label>
+                  <button type="submit" class="btn btn-secondary">查询</button>
+                  <button id="mails-reset-btn" type="button" class="btn btn-ghost">重置</button>
+                </form>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>邮件 ID</th>
+                      <th>收件角色</th>
+                      <th>发件人</th>
+                      <th>标题</th>
+                      <th>银两 / 附件</th>
+                      <th>状态</th>
+                      <th>发送时间</th>
+                      <th class="col-actions">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="mails-table-body"></tbody>
+                </table>
+              </div>
+              <div id="mails-pagination" class="pagination-bar"></div>
+            </div>
+          </div>
+        </section>
+
+        <section id="view-transfers" class="view-section hidden">
+          <div class="card">
+            <div class="toolbar">
+              <form id="transfers-filter-form" class="filter-bar">
+                <input id="transfers-char-id" type="number" class="input input-sm mono" min="1" placeholder="角色 ID">
+                <input id="transfers-account-id" type="number" class="input input-sm mono" min="1" placeholder="关联账号 ID">
+                <button type="submit" class="btn btn-secondary">查询</button>
+                <button id="transfers-reset-btn" type="button" class="btn btn-ghost">重置</button>
+              </form>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>流水 ID</th>
+                    <th>角色 ID</th>
+                    <th>原账号 / 槽位</th>
+                    <th>目标账号 / 槽位</th>
+                    <th>转移时间</th>
+                    <th>备注</th>
+                  </tr>
+                </thead>
+                <tbody id="transfers-table-body"></tbody>
+              </table>
+            </div>
+            <div id="transfers-pagination" class="pagination-bar"></div>
+          </div>
+        </section>
+
+        <section id="view-audit" class="view-section hidden">
+          <div id="audit-chain-banner" class="banner hidden"></div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">当前会话</h3>
+              <div class="toolbar-actions">
+                <button id="btn-audit-change-pwd" type="button" class="btn btn-secondary btn-sm">修改密码</button>
+                <button id="btn-audit-logout" type="button" class="btn btn-ghost-danger btn-sm">退出</button>
+              </div>
+            </div>
+            <div id="audit-self-info" class="kv-grid"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">审计日志 (SHA-256 哈希链)</h3>
+            </div>
+            <div class="toolbar">
+              <form id="audit-filter-form" class="filter-bar">
+                <input id="audit-action" type="text" class="input" placeholder="动作类型，如 account.update">
+                <input id="audit-username" type="text" class="input" placeholder="管理员用户名">
+                <button type="submit" class="btn btn-secondary">筛选</button>
+                <button id="audit-reset-btn" type="button" class="btn btn-ghost">重置</button>
+              </form>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>日志 ID</th>
+                    <th>时间</th>
+                    <th>管理员</th>
+                    <th>来源 IP</th>
+                    <th>动作</th>
+                    <th>目标</th>
+                    <th>哈希摘要</th>
+                    <th class="col-actions">详情</th>
+                  </tr>
+                </thead>
+                <tbody id="audit-table-body"></tbody>
+              </table>
+            </div>
+            <div id="audit-pagination" class="pagination-bar"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <div id="char-drawer-backdrop" class="drawer-backdrop hidden"></div>
+  <aside id="char-drawer" class="drawer hidden" aria-label="角色详情维护">
+    <div class="drawer-header">
+      <div>
+        <div class="drawer-title-row">
+          <h3 id="drawer-char-title" class="drawer-title">角色维护</h3>
+          <span id="drawer-char-rev" class="badge badge-info mono">Rev #0</span>
+          <span id="drawer-char-status" class="badge badge-neutral">-</span>
+        </div>
+        <p id="drawer-char-meta" class="drawer-meta mono">-</p>
+      </div>
+      <div class="drawer-header-actions">
+        <button id="btn-drawer-reload" type="button" class="btn btn-secondary btn-sm">重载最新存档</button>
+        <button id="btn-drawer-close" type="button" class="btn-icon" aria-label="关闭抽屉">×</button>
+      </div>
+    </div>
+
+    <div class="drawer-notice">
+      保存受 Revision 乐观锁保护；若角色当前在线，保存后将自动断开其游戏会话，重连即生效。
+    </div>
+
+    <div class="tabs-bar" id="drawer-tabs">
+      <button type="button" class="tab-btn is-active" data-tab="base">基础与货币</button>
+      <button type="button" class="tab-btn" data-tab="inventory">背包与装备</button>
+      <button type="button" class="tab-btn" data-tab="transfer">跨账号转移</button>
+      <button type="button" class="tab-btn" data-tab="rawjson">原始 JSON</button>
+    </div>
+
+    <div id="drawer-body" class="drawer-body"></div>
+
+    <div id="drawer-footer" class="drawer-footer hidden">
+      <span class="drawer-footer-note">高危区：删除角色将永久清理角色存档，无法恢复。</span>
+      <button id="btn-drawer-delete-char" type="button" class="btn btn-danger btn-sm">删除此角色</button>
+    </div>
+  </aside>
+
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div id="modal-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-header">
+        <h3 id="modal-title" class="modal-title"></h3>
+        <button id="btn-modal-close" type="button" class="btn-icon" aria-label="关闭弹窗">×</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+      <div id="modal-footer" class="modal-footer"></div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+</body>
+</html>

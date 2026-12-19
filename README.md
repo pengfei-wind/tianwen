@@ -81,3 +81,19 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o tianwen_server_linux ./user
 本项目基于 [MIT License](./LICENSE) 开源，你可以自由阅读、修改、二次开发或用于自己的项目，保留原始版权和协议声明即可。
 
 本项目仅用于技术学习、协议研究与个人怀旧交流，与原游戏版权方无任何关联。如果使用或二开本项目，请自行遵守相关法律法规。
+
+## 管理后台
+
+启动 `tw_server` 时默认在同进程里一起拉起网页管理后台（`TW_ADMIN_ENABLED=0` 可关闭），也可以用 `cmd/admin` 单独运行。默认只监听 `127.0.0.1:5913`，管理库单独存在 `data/admin.db`。同进程模式下封禁账号、改角色存档、转移或删除角色会直接踢掉在线会话，避免内存回写覆盖数据库。
+
+### 创建管理员
+
+编辑自动生成的 `data/admin.ini`，填上账号和密码（密码至少 12 位，含大小写、数字、符号里的至少 3 类）：
+
+```ini
+[bootstrap]
+username = opsadmin
+password = YourStrongPassword123!
+role = superadmin
+reset_password = false
+```

@@ -13,6 +13,8 @@ const (
 	WingWutongCrystalName               = "仙级梧桐晶"
 	WingWutongCrystalPriceCrystal int32 = 5
 	WingWutongMaxBonusPoints      int16 = 120
+	WingWutongSingleStatCap       int16 = 80
+	WingWutongDualStatPercent           = 75
 )
 
 // IsWingWutongCrystalID 判断模板编号是否为仙级梧桐晶
@@ -46,8 +48,6 @@ func WingWutongMaxBonusForLevel(wingLevel int16) int16 {
 }
 
 // RollWingWutongBonusPointsWithRand 使用指定随机源为羽翼抽取仙级梧桐晶附加五维属性点
-// 高数值按累计概率分档（>=50 为 10%，其中 >=60 占 50%、>=70 占 30%、>=80 占 15%、>=90 占 4%、100~120 占 1%）；
-// 总点数达到 2 点及以上时随机生成单条或拆分为两条不同属性，单条数值仅受本次总点数约束，低于 120 级的羽翼按同一难度曲线等比例缩放至等级上限
 func RollWingWutongBonusPointsWithRand(wingLevel int16, r *rand.Rand) EquipmentBonusPoints {
 	maxTotal := WingWutongMaxBonusForLevel(wingLevel)
 	if maxTotal <= 0 {
@@ -57,23 +57,23 @@ func RollWingWutongBonusPointsWithRand(wingLevel int16, r *rand.Rand) EquipmentB
 	roll := intNWithRand(r, 10000)
 	var raw int16
 	switch {
-	case roll < 3000:
+	case roll < 200:
 		return EquipmentBonusPoints{}
-	case roll < 6600:
-		raw = int16(1 + intNWithRand(r, 15))
-	case roll < 8200:
-		raw = int16(16 + intNWithRand(r, 15))
-	case roll < 9000:
-		raw = int16(31 + intNWithRand(r, 19))
-	case roll < 9500:
+	case roll < 500:
+		raw = int16(1 + intNWithRand(r, 19))
+	case roll < 1100:
+		raw = int16(20 + intNWithRand(r, 20))
+	case roll < 2200:
+		raw = int16(40 + intNWithRand(r, 10))
+	case roll < 4200:
 		raw = int16(50 + intNWithRand(r, 10))
-	case roll < 9700:
+	case roll < 6800:
 		raw = int16(60 + intNWithRand(r, 10))
-	case roll < 9850:
+	case roll < 8800:
 		raw = int16(70 + intNWithRand(r, 10))
-	case roll < 9960:
+	case roll < 9690:
 		raw = int16(80 + intNWithRand(r, 10))
-	case roll < 9990:
+	case roll < 9900:
 		raw = int16(90 + intNWithRand(r, 10))
 	default:
 		raw = int16(100 + intNWithRand(r, 21))
@@ -92,12 +92,31 @@ func RollWingWutongBonusPointsWithRand(wingLevel int16, r *rand.Rand) EquipmentB
 
 	var bp EquipmentBonusPoints
 	firstIdx := intNWithRand(r, 5)
-	if total == 1 || intNWithRand(r, 2) == 0 {
+	if total == 1 {
 		addBonusPointByIndex(&bp, firstIdx, total)
 		return bp
 	}
 
-	v1 := int16(1 + intNWithRand(r, int(total-1)))
+	if total <= WingWutongSingleStatCap {
+		if intNWithRand(r, 100) >= WingWutongDualStatPercent {
+			addBonusPointByIndex(&bp, firstIdx, total)
+			return bp
+		}
+		v1 := int16(1 + intNWithRand(r, int(total-1)))
+		v2 := total - v1
+		secondIdx := (firstIdx + 1 + intNWithRand(r, 4)) % 5
+		addBonusPointByIndex(&bp, firstIdx, v1)
+		addBonusPointByIndex(&bp, secondIdx, v2)
+		return bp
+	}
+
+	singleCap := WingWutongSingleStatCap
+	if total > singleCap*2 {
+		singleCap = (total + 1) / 2
+	}
+	minV1 := int(total - singleCap)
+	maxV1 := int(singleCap)
+	v1 := int16(minV1 + intNWithRand(r, maxV1-minV1+1))
 	v2 := total - v1
 	secondIdx := (firstIdx + 1 + intNWithRand(r, 4)) % 5
 	addBonusPointByIndex(&bp, firstIdx, v1)

@@ -34,6 +34,9 @@ dist/
 *.db-shm
 data/
 user/data/
+.env
+*.env
+admin.ini
 
 # Local scripts, docs & unused assets
 *.py
