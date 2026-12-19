@@ -135,12 +135,36 @@ func newTeamFighterFromPlayer(sess *GameSession, p *Player, pos int16) *teamFigh
 	}
 }
 
+// startTeamBattleWithEnemies 按 session.id 升序锁定队长与跟随队员后开启组队战斗（调用方不应持有 s.mu）
 func (s *GameSession) startTeamBattleWithEnemies(npcDef *npc.Definition, enemies []BattleEnemyCombatant, followerIDs []int32) bool {
-	if s == nil || s.player == nil || len(enemies) == 0 || len(followerIDs) == 0 {
+	if s == nil || len(enemies) == 0 || len(followerIDs) == 0 {
 		return false
 	}
 
 	config.CheckAndReloadIfModified()
+
+	// 先收集候选会话并按 session.id 统一升序加锁，防止组队开战与并发交互出现 AB-BA 死锁
+	candidates := make([]*GameSession, 0, 1+len(followerIDs))
+	candidates = append(candidates, s)
+	for _, memberID := range followerIDs {
+		member, ok := GlobalSceneHub.GetSession(memberID)
+		if !ok || member == nil || member == s || member.isClosed() {
+			continue
+		}
+		candidates = append(candidates, member)
+	}
+	if len(candidates) <= 1 {
+		return false
+	}
+
+	locked := lockSessionsInOrderSlice(candidates)
+
+	if s.closed.Load() || s.stage != StageInWorld || s.player == nil ||
+		(s.battle != nil && s.battle.active) || s.spectating != nil {
+		unlockSessionsInOrderSlice(locked)
+		return false
+	}
+
 	p := s.player
 	leaderMapID := p.MapID
 	if s.scene != nil && s.scene.MapID > 0 {
@@ -155,21 +179,19 @@ func (s *GameSession) startTeamBattleWithEnemies(npcDef *npc.Definition, enemies
 
 	fighters := make([]*teamFighter, 0, maxTeamMembers)
 	fighters = append(fighters, leaderFighter)
-	followers := make([]*teamFighter, 0, len(followerIDs))
+	followers := make([]*teamFighter, 0, len(candidates)-1)
+	positionUpdates := make([]struct {
+		charID int32
+		mapID  int32
+		x, y   int16
+	}, 0, len(candidates)-1)
 
-	for _, memberID := range followerIDs {
+	for _, member := range candidates[1:] {
 		if len(fighters) >= maxTeamMembers {
 			break
 		}
-		member, ok := GlobalSceneHub.GetSession(memberID)
-		if !ok || member == nil || member == s || member.isClosed() {
-			continue
-		}
-
-		member.mu.Lock()
 		if member.closed.Load() || member.stage != StageInWorld || member.player == nil ||
 			(member.battle != nil && member.battle.active) || member.spectating != nil {
-			member.mu.Unlock()
 			continue
 		}
 		memberMapID := member.player.MapID
@@ -177,7 +199,6 @@ func (s *GameSession) startTeamBattleWithEnemies(npcDef *npc.Definition, enemies
 			memberMapID = member.scene.MapID
 		}
 		if memberMapID != leaderMapID {
-			member.mu.Unlock()
 			continue
 		}
 
@@ -188,14 +209,17 @@ func (s *GameSession) startTeamBattleWithEnemies(npcDef *npc.Definition, enemies
 		pos := int16(len(fighters) + 1)
 		tf := newTeamFighterFromPlayer(member, member.player, pos)
 		tf.toggleSkill = member.resolveToggleSkillNameLocked()
-		member.mu.Unlock()
-
-		GlobalSceneHub.UpdatePosition(memberID, leaderMapID, leaderX, leaderY)
 		fighters = append(fighters, tf)
 		followers = append(followers, tf)
+		positionUpdates = append(positionUpdates, struct {
+			charID int32
+			mapID  int32
+			x, y   int16
+		}{charID: member.player.CharID, mapID: leaderMapID, x: leaderX, y: leaderY})
 	}
 
 	if len(fighters) <= 1 {
+		unlockSessionsInOrderSlice(locked)
 		return false
 	}
 
@@ -247,10 +271,10 @@ func (s *GameSession) startTeamBattleWithEnemies(npcDef *npc.Definition, enemies
 
 	attachSessionBattle(s, leaderFighter)
 	for _, tf := range followers {
-		tf.session.mu.Lock()
 		attachSessionBattle(tf.session, tf)
-		tf.session.mu.Unlock()
 	}
+	leaderName := p.Name
+	leaderCharID := p.CharID
 
 	var unitPackets []*protocol.Packet
 	for _, tf := range fighters {
@@ -274,6 +298,12 @@ func (s *GameSession) startTeamBattleWithEnemies(npcDef *npc.Definition, enemies
 		introPkt = newBattleImmediateEffectsPacket(introEffects...)
 	}
 
+	unlockSessionsInOrderSlice(locked)
+
+	for _, pu := range positionUpdates {
+		GlobalSceneHub.UpdatePosition(pu.charID, pu.mapID, pu.x, pu.y)
+	}
+
 	for _, tf := range fighters {
 		if tf.session == nil || tf.session.isClosed() {
 			continue
@@ -293,7 +323,7 @@ func (s *GameSession) startTeamBattleWithEnemies(npcDef *npc.Definition, enemies
 	}
 
 	log.Printf("[Battle] 队伍战: 队长 %s(%d) 共%d人 vs %s(Lv%d HP:%d/%d)",
-		p.Name, p.CharID, len(fighters), normEnemies[0].Name, normEnemies[0].Level, normEnemies[0].HP, normEnemies[0].MaxHP)
+		leaderName, leaderCharID, len(fighters), normEnemies[0].Name, normEnemies[0].Level, normEnemies[0].HP, normEnemies[0].MaxHP)
 	return true
 }
 
@@ -2150,7 +2180,6 @@ func (tb *TeamBattle) releaseSingleFighterSession(f *teamFighter) {
 		if f.pet != nil {
 			sess.syncActivePetVitals()
 		}
-		_ = sess.SavePlayer()
 		if f.fled {
 			sess.SendSystemNotice(fmt.Sprintf("已脱离与【%s】的战斗。", tb.enemies[0].Name))
 		}

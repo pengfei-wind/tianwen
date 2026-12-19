@@ -70,6 +70,8 @@ func (s *GameSession) handleMovement(pkt *protocol.Packet) {
 		targetX     int16
 		targetY     int16
 		moved       bool
+		selfSnap    scenePlayerSnapshot
+		hasSelfSnap bool
 		portalHit   bool
 		portalMapID int32
 		portalX     int16
@@ -107,7 +109,8 @@ func (s *GameSession) handleMovement(pkt *protocol.Packet) {
 		}
 	} else {
 		s.sendMovement(charID, targetX, targetY, mapID)
-		s.broadcastSceneMovement(mapID, charID, oldX, oldY, targetX, targetY)
+		GlobalSceneHub.UpdatePosition(charID, mapID, targetX, targetY)
+		selfSnap, hasSelfSnap = s.snapshotFromPlayer()
 		moved = true
 	}
 	s.mu.Unlock()
@@ -117,6 +120,7 @@ func (s *GameSession) handleMovement(pkt *protocol.Packet) {
 		return
 	}
 	if moved {
+		s.broadcastSceneMovementWithSnapshot(mapID, charID, oldX, oldY, targetX, targetY, selfSnap, hasSelfSnap)
 		s.leadTeamFollow(charID, mapID, oldX, oldY, targetX, targetY)
 	}
 }
@@ -187,6 +191,7 @@ func (s *GameSession) handleCameraAnchor(pkt *protocol.Packet) {
 		s.sendBattleShortcuts()
 		s.syncExistingScenePlayersToSelf()
 		s.SendSystemNotice("恭迎仙友降临天问修真仙境！世间万安！")
+		s.notifyUnreadMailsOnLogin()
 		playerName := s.player.Name
 		shouldBroadcastLogin := !s.loginNoticeSent
 		if shouldBroadcastLogin {
@@ -639,34 +644,49 @@ func (s *GameSession) handleNPCInteract(pkt *protocol.Packet) {
 // handleNPCDialog 处理弹窗二次确认（OpCode 1176 SubCmd 4）
 func (s *GameSession) handleNPCDialog(pkt *protocol.Packet) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	if s.stage != StageInWorld || s.player == nil {
+		s.mu.Unlock()
 		return
 	}
 
 	if len(pkt.Elements) < 2 {
+		s.mu.Unlock()
 		return
 	}
 
 	npcIDVal, ok := pkt.GetInteger(1)
 	if !ok {
+		s.mu.Unlock()
 		return
 	}
 	npcID := int32(npcIDVal)
 
 	if npcID == ui.MohunHuntConfirmDialogID {
 		s.handleMohunHuntCrystalConfirm()
+		s.mu.Unlock()
 		return
 	}
 	if npcID == ShopSilverConfirmDialogID {
 		s.handleShopSilverConfirm()
+		s.mu.Unlock()
+		return
+	}
+
+	// 试炼开战确认需在无锁状态下进入战斗流程，避免组队开战跨会话加锁产生死锁
+	if def, found := npc.GetNPC(npcID); found && def.Category == npc.CategoryBattle {
+		playerName := s.player.Name
+		s.mu.Unlock()
+		if err := npc.DispatchConfirm(s, npcID); err != nil {
+			log.Printf("[npc] 玩家 %s 确认弹窗 %d 失败: %v", playerName, npcID, err)
+		}
 		return
 	}
 
 	if err := npc.DispatchConfirm(s, npcID); err != nil {
 		log.Printf("[npc] 玩家 %s 确认弹窗 %d 失败: %v", s.player.Name, npcID, err)
 	}
+	s.mu.Unlock()
 }
 
 // SendNotice 推送系统消息和屏幕飘字

@@ -78,16 +78,17 @@ func (m *AccountManager) AuthenticateOrRegister(username, password string) (*Acc
 		return nil, errors.New("用户名不能为空")
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.mu.RLock()
+	store := m.store
+	m.mu.RUnlock()
 
-	if m.store != nil {
-		stAcc, err := m.store.AuthenticateAccount(username, password)
+	if store != nil {
+		stAcc, err := store.AuthenticateAccount(username, password)
 		if err == nil {
 			if stAcc.Status == 2 {
 				return nil, errors.New("账号处于封禁状态")
 			}
-			_ = m.store.UpdateLastLogin(stAcc.AccountID)
+			_ = store.UpdateLastLogin(stAcc.AccountID)
 			return &Account{
 				AccountID: stAcc.AccountID,
 				Username:  stAcc.Username,
@@ -102,7 +103,28 @@ func (m *AccountManager) AuthenticateOrRegister(username, password string) (*Acc
 		}
 
 		if errors.Is(err, storage.ErrNotFound) {
-			newAcc, createErr := m.store.CreateAccount(username, password)
+			newAcc, createErr := store.CreateAccount(username, password)
+			if errors.Is(createErr, storage.ErrDuplicateUsername) {
+				// 并发首登创建同名账号时回退重试校验，保证幂等
+				stAcc, authErr := store.AuthenticateAccount(username, password)
+				if authErr != nil {
+					if errors.Is(authErr, storage.ErrInvalidCredentials) {
+						return nil, errors.New("密码不匹配")
+					}
+					return nil, authErr
+				}
+				if stAcc.Status == 2 {
+					return nil, errors.New("账号处于封禁状态")
+				}
+				_ = store.UpdateLastLogin(stAcc.AccountID)
+				return &Account{
+					AccountID: stAcc.AccountID,
+					Username:  stAcc.Username,
+					VipLevel:  stAcc.VipLevel,
+					Status:    stAcc.Status,
+					CreatedAt: stAcc.CreatedAt,
+				}, nil
+			}
 			if createErr != nil {
 				return nil, createErr
 			}
@@ -118,6 +140,9 @@ func (m *AccountManager) AuthenticateOrRegister(username, password string) (*Acc
 
 		return nil, err
 	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
 
 	// 未配置持久化存储时退回内存账号表
 	if acc, exists := m.accounts[username]; exists {
@@ -152,16 +177,17 @@ func (m *AccountManager) RegisterAccount(username, password string, securityPass
 		return nil, errors.New("用户名不能为空")
 	}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	var secPwd string
 	if len(securityPassword) > 0 {
 		secPwd = strings.TrimSpace(securityPassword[0])
 	}
 
-	if m.store != nil {
-		stAcc, err := m.store.CreateAccount(username, password)
+	m.mu.RLock()
+	store := m.store
+	m.mu.RUnlock()
+
+	if store != nil {
+		stAcc, err := store.CreateAccount(username, password)
 		if err != nil {
 			if errors.Is(err, storage.ErrDuplicateUsername) {
 				return nil, errors.New("该用户名已被注册")
@@ -169,7 +195,7 @@ func (m *AccountManager) RegisterAccount(username, password string, securityPass
 			return nil, err
 		}
 		if secPwd != "" {
-			if err := m.store.SetSecurityPassword(stAcc.AccountID, secPwd); err != nil {
+			if err := store.SetSecurityPassword(stAcc.AccountID, secPwd); err != nil {
 				return nil, err
 			}
 		}
@@ -182,6 +208,9 @@ func (m *AccountManager) RegisterAccount(username, password string, securityPass
 			CreatedAt: stAcc.CreatedAt,
 		}, nil
 	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
 
 	if _, exists := m.accounts[username]; exists {
 		return nil, errors.New("该用户名已被注册")
@@ -245,20 +274,23 @@ func (m *AccountManager) IssueTicket(accountID int64, username string) (int32, e
 // VerifyTicket 校验并消费一次性连接票据
 func (m *AccountManager) VerifyTicket(ticket int32) (*Account, bool) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	session, exists := m.tickets[ticket]
 	if !exists {
+		m.mu.Unlock()
 		return nil, false
 	}
 	if time.Now().After(session.ExpiresAt) {
 		delete(m.tickets, ticket)
+		m.mu.Unlock()
 		return nil, false
 	}
-
 	delete(m.tickets, ticket)
-	if m.store != nil {
-		stAcc, err := m.store.GetAccountByID(session.AccountID)
+	store := m.store
+	memAcc, hasMemAcc := m.accountsByID[session.AccountID]
+	m.mu.Unlock()
+
+	if store != nil {
+		stAcc, err := store.GetAccountByID(session.AccountID)
 		if err == nil && stAcc != nil {
 			if stAcc.Status == 2 {
 				return nil, false
@@ -273,8 +305,8 @@ func (m *AccountManager) VerifyTicket(ticket int32) (*Account, bool) {
 		}
 	}
 
-	acc, ok := m.accountsByID[session.AccountID]
-	if !ok {
+	acc := memAcc
+	if !hasMemAcc || acc == nil {
 		acc = &Account{
 			AccountID: session.AccountID,
 			Username:  session.Username,
@@ -292,10 +324,12 @@ func (m *AccountManager) VerifyTicket(ticket int32) (*Account, bool) {
 // GetAccount 根据账号 ID 查询账号
 func (m *AccountManager) GetAccount(accountID int64) (*Account, bool) {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
+	store := m.store
+	memAcc, hasMemAcc := m.accountsByID[accountID]
+	m.mu.RUnlock()
 
-	if m.store != nil {
-		stAcc, err := m.store.GetAccountByID(accountID)
+	if store != nil {
+		stAcc, err := store.GetAccountByID(accountID)
 		if err == nil && stAcc != nil {
 			return &Account{
 				AccountID: stAcc.AccountID,
@@ -307,8 +341,7 @@ func (m *AccountManager) GetAccount(accountID int64) (*Account, bool) {
 		}
 	}
 
-	acc, ok := m.accountsByID[accountID]
-	return acc, ok
+	return memAcc, hasMemAcc
 }
 
 func VerifyTicket(ticket int32) (*Account, bool) {

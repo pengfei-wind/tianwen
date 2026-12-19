@@ -315,6 +315,9 @@ func (s *GameSession) closeMutuallyExclusivePanels() {
 	s.clearPetMountOwnState()
 	s.warehouseUI.reset()
 	s.bulkAllocUI.close()
+	s.mailSendUI.close()
+	s.mailInboxUI.close()
+	s.mailClaimAllUI.close()
 	s.clearSilverFallbackConfirm()
 }
 
@@ -364,7 +367,7 @@ func (s *GameSession) handleUIForm(pkt *protocol.Packet) {
 		return
 	}
 	if subCmd == 9 {
-		s.handleBulkAllocTextBatch(pkt)
+		s.handleUIFormTextBatch(pkt)
 		return
 	}
 	if s.handleUIFormMenuOpen(pkt, resourceID, extra) {
@@ -374,6 +377,15 @@ func (s *GameSession) handleUIForm(pkt *protocol.Packet) {
 		return
 	}
 	s.dispatchUIFormByActivePanel(pkt, subCmd, resourceID, extra)
+}
+
+func (s *GameSession) handleUIFormTextBatch(pkt *protocol.Packet) {
+	switch {
+	case s.mailSendUI.pageOpen:
+		s.handleMailSendTextBatch(pkt)
+	case s.bulkAllocUI.pageOpen:
+		s.handleBulkAllocTextBatch(pkt)
+	}
 }
 
 func (s *GameSession) handleUIFormClose(resourceID int32) {
@@ -416,6 +428,12 @@ func (s *GameSession) handleUIFormClose(resourceID int32) {
 		s.clearMohunInspectState()
 	case ui.BulkAllocFormID, ui.BulkAllocFormBase:
 		s.bulkAllocUI.close()
+	case ui.MailSendFormID, ui.MailSendFormBase:
+		s.mailSendUI.close()
+	case ui.MailInboxFormID, ui.MailInboxFormBase:
+		s.mailInboxUI.close()
+	case ui.MailClaimAllFormID, ui.MailClaimAllFormBase:
+		s.mailClaimAllUI.close()
 	default:
 		s.skillUI.close()
 	}
@@ -428,6 +446,9 @@ func (s *GameSession) closeTransientMenuPanels() {
 	s.equipAppendUI.pageOpen = false
 	s.equipAppendUI.clearPendingDialog()
 	s.giftUI.pageOpen = false
+	s.mailSendUI.close()
+	s.mailInboxUI.close()
+	s.mailClaimAllUI.close()
 	s.clearSilverFallbackConfirm()
 }
 
@@ -462,6 +483,18 @@ func (s *GameSession) handleUIFormMenuOpen(pkt *protocol.Packet, resourceID, ext
 	case ui.BulkAllocFormBase:
 		s.closeTransientMenuPanels()
 		s.OpenBulkAllocPanel()
+	case ui.MailSendMenuResource:
+		s.closeTransientMenuPanels()
+		s.OpenMailSendPanel("", "")
+	case ui.MailInboxMenuResource:
+		s.closeTransientMenuPanels()
+		s.OpenMailInboxPanel()
+	case ui.MailClaimAllMenuResource:
+		s.OpenMailClaimAllPanel()
+	case ui.MailClaimAllConfirmResource:
+		s.ConfirmClaimAllMails()
+	case ui.MailDeleteAllMenuResource:
+		s.DeleteAllClaimedMails()
 	case ui.SeePlayerFormBase:
 		s.closeTransientMenuPanels()
 		s.OpenSeePlayerPanel(extra, extractSeePlayerTargetName(pkt, extra))
@@ -498,6 +531,12 @@ func (s *GameSession) dispatchUIFormByResource(pkt *protocol.Packet, subCmd, res
 		s.handleSeePlayerUIForm(pkt, subCmd, resourceID, extra)
 	case ui.IsBulkAllocFormResource(resourceID):
 		s.handleBulkAllocUIForm(pkt, subCmd, resourceID, extra)
+	case ui.IsMailSendFormResource(resourceID):
+		s.handleMailSendUIForm(pkt, subCmd, resourceID, extra)
+	case ui.IsMailInboxFormResource(resourceID):
+		s.handleMailInboxUIForm(pkt, subCmd, resourceID, extra)
+	case ui.IsMailClaimAllFormResource(resourceID):
+		s.handleMailClaimAllUIForm(pkt, subCmd, resourceID, extra)
 	case ui.IsGiftFormResource(resourceID):
 		s.handleGiftUIForm(pkt, subCmd, resourceID, extra)
 	case ui.IsPetMountFormResource(resourceID):
@@ -544,6 +583,12 @@ func (s *GameSession) dispatchUIFormByActivePanel(pkt *protocol.Packet, subCmd, 
 		s.handleSeePlayerUIForm(pkt, subCmd, resourceID, extra)
 	case s.bulkAllocUI.pageOpen:
 		s.handleBulkAllocUIForm(pkt, subCmd, resourceID, extra)
+	case s.mailSendUI.pageOpen:
+		s.handleMailSendUIForm(pkt, subCmd, resourceID, extra)
+	case s.mailInboxUI.pageOpen:
+		s.handleMailInboxUIForm(pkt, subCmd, resourceID, extra)
+	case s.mailClaimAllUI.pageOpen:
+		s.handleMailClaimAllUIForm(pkt, subCmd, resourceID, extra)
 	case s.giftUI.pageOpen && !s.mohunUI.pageOpen && !s.isPetMountOwnOpen():
 		s.handleGiftUIForm(pkt, subCmd, resourceID, extra)
 	case s.isPetMountOwnOpen():

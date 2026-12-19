@@ -296,57 +296,73 @@ func (s *GameSession) applyStartOfBattleToggleSkill() {
 	s.SendSystemNotice(fmt.Sprintf("系统：【%s】已在进入战斗时启动，永久增益已生效！", toggleName))
 }
 
-// resolveTrialEnemyLevel 计算试炼怪等级：单人取角色等级，组队取参战成员平均等级
+// resolveTrialEnemyLevel 计算试炼怪等级：单人取角色等级，组队取参战成员平均等级（调用方不应持有 s.mu）
 func (s *GameSession) resolveTrialEnemyLevel() int16 {
-	if s == nil || s.player == nil {
+	if s == nil {
+		return 1
+	}
+	s.mu.Lock()
+	if s.closed.Load() || s.player == nil {
+		s.mu.Unlock()
 		return 1
 	}
 	leaderLevel := int16(s.player.Level)
-	if leaderLevel < 1 {
-		leaderLevel = 1
-	}
-	if GlobalTeamHub.Leader(s.player.CharID) != s.player.CharID {
-		return leaderLevel
-	}
-	followers := GlobalTeamHub.Followers(s.player.CharID)
-	if len(followers) == 0 {
-		return leaderLevel
-	}
-
+	leaderCharID := s.player.CharID
 	leaderMapID := s.player.MapID
 	if s.scene != nil && s.scene.MapID > 0 {
 		leaderMapID = s.scene.MapID
 	}
+	s.mu.Unlock()
 
-	totalLevel := int32(leaderLevel)
-	count := int32(1)
+	if leaderLevel < 1 {
+		leaderLevel = 1
+	}
+	if GlobalTeamHub.Leader(leaderCharID) != leaderCharID {
+		return leaderLevel
+	}
+	followers := GlobalTeamHub.Followers(leaderCharID)
+	if len(followers) == 0 {
+		return leaderLevel
+	}
+
+	candidates := make([]*GameSession, 0, len(followers))
 	for _, memberID := range followers {
-		if count >= maxTeamMembers {
-			break
-		}
 		member, ok := GlobalSceneHub.GetSession(memberID)
 		if !ok || member == nil || member == s || member.isClosed() {
 			continue
 		}
-		member.mu.Lock()
-		eligible := !member.closed.Load() && member.stage == StageInWorld && member.player != nil &&
-			(member.battle == nil || !member.battle.active)
-		if eligible {
-			memberMapID := member.player.MapID
-			if member.scene != nil && member.scene.MapID > 0 {
-				memberMapID = member.scene.MapID
-			}
-			if memberMapID == leaderMapID {
-				lvl := member.player.Level
-				if lvl < 1 {
-					lvl = 1
-				}
-				totalLevel += int32(lvl)
-				count++
-			}
-		}
-		member.mu.Unlock()
+		candidates = append(candidates, member)
 	}
+	if len(candidates) == 0 {
+		return leaderLevel
+	}
+
+	// 按 session.id 升序锁定队员会话读取实时等级，避免场景快照陈旧或 AB-BA 死锁
+	locked := lockSessionsInOrderSlice(candidates)
+	totalLevel := int32(leaderLevel)
+	count := int32(1)
+	for _, member := range candidates {
+		if count >= maxTeamMembers {
+			break
+		}
+		if member.closed.Load() || member.stage != StageInWorld || member.player == nil ||
+			(member.battle != nil && member.battle.active) {
+			continue
+		}
+		memberMapID := member.player.MapID
+		if member.scene != nil && member.scene.MapID > 0 {
+			memberMapID = member.scene.MapID
+		}
+		if memberMapID == leaderMapID {
+			lvl := member.player.Level
+			if lvl < 1 {
+				lvl = 1
+			}
+			totalLevel += int32(lvl)
+			count++
+		}
+	}
+	unlockSessionsInOrderSlice(locked)
 
 	avg := int16(math.Round(float64(totalLevel) / float64(count)))
 	if avg < 1 {
@@ -355,14 +371,21 @@ func (s *GameSession) resolveTrialEnemyLevel() int16 {
 	return avg
 }
 
-// StartTrialBattle 启动指定试炼 NPC 的回合制战斗
+// StartTrialBattle 启动指定试炼 NPC 的回合制战斗（调用方不应持有 s.mu）
 func (s *GameSession) StartTrialBattle(npcDef *npc.Definition) bool {
-	if s.player == nil || npcDef == nil {
+	if s == nil || npcDef == nil {
+		return false
+	}
+	s.mu.Lock()
+	if s.closed.Load() || s.player == nil {
+		s.mu.Unlock()
 		return false
 	}
 	if s.battle != nil && s.battle.active {
+		s.mu.Unlock()
 		return true
 	}
+	s.mu.Unlock()
 
 	enemyName := npcDef.Name
 	if enemyName == "" {
@@ -433,13 +456,21 @@ func (s *GameSession) StartTrialBattle(npcDef *npc.Definition) bool {
 	return s.StartBattleWithEnemies(npcDef, enemies)
 }
 
-// StartBattleWithEnemies 使用指定敌方阵容开战
+// StartBattleWithEnemies 使用指定敌方阵容开战（调用方不应持有 s.mu）
 func (s *GameSession) StartBattleWithEnemies(npcDef *npc.Definition, enemies []BattleEnemyCombatant) bool {
-	if s.player == nil || len(enemies) == 0 || s.spectating != nil {
+	if s == nil || len(enemies) == 0 {
 		return false
 	}
-	if GlobalTeamHub.Leader(s.player.CharID) == s.player.CharID {
-		if followers := GlobalTeamHub.Followers(s.player.CharID); len(followers) > 0 {
+	s.mu.Lock()
+	if s.closed.Load() || s.player == nil || s.spectating != nil || (s.battle != nil && s.battle.active) {
+		s.mu.Unlock()
+		return false
+	}
+	charID := s.player.CharID
+	s.mu.Unlock()
+
+	if GlobalTeamHub.Leader(charID) == charID {
+		if followers := GlobalTeamHub.Followers(charID); len(followers) > 0 {
 			if s.startTeamBattleWithEnemies(npcDef, enemies, followers) {
 				return true
 			}
@@ -447,6 +478,13 @@ func (s *GameSession) StartBattleWithEnemies(npcDef *npc.Definition, enemies []B
 	}
 
 	config.CheckAndReloadIfModified()
+
+	s.mu.Lock()
+	if s.closed.Load() || s.player == nil || s.spectating != nil || (s.battle != nil && s.battle.active) {
+		s.mu.Unlock()
+		return false
+	}
+
 	s.ensureCharacterSkills()
 	s.sendCharacterSkillList()
 
@@ -487,15 +525,19 @@ func (s *GameSession) StartBattleWithEnemies(npcDef *npc.Definition, enemies []B
 	}
 	s.player.State = StateWaitingCommand
 	s.suppressNextBattleMapReload = false
+	playerName := p.Name
+	playerCharID := p.CharID
 
-	_ = s.SendPacket(newBattleResetPacket(p.CharID))
+	_ = s.SendPacket(newBattleResetPacket(playerCharID))
 	s.sendBattleCombatants()
 	s.applyStartOfBattleToggleSkill()
-	_ = s.SendPacket(newBattleEnterTurnPacket(p.CharID, s.battle.round))
-	broadcastPlayerCombatFlag(p.CharID, true)
+	_ = s.SendPacket(newBattleEnterTurnPacket(playerCharID, s.battle.round))
+	s.mu.Unlock()
+
+	broadcastPlayerCombatFlag(playerCharID, true)
 
 	log.Printf("[Battle] %s(%d) 开战: vs %s(Lv%d HP:%d/%d)",
-		p.Name, p.CharID, primary.Name, primary.Level, primary.HP, primary.MaxHP)
+		playerName, playerCharID, primary.Name, primary.Level, primary.HP, primary.MaxHP)
 	return true
 }
 

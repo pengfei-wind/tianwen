@@ -254,6 +254,7 @@ func (s *GameSession) clearRemovedBagSelectionRefs(removedID int64) {
 	if s.equipCraftUI.matItemID == removedID || int32(s.equipCraftUI.matItemID) == int32(removedID) {
 		s.equipCraftUI.matItemID = 0
 	}
+	s.clearRemovedMailAttachmentRef(removedID)
 }
 
 func (s *GameSession) giftDropBagItem(selected *Item) {
@@ -397,20 +398,44 @@ func (s *GameSession) giftMaterialToTarget(selected *Item) {
 	if s.player == nil || selected == nil {
 		return
 	}
-	if s.giftUI.targetID <= 0 || s.giftUI.targetID == s.player.CharID {
+	targetID := s.giftUI.targetID
+	if targetID <= 0 || targetID == s.player.CharID {
 		s.SendNotice("赠送目标无效")
 		return
 	}
+	selectedID := selected.InstanceID
 
-	targetSess := findOnlineSessionForPlayer(&Player{CharID: s.giftUI.targetID})
-	if targetSess == nil || targetSess.isClosed() || targetSess.stage != StageInWorld || targetSess.player == nil || targetSess.player.CharID != s.giftUI.targetID {
+	targetSess := findOnlineSessionForPlayer(&Player{CharID: targetID})
+	if targetSess == nil || targetSess == s {
 		s.SendNotice("目标玩家已下线，无法赠送")
 		return
 	}
-	targetPlayer := targetSess.player
 
-	removedItem, origSlot, err := s.player.RemoveMaterialBagItem(selected.InstanceID)
+	// 按 session.id 升序同时锁住双方会话，防止互赠并发死锁或存档 Revision 冲突
+	s.mu.Unlock()
+	locked := lockSessionsInOrderSlice([]*GameSession{s, targetSess})
+
+	if s.closed.Load() || s.stage != StageInWorld || s.player == nil {
+		unlockSessionsInOrderSlice(locked)
+		s.mu.Lock()
+		return
+	}
+	if targetSess.isClosed() || targetSess.stage != StageInWorld || targetSess.player == nil || targetSess.player.CharID != targetID {
+		unlockSessionsInOrderSlice(locked)
+		s.mu.Lock()
+		s.SendNotice("目标玩家已下线，无法赠送")
+		return
+	}
+
+	senderPlayer := s.player
+	targetPlayer := targetSess.player
+	senderName := senderPlayer.Name
+	targetName := targetPlayer.Name
+
+	removedItem, origSlot, err := senderPlayer.RemoveMaterialBagItem(selectedID)
 	if err != nil {
+		unlockSessionsInOrderSlice(locked)
+		s.mu.Lock()
 		s.SendNotice(err.Error())
 		s.refreshGiftPanelInPlace()
 		return
@@ -425,30 +450,40 @@ func (s *GameSession) giftMaterialToTarget(selected *Item) {
 	synced, addErr := targetPlayer.AddMaterialStack(removedItem.TemplateID, removedItem.Name, count, removedItem.IsBind)
 	if addErr != nil {
 		s.rollbackGiftMaterialItem(removedItem, origSlot, oldInstanceID)
-		s.SendNotice(fmt.Sprintf("玩家%s的材料背包已满，无法赠送", targetPlayer.Name))
+		unlockSessionsInOrderSlice(locked)
+		s.mu.Lock()
+		s.SendNotice(fmt.Sprintf("玩家%s的材料背包已满，无法赠送", targetName))
 		s.refreshGiftPanelInPlace()
 		return
 	}
 
 	s.clearRemovedBagSelectionRefs(oldInstanceID)
+	_ = s.SavePlayer()
+	_ = targetSess.SavePlayer()
 
+	targetSyncPkts := make([]*protocol.Packet, 0, len(synced))
+	for _, entry := range synced {
+		if entry.Item != nil {
+			if pkt := targetSess.buildItemSyncPacket(1, entry.Item, 0, entry.GridSlot, -1, nil); pkt != nil {
+				targetSyncPkts = append(targetSyncPkts, pkt)
+			}
+		}
+	}
+
+	unlockSessionsInOrderSlice(locked)
+
+	for _, pkt := range targetSyncPkts {
+		_ = targetSess.SendPacket(pkt)
+	}
+	itemLabel := formatGiftItemLabel(removedItem)
+	targetSess.SendNotice(fmt.Sprintf("玩家%s向您赠送了%s", senderName, itemLabel))
+
+	s.mu.Lock()
 	ackPkt := protocol.NewPacket(protocol.OpInventoryAction)
 	ackPkt.AddShort(3)
 	ackPkt.AddInt(int32(oldInstanceID))
 	_ = s.SendPacket(ackPkt)
-
-	for _, entry := range synced {
-		if entry.Item != nil {
-			targetSess.sendItemSyncPacket(entry.Item, 0, entry.GridSlot)
-		}
-	}
-
-	_ = s.SavePlayer()
-	_ = targetSess.SavePlayer()
-
-	itemLabel := formatGiftItemLabel(removedItem)
-	targetSess.SendNotice(fmt.Sprintf("玩家%s向您赠送了%s", s.player.Name, itemLabel))
-	s.SendNotice(fmt.Sprintf("已向玩家%s赠送了%s", targetPlayer.Name, itemLabel))
+	s.SendNotice(fmt.Sprintf("已向玩家%s赠送了%s", targetName, itemLabel))
 	s.refreshGiftPanelInPlace()
 }
 
@@ -456,20 +491,44 @@ func (s *GameSession) giftItemToTarget(selected *Item) {
 	if s.player == nil || selected == nil {
 		return
 	}
-	if s.giftUI.targetID <= 0 || s.giftUI.targetID == s.player.CharID {
+	targetID := s.giftUI.targetID
+	if targetID <= 0 || targetID == s.player.CharID {
 		s.SendNotice("赠送目标无效")
 		return
 	}
+	selectedID := selected.InstanceID
 
-	targetSess := findOnlineSessionForPlayer(&Player{CharID: s.giftUI.targetID})
-	if targetSess == nil || targetSess.isClosed() || targetSess.stage != StageInWorld || targetSess.player == nil || targetSess.player.CharID != s.giftUI.targetID {
+	targetSess := findOnlineSessionForPlayer(&Player{CharID: targetID})
+	if targetSess == nil || targetSess == s {
 		s.SendNotice("目标玩家已下线，无法赠送")
 		return
 	}
-	targetPlayer := targetSess.player
 
-	removedItem, origSlot, err := s.player.RemoveBagItem(selected.InstanceID)
+	// 按 session.id 升序同时锁住双方会话，防止互赠并发死锁或存档 Revision 冲突
+	s.mu.Unlock()
+	locked := lockSessionsInOrderSlice([]*GameSession{s, targetSess})
+
+	if s.closed.Load() || s.stage != StageInWorld || s.player == nil {
+		unlockSessionsInOrderSlice(locked)
+		s.mu.Lock()
+		return
+	}
+	if targetSess.isClosed() || targetSess.stage != StageInWorld || targetSess.player == nil || targetSess.player.CharID != targetID {
+		unlockSessionsInOrderSlice(locked)
+		s.mu.Lock()
+		s.SendNotice("目标玩家已下线，无法赠送")
+		return
+	}
+
+	senderPlayer := s.player
+	targetPlayer := targetSess.player
+	senderName := senderPlayer.Name
+	targetName := targetPlayer.Name
+
+	removedItem, origSlot, err := senderPlayer.RemoveBagItem(selectedID)
 	if err != nil {
+		unlockSessionsInOrderSlice(locked)
+		s.mu.Lock()
 		s.SendNotice(err.Error())
 		s.refreshGiftPanelInPlace()
 		return
@@ -486,7 +545,9 @@ func (s *GameSession) giftItemToTarget(selected *Item) {
 		mergedSlot, mergedItem, mergedOK := targetPlayer.tryMergeStackToExistingBagSlot(removedItem)
 		if !mergedOK {
 			s.rollbackGiftItem(removedItem, origSlot, oldInstanceID)
-			s.SendNotice(fmt.Sprintf("玩家%s的随身背包已满，无法赠送", targetPlayer.Name))
+			unlockSessionsInOrderSlice(locked)
+			s.mu.Lock()
+			s.SendNotice(fmt.Sprintf("玩家%s的随身背包已满，无法赠送", targetName))
 			s.refreshGiftPanelInPlace()
 			return
 		}
@@ -495,19 +556,24 @@ func (s *GameSession) giftItemToTarget(selected *Item) {
 	}
 
 	s.clearRemovedBagSelectionRefs(oldInstanceID)
+	_ = s.SavePlayer()
+	_ = targetSess.SavePlayer()
 
+	targetSyncPkt := targetSess.buildItemSyncPacket(1, syncedItem, 0, dstSlot-1, -1, nil)
+
+	unlockSessionsInOrderSlice(locked)
+
+	if targetSyncPkt != nil {
+		_ = targetSess.SendPacket(targetSyncPkt)
+	}
+	itemLabel := formatGiftItemLabel(removedItem)
+	targetSess.SendNotice(fmt.Sprintf("玩家%s向您赠送了%s", senderName, itemLabel))
+
+	s.mu.Lock()
 	ackPkt := protocol.NewPacket(protocol.OpInventoryAction)
 	ackPkt.AddShort(3)
 	ackPkt.AddInt(int32(oldInstanceID))
 	_ = s.SendPacket(ackPkt)
-
-	targetSess.sendItemSyncPacket(syncedItem, 0, dstSlot-1)
-
-	_ = s.SavePlayer()
-	_ = targetSess.SavePlayer()
-
-	itemLabel := formatGiftItemLabel(removedItem)
-	targetSess.SendNotice(fmt.Sprintf("玩家%s向您赠送了%s", s.player.Name, itemLabel))
-	s.SendNotice(fmt.Sprintf("已向玩家%s赠送了%s", targetPlayer.Name, itemLabel))
+	s.SendNotice(fmt.Sprintf("已向玩家%s赠送了%s", targetName, itemLabel))
 	s.refreshGiftPanelInPlace()
 }

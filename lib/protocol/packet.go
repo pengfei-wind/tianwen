@@ -44,6 +44,7 @@ const (
 	OpPetControl                   = 1130 // 宠物与坐骑状态及跟随控制
 	OpPetAttr                      = 1134 // 宠物属性与状态详情同步
 	OpMailPoll                     = 1303 // 邮件轮询
+	OpMailBadge                    = 1500 // 邮件未读信封图标状态同步
 	OpMapAssets                    = 1407 // 地图图元矩阵与网格数据下发
 	OpMallPacket                   = 1508 // 仙晶商城与贵宾商店
 	OpMaterialSynth         uint16 = 1520 // 材料合成与分解
@@ -326,19 +327,28 @@ func ReadFrame(reader io.Reader) (*Packet, error) {
 	return ReadPacket(bytes.NewReader(data))
 }
 
-// WriteFrame 为封包加上 2 字节大端总长度前缀（含前缀自身 2 字节）后写入输出流
-func WriteFrame(writer io.Writer, pkt *Packet) error {
+// EncodeFrame 将封包编码为带 2 字节大端总长度前缀（含前缀自身 2 字节）的完整字节帧
+func EncodeFrame(pkt *Packet) ([]byte, error) {
 	data, err := pkt.Encode()
+	if err != nil {
+		return nil, err
+	}
+	if 2+len(data) > math.MaxUint16 {
+		return nil, fmt.Errorf("frame length exceeds uint16 limit: %d", 2+len(data))
+	}
+	frameLen := uint16(2 + len(data))
+	frame := make([]byte, frameLen)
+	binary.BigEndian.PutUint16(frame[:2], frameLen)
+	copy(frame[2:], data)
+	return frame, nil
+}
+
+// WriteFrame 为封包加上 2 字节大端总长度前缀（含前缀自身 2 字节）后单次写入输出流
+func WriteFrame(writer io.Writer, pkt *Packet) error {
+	frame, err := EncodeFrame(pkt)
 	if err != nil {
 		return err
 	}
-	if 2+len(data) > math.MaxUint16 {
-		return fmt.Errorf("frame length exceeds uint16 limit: %d", 2+len(data))
-	}
-	frameLen := uint16(2 + len(data))
-	if err := binary.Write(writer, binary.BigEndian, frameLen); err != nil {
-		return err
-	}
-	_, err = writer.Write(data)
+	_, err = writer.Write(frame)
 	return err
 }

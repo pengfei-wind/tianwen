@@ -267,8 +267,8 @@ func (s *GameSession) handleSparApply(targetID int32) {
 		return
 	}
 	if def, found := npc.GetNPC(targetID); found {
-		s.StartTrialBattle(def)
 		s.mu.Unlock()
+		s.StartTrialBattle(def)
 		return
 	}
 	if targetID <= 0 || targetID == s.player.CharID {
@@ -1210,7 +1210,6 @@ func releaseSingleSparFighter(f *sparFighter, notice string) {
 		sess.SendSystemNotice(notice)
 		sess.SendFloatingNotice(notice)
 	}
-	_ = sess.SavePlayer()
 	sess.mu.Unlock()
 	if f.pet != nil {
 		sess.syncActivePetVitals()
@@ -3004,7 +3003,6 @@ func (sb *SparBattle) finishWithOutcome(winnerCamp int16, fledUnitID int32, fled
 			f.session.SendSystemNotice(fmt.Sprintf("切磋惜败：不敌【%s】，已为你自动恢复切磋前全部状态。", oppName))
 			f.session.SendFloatingNotice(fmt.Sprintf("在与%s切磋中,你技不如人落败", oppName))
 		}
-		_ = f.session.SavePlayer()
 		f.session.mu.Unlock()
 		if f.pet != nil {
 			f.session.syncActivePetVitals()

@@ -72,7 +72,7 @@ func (s *GameSession) handleTicketAuth(pkt *protocol.Packet) {
 	acc, verified := user.VerifyTicket(ticket)
 	if !verified || acc == nil || (accountID > 0 && acc.AccountID != accountID) {
 		s.SendSystemNotice("门票验证未通过或已过期，请重新登录。")
-		_ = s.conn.Close()
+		s.flushAndCloseConn()
 		return
 	}
 
@@ -280,16 +280,17 @@ func (s *GameSession) handleCreateCharacter(pkt *protocol.Packet) {
 // handleSelectCharacter 处理选角进图或删角（OpCode 1081）
 func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	store := GlobalStore
 	if s.stage != StageRoleSelect || store == nil {
+		s.mu.Unlock()
 		return
 	}
 
 	charIDVal, ok := pkt.GetInteger(0)
 	if !ok || charIDVal <= 0 {
 		s.SendSystemNotice("所选角色编号无效。")
+		s.mu.Unlock()
 		return
 	}
 	charID := int32(charIDVal)
@@ -303,6 +304,7 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 				s.SendSystemNotice("角色删除成功。")
 				s.sendCharacterList()
 			}
+			s.mu.Unlock()
 			return
 		}
 	}
@@ -313,18 +315,21 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 	OnlinePlayers.KickExistingSession(accountID, s)
 	s.mu.Lock()
 	if s.closed.Load() || s.stage != StageRoleSelect {
+		s.mu.Unlock()
 		return
 	}
 
 	rec, err := store.GetCharacter(charID)
 	if err != nil || rec == nil || rec.AccountID != s.accountID {
 		s.SendSystemNotice("角色不存在或不属于当前账号。")
+		s.mu.Unlock()
 		return
 	}
 
 	player, err := NewPlayerFromRecord(rec)
 	if err != nil {
 		s.SendSystemNotice("加载角色属性失败。")
+		s.mu.Unlock()
 		return
 	}
 
@@ -377,7 +382,16 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 	player.EnsureDefaultPet()
 	s.sendPlayerPets()
 	s.sendMovement(player.CharID, player.X, player.Y, scene.MapID)
-	s.registerAndSyncSceneEntry()
+
+	snap, hasSnap := s.snapshotFromPlayer()
+	if hasSnap {
+		GlobalSceneHub.RegisterOrUpdate(s, snap)
+	}
+	s.mu.Unlock()
+
+	if hasSnap {
+		s.syncSceneEntryBroadcast(snap)
+	}
 }
 
 // sendPlayerAppearance 下发羽翼、防具与武器外观图层（OpCode 1603）

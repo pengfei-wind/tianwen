@@ -11,9 +11,10 @@ import (
 const (
 	sceneDespawnCoord    int16 = 999
 	sceneAOIRange        int16 = 18
-	playerFlagInBattle   int32 = 0x10 // 角色战斗中头顶双剑闪烁状态位
-	playerFlagTeamLeader int32 = 0x40 // 角色为队长时头顶队旗状态位
-	playerAttrStatusFlag int32 = 33   // OpPlayerWealth 同步角色状态位掩码的属性编号
+	playerFlagInBattle   int32 = 0x10   // 角色战斗中头顶双剑闪烁状态位
+	playerFlagTeamLeader int32 = 0x40   // 角色为队长时头顶队旗状态位
+	playerFlagSpectating int32 = 0x1000 // 角色观战中头顶眼睛状态位
+	playerAttrStatusFlag int32 = 33     // OpPlayerWealth 同步角色状态位掩码的属性编号
 )
 
 func absInt16(v int16) int16 {
@@ -50,6 +51,7 @@ type scenePlayerSnapshot struct {
 	WingMirrorID   int32
 	WingAccentID   int32
 	InBattle       bool
+	Spectating     bool
 }
 
 type sceneEntry struct {
@@ -121,10 +123,10 @@ func (h *SceneBroadcastHub) UpdateRealmBadge(charID int32, badge int8) (int32, b
 	return entry.snapshot.MapID, true
 }
 
-// UpdateInBattle 更新玩家场景战斗状态，返回所在地图及状态是否发生变化
-func (h *SceneBroadcastHub) UpdateInBattle(charID int32, inBattle bool) (int32, bool) {
+// UpdateInBattle 更新玩家场景战斗状态，返回所在地图、当前观战状态及是否发生变化
+func (h *SceneBroadcastHub) UpdateInBattle(charID int32, inBattle bool) (int32, bool, bool) {
 	if charID <= 0 {
-		return 0, false
+		return 0, false, false
 	}
 
 	h.mu.Lock()
@@ -132,13 +134,33 @@ func (h *SceneBroadcastHub) UpdateInBattle(charID int32, inBattle bool) (int32, 
 
 	entry, ok := h.entries[charID]
 	if !ok {
-		return 0, false
+		return 0, false, false
 	}
 	if entry.snapshot.InBattle == inBattle {
-		return entry.snapshot.MapID, false
+		return entry.snapshot.MapID, entry.snapshot.Spectating, false
 	}
 	entry.snapshot.InBattle = inBattle
-	return entry.snapshot.MapID, true
+	return entry.snapshot.MapID, entry.snapshot.Spectating, true
+}
+
+// UpdateSpectating 更新玩家场景观战状态，返回所在地图、当前战斗状态及是否发生变化
+func (h *SceneBroadcastHub) UpdateSpectating(charID int32, spectating bool) (int32, bool, bool) {
+	if charID <= 0 {
+		return 0, false, false
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	entry, ok := h.entries[charID]
+	if !ok {
+		return 0, false, false
+	}
+	if entry.snapshot.Spectating == spectating {
+		return entry.snapshot.MapID, entry.snapshot.InBattle, false
+	}
+	entry.snapshot.Spectating = spectating
+	return entry.snapshot.MapID, entry.snapshot.InBattle, true
 }
 
 // UpdatePosition 更新玩家地图坐标
@@ -464,17 +486,21 @@ func (s *GameSession) snapshotFromPlayer() (scenePlayerSnapshot, bool) {
 		WingMirrorID:   wingMirrorID,
 		WingAccentID:   wingAccentID,
 		InBattle:       s.battle != nil && s.battle.active,
+		Spectating:     s.spectating != nil,
 	}, true
 }
 
-// computeScenePlayerFlags 汇总玩家当前在场景中的头顶状态位掩码（队长、战斗中等）
-func computeScenePlayerFlags(charID int32, inBattle bool) int32 {
+// computeScenePlayerFlags 汇总玩家当前在场景中的头顶状态位掩码（队长、战斗、观战等）
+func computeScenePlayerFlags(charID int32, inBattle, spectating bool) int32 {
 	var flags int32
 	if GlobalTeamHub.Leader(charID) == charID {
 		flags |= playerFlagTeamLeader
 	}
 	if inBattle {
 		flags |= playerFlagInBattle
+	}
+	if spectating {
+		flags |= playerFlagSpectating
 	}
 	return flags
 }
@@ -492,7 +518,7 @@ func newOtherPlayerAppearancePacket(p scenePlayerSnapshot) *protocol.Packet {
 	if sectCode <= 0 || sectCode > 8 {
 		sectCode = 1
 	}
-	flags := computeScenePlayerFlags(p.CharID, p.InBattle)
+	flags := computeScenePlayerFlags(p.CharID, p.InBattle, p.Spectating)
 	return protocol.NewPacket(protocol.OpOtherPlayerAppearance).
 		AddInt(p.CharID).
 		AddInt(modelID).
@@ -777,7 +803,11 @@ func (s *GameSession) registerAndSyncSceneEntry() {
 		return
 	}
 	GlobalSceneHub.RegisterOrUpdate(s, snap)
+	s.syncSceneEntryBroadcast(snap)
+}
 
+// syncSceneEntryBroadcast 与同图其他玩家互推外观与坐标（调用方不应持有 s.mu）
+func (s *GameSession) syncSceneEntryBroadcast(snap scenePlayerSnapshot) {
 	others := GlobalSceneHub.ListOtherPlayers(snap.MapID, snap.CharID)
 	for _, other := range others {
 		if peer, exists := GlobalSceneHub.GetSession(other.CharID); exists && !peer.isClosed() {
@@ -813,26 +843,44 @@ func (s *GameSession) syncExistingScenePlayersToSelf() {
 func (s *GameSession) broadcastSceneMovement(mapID, charID int32, oldX, oldY, x, y int16) {
 	GlobalSceneHub.UpdatePosition(charID, mapID, x, y)
 	selfSnap, hasSelf := s.snapshotFromPlayer()
+	s.broadcastSceneMovementWithSnapshot(mapID, charID, oldX, oldY, x, y, selfSnap, hasSelf)
+}
+
+// broadcastSceneMovementWithSnapshot 按 AOI 视野范围广播移动并预编码移动帧（调用方不应持有 s.mu）
+func (s *GameSession) broadcastSceneMovementWithSnapshot(mapID, charID int32, oldX, oldY, x, y int16, selfSnap scenePlayerSnapshot, hasSelf bool) {
 	others := GlobalSceneHub.ListOtherEntries(mapID, charID)
 	if len(others) == 0 {
 		return
 	}
 
 	movePkt := newPlayerPlacementPacket(charID, x, y, mapID, 0)
+	moveFrame, err := protocol.EncodeFrame(movePkt)
+	if err != nil {
+		return
+	}
+
+	var selfAppearPkt *protocol.Packet
+	if hasSelf {
+		selfAppearPkt = newOtherPlayerAppearancePacket(selfSnap)
+	}
+
 	for _, other := range others {
 		if other.session == nil || other.session.isClosed() {
 			continue
 		}
 		wasIn := withinSceneAOI(oldX, oldY, other.snapshot.X, other.snapshot.Y)
 		nowIn := withinSceneAOI(x, y, other.snapshot.X, other.snapshot.Y)
+		if !wasIn && !nowIn {
+			continue
+		}
 		if !wasIn && nowIn {
 			sendOtherPlayerToSession(s, other.snapshot)
-			if hasSelf {
-				_ = other.session.SendPacket(newOtherPlayerAppearancePacket(selfSnap))
+			if hasSelf && selfAppearPkt != nil {
+				_ = other.session.SendPacket(selfAppearPkt)
 				sendPlayerAppearanceLayers(other.session, selfSnap)
 			}
 		}
-		_ = other.session.SendPacket(movePkt)
+		_ = other.session.sendEncodedFrame(moveFrame)
 	}
 }
 
@@ -860,7 +908,7 @@ func broadcastPlayerCombatFlag(charID int32, inBattle bool) {
 	if charID <= 0 {
 		return
 	}
-	mapID, changed := GlobalSceneHub.UpdateInBattle(charID, inBattle)
+	mapID, spectating, changed := GlobalSceneHub.UpdateInBattle(charID, inBattle)
 	if !changed || mapID <= 0 {
 		return
 	}
@@ -868,7 +916,28 @@ func broadcastPlayerCombatFlag(charID int32, inBattle bool) {
 	if len(peers) == 0 {
 		return
 	}
-	pkt := newPlayerStatusFlagsPacket(charID, computeScenePlayerFlags(charID, inBattle))
+	pkt := newPlayerStatusFlagsPacket(charID, computeScenePlayerFlags(charID, inBattle, spectating))
+	for _, peer := range peers {
+		if !peer.isClosed() {
+			_ = peer.SendPacket(pkt)
+		}
+	}
+}
+
+// broadcastPlayerSpectateFlag 在玩家进出观战时向同地图其他玩家同步头顶眼睛图标状态
+func broadcastPlayerSpectateFlag(charID int32, spectating bool) {
+	if charID <= 0 {
+		return
+	}
+	mapID, inBattle, changed := GlobalSceneHub.UpdateSpectating(charID, spectating)
+	if !changed || mapID <= 0 {
+		return
+	}
+	peers := GlobalSceneHub.ListOtherSessions(mapID, charID)
+	if len(peers) == 0 {
+		return
+	}
+	pkt := newPlayerStatusFlagsPacket(charID, computeScenePlayerFlags(charID, inBattle, spectating))
 	for _, peer := range peers {
 		if !peer.isClosed() {
 			_ = peer.SendPacket(pkt)

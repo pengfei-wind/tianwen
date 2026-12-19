@@ -13,7 +13,6 @@ const (
 	WingWutongCrystalName               = "仙级梧桐晶"
 	WingWutongCrystalPriceCrystal int32 = 5
 	WingWutongMaxBonusPoints      int16 = 120
-	WingWutongSingleStatCap       int16 = 50
 )
 
 // IsWingWutongCrystalID 判断模板编号是否为仙级梧桐晶
@@ -48,7 +47,7 @@ func WingWutongMaxBonusForLevel(wingLevel int16) int16 {
 
 // RollWingWutongBonusPointsWithRand 使用指定随机源为羽翼抽取仙级梧桐晶附加五维属性点
 // 高数值按累计概率分档（>=50 为 10%，其中 >=60 占 50%、>=70 占 30%、>=80 占 15%、>=90 占 4%、100~120 占 1%）；
-// 总点数达到 2 点及以上时与装备锻造一致有概率分为两条不同属性，超过 50 点必为两条，低于 120 级的羽翼按同一难度曲线等比例缩放至等级上限
+// 总点数达到 2 点及以上时随机生成单条或拆分为两条不同属性，单条数值仅受本次总点数约束，低于 120 级的羽翼按同一难度曲线等比例缩放至等级上限
 func RollWingWutongBonusPointsWithRand(wingLevel int16, r *rand.Rand) EquipmentBonusPoints {
 	maxTotal := WingWutongMaxBonusForLevel(wingLevel)
 	if maxTotal <= 0 {
@@ -93,31 +92,12 @@ func RollWingWutongBonusPointsWithRand(wingLevel int16, r *rand.Rand) EquipmentB
 
 	var bp EquipmentBonusPoints
 	firstIdx := intNWithRand(r, 5)
-	if total == 1 {
+	if total == 1 || intNWithRand(r, 2) == 0 {
 		addBonusPointByIndex(&bp, firstIdx, total)
 		return bp
 	}
 
-	if total <= WingWutongSingleStatCap {
-		if intNWithRand(r, 2) == 0 {
-			addBonusPointByIndex(&bp, firstIdx, total)
-			return bp
-		}
-		v1 := int16(1 + intNWithRand(r, int(total-1)))
-		v2 := total - v1
-		secondIdx := (firstIdx + 1 + intNWithRand(r, 4)) % 5
-		addBonusPointByIndex(&bp, firstIdx, v1)
-		addBonusPointByIndex(&bp, secondIdx, v2)
-		return bp
-	}
-
-	singleCap := WingWutongSingleStatCap
-	if total > singleCap*2 {
-		singleCap = (WingWutongMaxBonusPoints + 1) / 2
-	}
-	minV1 := int(total - singleCap)
-	maxV1 := int(singleCap)
-	v1 := int16(minV1 + intNWithRand(r, maxV1-minV1+1))
+	v1 := int16(1 + intNWithRand(r, int(total-1)))
 	v2 := total - v1
 	secondIdx := (firstIdx + 1 + intNWithRand(r, 4)) % 5
 	addBonusPointByIndex(&bp, firstIdx, v1)

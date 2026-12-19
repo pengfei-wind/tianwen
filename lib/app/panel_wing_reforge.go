@@ -108,7 +108,7 @@ func (s *GameSession) refreshWingReforgeInPlace() {
 		if isEquipped {
 			locLabel = "(已穿戴)"
 		}
-		statusText = fmt.Sprintf("%d%s%s", colorDigit, selected.Name, locLabel)
+		statusText = fmt.Sprintf("%d%s%s %d级", colorDigit, selected.Name, locLabel, selected.RequiredLevel)
 
 		bp := config.EquipmentBonusPoints{
 			Strength:  selected.BonusPoints.Strength,

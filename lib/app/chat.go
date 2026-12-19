@@ -171,11 +171,17 @@ func (s *GameSession) broadcastTeamChat(senderID int32, senderName string, teamI
 
 // deliverBroadcastChat 向发送方与满足条件的在线玩家发送聊天包与顶部横幅
 func (s *GameSession) deliverBroadcastChat(channel int16, senderID int32, senderName, targetName, message, hud string, allow func(sceneEntry) bool) {
-	chatPkt := newChatPacket(channel, senderName, targetName, message)
-	hudPkt := newChatHUDPacket(hud)
+	chatFrame, err := protocol.EncodeFrame(newChatPacket(channel, senderName, targetName, message))
+	if err != nil {
+		return
+	}
+	hudFrame, err := protocol.EncodeFrame(newChatHUDPacket(hud))
+	if err != nil {
+		return
+	}
 
-	_ = s.SendPacket(chatPkt)
-	_ = s.SendPacket(hudPkt)
+	_ = s.sendEncodedFrame(chatFrame)
+	_ = s.sendEncodedFrame(hudFrame)
 
 	for _, entry := range GlobalSceneHub.ListAllEntries(senderID) {
 		if entry.session == nil || entry.session.isClosed() {
@@ -184,8 +190,8 @@ func (s *GameSession) deliverBroadcastChat(channel int16, senderID int32, sender
 		if allow != nil && !allow(entry) {
 			continue
 		}
-		_ = entry.session.SendPacket(chatPkt)
-		_ = entry.session.SendPacket(hudPkt)
+		_ = entry.session.sendEncodedFrame(chatFrame)
+		_ = entry.session.sendEncodedFrame(hudFrame)
 	}
 }
 
@@ -312,7 +318,10 @@ func broadcastGeneralSystemNotice(msg string, extraSessions ...*GameSession) {
 	if msg == "" {
 		return
 	}
-	pkt := newChatPacket(chatChannelGeneral, "系统", "", formatSystemChatText(msg))
+	frame, err := protocol.EncodeFrame(newChatPacket(chatChannelGeneral, "系统", "", formatSystemChatText(msg)))
+	if err != nil {
+		return
+	}
 	delivered := make(map[*GameSession]bool)
 
 	for _, entry := range GlobalSceneHub.ListAllEntries(0) {
@@ -320,7 +329,7 @@ func broadcastGeneralSystemNotice(msg string, extraSessions ...*GameSession) {
 			continue
 		}
 		if entry.session.shouldReceiveChat(chatChannelGeneral, 0) {
-			_ = entry.session.SendPacket(pkt)
+			_ = entry.session.sendEncodedFrame(frame)
 			delivered[entry.session] = true
 		}
 	}
@@ -330,7 +339,7 @@ func broadcastGeneralSystemNotice(msg string, extraSessions ...*GameSession) {
 			continue
 		}
 		if sess.shouldReceiveChat(chatChannelGeneral, 0) {
-			_ = sess.SendPacket(pkt)
+			_ = sess.sendEncodedFrame(frame)
 			delivered[sess] = true
 		}
 	}

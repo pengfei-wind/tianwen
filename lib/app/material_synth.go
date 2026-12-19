@@ -291,7 +291,6 @@ func (s *GameSession) handleMaterialSynthExchange(idxTask int8) {
 	}
 	s.SyncWealth()
 	s.SyncVitals()
-	_ = s.SavePlayer()
 
 	bindPrefix := ""
 	if target.isBind {

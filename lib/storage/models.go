@@ -72,3 +72,22 @@ type TransferRecord struct {
 	TransferredAt int64
 	Note          string
 }
+
+// MailRecord 玩家邮件记录
+type MailRecord struct {
+	MailID          int64
+	SenderCharID    int32
+	SenderName      string
+	ReceiverCharID  int32
+	ReceiverName    string
+	Title           string
+	Content         string
+	SilverCoins     int64
+	AttachmentType  int8   // 0 无附件，1 随身背包物品，2 材料背包物品
+	AttachmentData  []byte // 物品序列化 JSON 数据
+	AttachmentName  string
+	AttachmentCount int32
+	IsRead          bool
+	IsClaimed       bool
+	CreatedAt       int64
+}

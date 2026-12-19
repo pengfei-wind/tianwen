@@ -23,10 +23,10 @@ const (
 // WingComputedStats 按境界、层数与品质折算后的羽翼属性
 type WingComputedStats struct {
 	WingType               WingType
-	RealmIndex             int // 境界序号（0~4 依次对应天星至极道境）
+	RealmIndex             int // 境界序号（0~5 依次对应天星至冥皇境）
 	RealmName              string
 	Layer                  int8 // 当前境界层数（1~5）
-	TotalLayer             int  // 累计总层数（1~25）
+	TotalLayer             int  // 累计总层数（1~30）
 	PhysAtk                int32
 	MagAtk                 int32
 	MaxHP                  int32
@@ -89,7 +89,7 @@ func NormalizeWingLayer(layer int8) int8 {
 	return layer
 }
 
-// WingRealmInfo 根据穿戴等级返回境界序号（0~4）与境界名
+// WingRealmInfo 根据穿戴等级返回境界序号（0~5）与境界名
 func WingRealmInfo(requiredLevel int16) (int, string) {
 	switch {
 	case requiredLevel < 59:
@@ -98,10 +98,12 @@ func WingRealmInfo(requiredLevel int16) (int, string) {
 		return 1, "映月境"
 	case requiredLevel < 100:
 		return 2, "炽阳境"
+	case requiredLevel < 110:
+		return 3, "浩宇境"
 	case requiredLevel < 120:
-		return 3, "太虚境"
+		return 4, "冥王境"
 	default:
-		return 4, "极道境"
+		return 5, "冥皇境"
 	}
 }
 
@@ -113,7 +115,7 @@ func WingRealmLayerText(requiredLevel int16, layer int8) string {
 	return fmt.Sprintf("%s%s", realmName, layerNames[int(normLayer)-1])
 }
 
-// WingTotalLayer 计算累计总层数（1~25）
+// WingTotalLayer 计算累计总层数（1~30）
 func WingTotalLayer(requiredLevel int16, layer int8) int {
 	realmIdx, _ := WingRealmInfo(requiredLevel)
 	normLayer := int(NormalizeWingLayer(layer))
@@ -145,7 +147,12 @@ func WingQualityBonusTenths(qualityTier int8) int32 {
 func WingLayerUpgradeCost(requiredLevel int16, currentLayer int8) int64 {
 	realmIdx, _ := WingRealmInfo(requiredLevel)
 	layer := int64(NormalizeWingLayer(currentLayer))
-	realmBase := [...]int64{2500, 6000, 12000, 22000, 35000}
+	realmBase := [...]int64{2500, 6000, 12000, 22000, 35000, 50000}
+	if realmIdx < 0 {
+		realmIdx = 0
+	} else if realmIdx >= len(realmBase) {
+		realmIdx = len(realmBase) - 1
+	}
 	return realmBase[realmIdx] + (layer-1)*500
 }
 

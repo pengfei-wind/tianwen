@@ -6,6 +6,7 @@ import (
 	"log"
 	"math"
 	"net"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,6 +27,14 @@ const (
 
 	sessionHandshakeTimeout = 15 * time.Second
 	sessionIdleTimeout      = 5 * time.Minute
+	sessionSendQueueSize    = 2048
+)
+
+var (
+	// SessionWriteTimeout 单次写帧超时阈值，超时后主动断开慢连接
+	SessionWriteTimeout = 10 * time.Second
+	// ErrSendQueueFull 异步发送队列已满时返回
+	ErrSendQueueFull = errors.New("session: 发送队列已满")
 )
 
 // MapManager 地图场景表
@@ -81,6 +90,11 @@ type GameSession struct {
 	buybackSynced     bool
 	mu                sync.Mutex
 	writeMu           sync.Mutex
+	sendMu            sync.RWMutex
+	sendCh            chan []byte
+	sendClosed        bool
+	writeLoopWG       sync.WaitGroup
+	slowAborted       atomic.Bool
 	closed            atomic.Bool
 	closeOnce         sync.Once
 	closeDone         chan struct{}
@@ -102,6 +116,9 @@ type GameSession struct {
 	shopConfirm  shopConfirmState
 	warehouseUI  warehousePanelState
 	bulkAllocUI  bulkAllocPanelState
+	mailSendUI     mailSendPanelState
+	mailInboxUI    mailInboxPanelState
+	mailClaimAllUI mailClaimAllPanelState
 
 	battle                      *BattleSession
 	spectating                  *spectateSession
@@ -153,10 +170,20 @@ func HandleGameConnection(conn net.Conn) {
 
 // Run 运行会话读包与分发循环
 func (s *GameSession) Run() {
-	defer s.Close()
+	remoteAddr := ""
+	if s.conn != nil && s.conn.RemoteAddr() != nil {
+		remoteAddr = s.conn.RemoteAddr().String()
+	}
 
-	remoteAddr := s.conn.RemoteAddr().String()
+	defer s.Close()
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[session] 连接处理异常 (%s): %v\n%s", remoteAddr, r, debug.Stack())
+		}
+	}()
+
 	log.Printf("[session] 连接建立: %s", remoteAddr)
+	s.startWriteLoop()
 
 	if err := s.readHandshake(); err != nil {
 		log.Printf("[session] 握手失败 (%s): %v", remoteAddr, err)
@@ -173,7 +200,7 @@ func (s *GameSession) Run() {
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				log.Printf("[session] 客户端断开: %s", remoteAddr)
-			} else {
+			} else if !s.closed.Load() && !s.slowAborted.Load() {
 				log.Printf("[session] 读包失败 (%s): %v", remoteAddr, err)
 			}
 			break
@@ -181,6 +208,122 @@ func (s *GameSession) Run() {
 
 		s.Dispatch(pkt)
 	}
+}
+
+func (s *GameSession) effectiveWriteTimeout() time.Duration {
+	if SessionWriteTimeout > 0 {
+		return SessionWriteTimeout
+	}
+	return 10 * time.Second
+}
+
+func writeAll(conn net.Conn, data []byte) error {
+	for len(data) > 0 {
+		n, err := conn.Write(data)
+		if err != nil {
+			return err
+		}
+		if n <= 0 {
+			return io.ErrShortWrite
+		}
+		data = data[n:]
+	}
+	return nil
+}
+
+func (s *GameSession) startWriteLoop() {
+	if s == nil || s.conn == nil {
+		return
+	}
+	s.sendMu.Lock()
+	if s.sendClosed || s.sendCh != nil {
+		s.sendMu.Unlock()
+		return
+	}
+	ch := make(chan []byte, sessionSendQueueSize)
+	s.sendCh = ch
+	s.writeLoopWG.Add(1)
+	s.sendMu.Unlock()
+
+	go s.writeLoop(ch)
+}
+
+func (s *GameSession) writeLoop(ch <-chan []byte) {
+	defer s.writeLoopWG.Done()
+
+	for frame := range ch {
+		if len(frame) == 0 {
+			continue
+		}
+		if s.conn == nil {
+			break
+		}
+		_ = s.conn.SetWriteDeadline(time.Now().Add(s.effectiveWriteTimeout()))
+		if err := writeAll(s.conn, frame); err != nil {
+			s.sendMu.Lock()
+			if s.sendCh == ch {
+				s.sendCh = nil
+			}
+			s.sendClosed = true
+			s.sendMu.Unlock()
+			if !s.closed.Load() && !s.slowAborted.Load() {
+				log.Printf("[session] 写包失败，断开连接 (%v): %v", s.conn.RemoteAddr(), err)
+			}
+			_ = s.conn.Close()
+			return
+		}
+	}
+}
+
+func (s *GameSession) abortSlowConnection() {
+	if s == nil {
+		return
+	}
+	if s.slowAborted.CompareAndSwap(false, true) {
+		addr := ""
+		if s.conn != nil && s.conn.RemoteAddr() != nil {
+			addr = s.conn.RemoteAddr().String()
+		}
+		log.Printf("[session] 发送队列已满，主动断开慢连接: %s", addr)
+	}
+	s.sendMu.Lock()
+	s.sendClosed = true
+	s.sendMu.Unlock()
+	if s.conn != nil {
+		_ = s.conn.Close()
+	}
+}
+
+func (s *GameSession) stopWriteLoop(drain bool) {
+	if s == nil {
+		return
+	}
+	if !drain && s.conn != nil {
+		_ = s.conn.Close()
+	}
+
+	s.sendMu.Lock()
+	ch := s.sendCh
+	s.sendCh = nil
+	s.sendClosed = true
+	s.sendMu.Unlock()
+
+	if ch != nil {
+		close(ch)
+	}
+	s.writeLoopWG.Wait()
+
+	if drain && s.conn != nil {
+		_ = s.conn.Close()
+	}
+}
+
+// flushAndCloseConn 排空已入队响应后关闭底层连接，避免拒绝提示被提前截断
+func (s *GameSession) flushAndCloseConn() {
+	if s == nil {
+		return
+	}
+	s.stopWriteLoop(true)
 }
 
 // readHandshake 读取 2 字节握手头
@@ -191,14 +334,55 @@ func (s *GameSession) readHandshake() error {
 	return err
 }
 
-// SendPacket 线程安全地发送数据包
-func (s *GameSession) SendPacket(pkt *protocol.Packet) error {
-	if pkt == nil {
+// sendEncodedFrame 发送预编码帧：Run 启动后走非阻塞异步队列，未启动时同步直写以兼容单元测试
+func (s *GameSession) sendEncodedFrame(frame []byte) error {
+	if s == nil || len(frame) == 0 {
 		return nil
+	}
+	if s.closed.Load() {
+		return net.ErrClosed
+	}
+
+	s.sendMu.RLock()
+	if s.sendClosed {
+		s.sendMu.RUnlock()
+		return net.ErrClosed
+	}
+	if ch := s.sendCh; ch != nil {
+		select {
+		case ch <- frame:
+			s.sendMu.RUnlock()
+			return nil
+		default:
+			s.sendMu.RUnlock()
+			s.abortSlowConnection()
+			return ErrSendQueueFull
+		}
+	}
+	s.sendMu.RUnlock()
+
+	if s.conn == nil {
+		return net.ErrClosed
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	return protocol.WriteFrame(s.conn, pkt)
+	_ = s.conn.SetWriteDeadline(time.Now().Add(s.effectiveWriteTimeout()))
+	return writeAll(s.conn, frame)
+}
+
+// SendPacket 线程安全地发送数据包
+func (s *GameSession) SendPacket(pkt *protocol.Packet) error {
+	if s == nil || pkt == nil {
+		return nil
+	}
+	if s.closed.Load() {
+		return net.ErrClosed
+	}
+	frame, err := protocol.EncodeFrame(pkt)
+	if err != nil {
+		return err
+	}
+	return s.sendEncodedFrame(frame)
 }
 
 // SendSystemNotice 发送系统提示
@@ -331,7 +515,7 @@ func (s *GameSession) Dispatch(pkt *protocol.Packet) {
 	}
 }
 
-// Close 注销会话、广播离场、保存角色并关闭连接
+// Close 先断开底层连接与写循环，再摘除场景索引、清理关联状态并存档
 func (s *GameSession) Close() {
 	if s == nil {
 		return
@@ -340,6 +524,10 @@ func (s *GameSession) Close() {
 		if s.closeDone != nil {
 			defer close(s.closeDone)
 		}
+
+		// 先关闭 socket 并停止写循环，防止旧连接阻塞在 I/O 上拖死顶号与停服流程
+		s.stopWriteLoop(false)
+
 		s.mu.Lock()
 		if s.closed.Load() {
 			s.mu.Unlock()
@@ -349,6 +537,19 @@ func (s *GameSession) Close() {
 		s.stage = StageClosed
 		s.cancelPendingSynth()
 		s.warehouseUI.reset()
+		s.mailSendUI.reset()
+		s.mailInboxUI.reset()
+		s.mailClaimAllUI.reset()
+
+		var charID int32
+		var charName string
+		accountID := s.accountID
+		playerRef := s.player
+		if playerRef != nil {
+			charID = playerRef.CharID
+			charName = playerRef.Name
+			playerRef.Team = TeamInfo{}
+		}
 
 		var activeSpar *SparBattle
 		var activeTeamBattle *TeamBattle
@@ -371,6 +572,15 @@ func (s *GameSession) Close() {
 		}
 		s.mu.Unlock()
 
+		// 先从场景广播表摘除，避免关闭过程中继续接收广播或阻碍新连接进图
+		if charID > 0 {
+			leftMapID, peers := GlobalSceneHub.Unregister(s, charID)
+			broadcastPlayerLeaveToSessions(peers, charID, leftMapID)
+			s.broadcastTeamLeave(charID, charName)
+			npc.ClearPending(charID)
+			GlobalSparHub.ClearCharacter(charID)
+		}
+
 		if activeSpectating != nil {
 			detachSpectateFromBattle(activeSpectating)
 			activeSpectating.exitByViewer(false)
@@ -385,40 +595,18 @@ func (s *GameSession) Close() {
 			activeTeamBattle.HandleDisconnect(s)
 		}
 
-		var charID int32
-		var charName string
-		var accountID int64
-		var playerRef *Player
 		s.mu.Lock()
-		accountID = s.accountID
-		if s.player != nil {
-			charID = s.player.CharID
-			charName = s.player.Name
-			s.player.Team = TeamInfo{}
-			playerRef = s.player
-			if accountID > 0 && GlobalStore != nil {
-				if err := s.SavePlayer(); err != nil {
-					log.Printf("[session] 玩家 %s 存档失败: %v", s.player.Name, err)
-				} else {
-					log.Printf("[session] 玩家 %s (ID:%d) 下线已存档", s.player.Name, charID)
-				}
+		if s.player != nil && s.accountID > 0 && GlobalStore != nil {
+			if err := s.SavePlayer(); err != nil {
+				log.Printf("[session] 玩家 %s 存档失败: %v", s.player.Name, err)
+			} else {
+				log.Printf("[session] 玩家 %s (ID:%d) 下线已存档", s.player.Name, s.player.CharID)
 			}
 		}
 		s.mu.Unlock()
 
 		if accountID > 0 {
 			OnlinePlayers.UnregisterSession(accountID, s, playerRef)
-		}
-		if charID > 0 {
-			s.broadcastTeamLeave(charID, charName)
-			npc.ClearPending(charID)
-			GlobalSparHub.ClearCharacter(charID)
-			leftMapID, peers := GlobalSceneHub.Unregister(s, charID)
-			broadcastPlayerLeaveToSessions(peers, charID, leftMapID)
-		}
-
-		if s.conn != nil {
-			_ = s.conn.Close()
 		}
 	})
 	if s.closeDone != nil {

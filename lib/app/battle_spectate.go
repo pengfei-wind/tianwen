@@ -126,12 +126,17 @@ func (sp *spectateSession) finish(notice string) {
 	sp.mu.Unlock()
 
 	if viewer != nil {
+		cleared := false
 		viewer.mu.Lock()
 		if viewer.spectating == sp {
 			viewer.spectating = nil
 			viewer.suppressNextBattleMapReload = true
+			cleared = true
 		}
 		viewer.mu.Unlock()
+		if cleared {
+			broadcastPlayerSpectateFlag(viewerCharID, false)
+		}
 	}
 }
 
@@ -608,6 +613,7 @@ func (s *GameSession) startSpectate(targetID int32) {
 		return
 	}
 
+	broadcastPlayerSpectateFlag(selfID, true)
 	if targetName != "" {
 		s.SendSystemNotice(fmt.Sprintf("你已进入【%s】的观战状态。", targetName))
 	}
@@ -641,6 +647,7 @@ func (s *GameSession) exitSpectate(sendFinish bool) {
 	}
 	s.mu.Unlock()
 
+	broadcastPlayerSpectateFlag(spec.viewerCharID, false)
 	detachSpectateFromBattle(spec)
 	spec.exitByViewer(sendFinish)
 }

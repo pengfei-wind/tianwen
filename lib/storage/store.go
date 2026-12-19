@@ -21,6 +21,8 @@ var (
 	ErrCharacterOnline    = errors.New("storage: 角色当前处于在线状态，不可进行转移交易")
 	ErrRevisionConflict   = errors.New("storage: 数据版本冲突（Revision 不一致），存档已被保护")
 	ErrInvalidCredentials = errors.New("storage: 用户名或密码错误")
+	ErrMailAlreadyClaimed = errors.New("storage: 邮件附件已领取")
+	ErrMailHasAttachment  = errors.New("storage: 邮件含有未领取附件，无法删除")
 )
 
 // Store 账号与角色存储接口
@@ -48,6 +50,17 @@ type Store interface {
 	// TransferCharacter 在事务内完成角色跨账号转移并写入转移记录
 	TransferCharacter(charID int32, fromAccountID, toAccountID int64, targetSlot int8, note string) (*TransferRecord, error)
 	GetTransferHistory(charID int32) ([]*TransferRecord, error)
+
+	// 邮件持久化与附件领取操作
+	CreateMail(mail *MailRecord) (*MailRecord, error)
+	ListMailsByReceiver(receiverCharID int32, limit int) ([]*MailRecord, error)
+	GetMail(mailID int64) (*MailRecord, error)
+	MarkMailRead(mailID int64, receiverCharID int32) error
+	ClaimMailAttachment(mailID int64, receiverCharID int32) (*MailRecord, error)
+	UnclaimMailAttachment(mailID int64, receiverCharID int32) error
+	DeleteMail(mailID int64, receiverCharID int32) error
+	DeleteClaimedMails(receiverCharID int32) (int64, error)
+	CountUnreadMails(receiverCharID int32) (int, error)
 }
 
 // GenerateSalt 生成随机十六进制盐值
