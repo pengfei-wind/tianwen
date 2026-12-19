@@ -17,7 +17,7 @@ const (
 	wingExpertDialogMain int8 = 1
 )
 
-// OpenWingExpertMenu 打开羽翼专家 Form 6 功能选择菜单（精羽制作与分解 / 羽翼追加）
+// OpenWingExpertMenu 打开羽翼专家 Form 6 功能选择菜单（精羽制作与分解 / 羽翼追加 / 羽翼洗练）
 func (s *GameSession) OpenWingExpertMenu(npcID int32) {
 	if s == nil || s.player == nil {
 		return
@@ -40,7 +40,8 @@ func (s *GameSession) OpenWingExpertMenu(npcID int32) {
 	s.sendTaskDialogPacket(0, 0, 1, "精羽淬炼，流光生翼！少侠今日需要办理哪项羽翼业务？")
 	s.sendTaskDialogPacket(0, 1, 2, "精羽制作与分解")
 	s.sendTaskDialogPacket(0, 2, 2, "羽翼追加")
-	s.sendTaskDialogPacket(0, 3, 2, "再见。")
+	s.sendTaskDialogPacket(0, 3, 2, "羽翼洗练")
+	s.sendTaskDialogPacket(0, 4, 2, "再见。")
 	s.sendTaskDialogPacket(0, 0, 100, "")
 }
 
@@ -56,6 +57,8 @@ func (s *GameSession) handleWingExpertDialog(idxTask int8) {
 		s.OpenWingExpertWorkshop(npcDef)
 	case 2:
 		s.OpenWingAppendPanel(npcID)
+	case 3:
+		s.OpenWingReforgePanel(npcID)
 	}
 }
 

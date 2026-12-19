@@ -90,6 +90,7 @@ type GameSession struct {
 	skillUI      skillPanelState
 	forgeUI      forgePanelState
 	wingExpertUI  wingExpertPanelState
+	wingReforgeUI wingReforgePanelState
 	equipCraftUI  equipCraftPanelState
 	equipAppendUI equipAppendPanelState
 	giftUI        giftPanelState
@@ -288,6 +289,9 @@ func (s *GameSession) Dispatch(pkt *protocol.Packet) {
 
 	case protocol.OpMaterialSynth:
 		s.handleMaterialSynth(pkt)
+
+	case protocol.OpShortcut:
+		s.handleShortcutPacket(pkt)
 
 	case protocol.OpStatRespec:
 		s.handleStatRespec(pkt)

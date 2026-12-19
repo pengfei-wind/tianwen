@@ -9,6 +9,11 @@ import (
 	"tw_wind/lib/ui"
 )
 
+const (
+	giftBagTabMain     int8 = 0
+	giftBagTabMaterial int8 = 1
+)
+
 // OpenGiftPanel 打开赠送物品界面（Form 191）
 func (s *GameSession) OpenGiftPanel(target *Player) bool {
 	if s == nil || s.player == nil {
@@ -34,14 +39,29 @@ func (s *GameSession) OpenGiftPanel(target *Player) bool {
 	s.closeMutuallyExclusivePanels()
 
 	s.giftUI.pageOpen = true
+	s.giftUI.bagTab = giftBagTabMain
 	s.giftUI.targetID = targetID
 	s.giftUI.targetName = targetName
 
-	uiBytes := ui.BuildGiftBagUI(forgeBagRowCount(s.player))
+	s.renderGiftPanelForm()
+	return true
+}
+
+func (s *GameSession) currentGiftBagRowCount() int {
+	if s.giftUI.bagTab == giftBagTabMaterial {
+		return equipCraftMaterialBagRowCount(s.player)
+	}
+	return forgeBagRowCount(s.player)
+}
+
+func (s *GameSession) renderGiftPanelForm() {
+	if s.player == nil {
+		return
+	}
+	uiBytes := ui.BuildGiftBagUI(s.currentGiftBagRowCount())
 	s.sendUIFormOpen(ui.GiftFormID, "191.ui", uiBytes, ui.GiftBagPopupMenuSpec)
 	_ = s.SendPacket(ui.GiftPlainFlagsPacket())
 	s.refreshGiftPanelInPlace()
-	return true
 }
 
 func (s *GameSession) refreshGiftPanelInPlace() {
@@ -51,6 +71,29 @@ func (s *GameSession) refreshGiftPanelInPlace() {
 
 	s.sendUIText(ui.GiftFormBase, "赠送物品_@_@返回")
 	s.sendUIText(ui.GiftTargetLabel, "9赠送对象："+s.giftUI.targetName)
+
+	if s.giftUI.bagTab == giftBagTabMaterial {
+		s.sendUIText(ui.GiftTabMainBag, "0背包")
+		s.sendUIText(ui.GiftTabMatBag, "3材料")
+		grid := s.buildEquipCraftMaterialBagCells()
+		cells := make([]string, len(grid))
+		for i, it := range grid {
+			if it == nil {
+				cells[i] = "&"
+				continue
+			}
+			badge := int32(0)
+			if it.Count > 1 {
+				badge = it.Count
+			}
+			cells[i] = fmt.Sprintf("#%d@%d@0@%d", uint32(it.TemplateID), badge, it.InstanceID)
+		}
+		s.sendUIText(ui.GiftBagGridTable, strings.Join(cells, "_@"))
+		return
+	}
+
+	s.sendUIText(ui.GiftTabMainBag, "3背包")
+	s.sendUIText(ui.GiftTabMatBag, "0材料")
 
 	grid := s.buildForgeBagGridCells()
 	cells := make([]string, len(grid))
@@ -97,6 +140,26 @@ func (s *GameSession) handleGiftUIForm(pkt *protocol.Packet, subCmd, resourceID,
 		return
 	}
 
+	if resourceID == ui.GiftTabMainBag {
+		if s.giftUI.bagTab != giftBagTabMain {
+			s.giftUI.bagTab = giftBagTabMain
+			s.renderGiftPanelForm()
+		} else {
+			s.refreshGiftPanelInPlace()
+		}
+		return
+	}
+
+	if resourceID == ui.GiftTabMatBag {
+		if s.giftUI.bagTab != giftBagTabMaterial {
+			s.giftUI.bagTab = giftBagTabMaterial
+			s.renderGiftPanelForm()
+		} else {
+			s.refreshGiftPanelInPlace()
+		}
+		return
+	}
+
 	if resourceID == ui.GiftBagGridTable {
 		s.handleGiftBagCellClick(pkt, extra)
 		return
@@ -106,7 +169,13 @@ func (s *GameSession) handleGiftUIForm(pkt *protocol.Packet, subCmd, resourceID,
 }
 
 func (s *GameSession) handleGiftBagCellClick(pkt *protocol.Packet, extra int32) {
-	grid := s.buildForgeBagGridCells()
+	isMatTab := s.giftUI.bagTab == giftBagTabMaterial
+	var grid []*Item
+	if isMatTab {
+		grid = s.buildEquipCraftMaterialBagCells()
+	} else {
+		grid = s.buildForgeBagGridCells()
+	}
 	var selected *Item
 
 	if len(pkt.Elements) >= 9 {
@@ -120,8 +189,14 @@ func (s *GameSession) handleGiftBagCellClick(pkt *protocol.Packet, extra int32) 
 
 	if selected == nil && len(pkt.Elements) >= 4 {
 		if idVal, ok := pkt.GetInteger(3); ok && idVal > 0 {
-			if it, _, found := s.player.FindBagItem(idVal); found {
-				selected = it
+			if isMatTab {
+				if it, _, found := s.player.FindMaterialBagItem(idVal); found {
+					selected = it
+				}
+			} else {
+				if it, _, found := s.player.FindBagItem(idVal); found {
+					selected = it
+				}
 			}
 		}
 	}
@@ -147,9 +222,17 @@ func (s *GameSession) handleGiftBagCellClick(pkt *protocol.Packet, extra int32) 
 	case 0, 1:
 		s.sendForgeItemDetail(selected)
 	case 2:
-		s.giftItemToTarget(selected)
+		if isMatTab {
+			s.giftMaterialToTarget(selected)
+		} else {
+			s.giftItemToTarget(selected)
+		}
 	case 3:
-		s.giftDropBagItem(selected)
+		if isMatTab {
+			s.giftDropMaterialItem(selected)
+		} else {
+			s.giftDropBagItem(selected)
+		}
 	default:
 		s.refreshGiftPanelInPlace()
 	}
@@ -168,6 +251,9 @@ func (s *GameSession) clearRemovedBagSelectionRefs(removedID int64) {
 	if s.wingExpertUI.inspectID == removedID || int32(s.wingExpertUI.inspectID) == int32(removedID) {
 		s.wingExpertUI.inspectID = 0
 	}
+	if s.equipCraftUI.matItemID == removedID || int32(s.equipCraftUI.matItemID) == int32(removedID) {
+		s.equipCraftUI.matItemID = 0
+	}
 }
 
 func (s *GameSession) giftDropBagItem(selected *Item) {
@@ -175,6 +261,29 @@ func (s *GameSession) giftDropBagItem(selected *Item) {
 		return
 	}
 	droppedItem, _, err := s.player.RemoveBagItem(selected.InstanceID)
+	if err != nil {
+		s.SendNotice(err.Error())
+		s.refreshGiftPanelInPlace()
+		return
+	}
+
+	s.clearRemovedBagSelectionRefs(droppedItem.InstanceID)
+
+	ackPkt := protocol.NewPacket(protocol.OpInventoryAction)
+	ackPkt.AddShort(3)
+	ackPkt.AddInt(int32(droppedItem.InstanceID))
+	_ = s.SendPacket(ackPkt)
+
+	_ = s.SavePlayer()
+	s.SendNotice(fmt.Sprintf("已丢弃【%s】", droppedItem.Name))
+	s.refreshGiftPanelInPlace()
+}
+
+func (s *GameSession) giftDropMaterialItem(selected *Item) {
+	if s.player == nil || selected == nil {
+		return
+	}
+	droppedItem, _, err := s.player.RemoveMaterialBagItem(selected.InstanceID)
 	if err != nil {
 		s.SendNotice(err.Error())
 		s.refreshGiftPanelInPlace()
@@ -218,7 +327,7 @@ func (p *Player) tryMergeStackToExistingBagSlot(item *Item) (int16, *Item, bool)
 
 	for slot := int16(1); slot <= capacity; slot++ {
 		existing := p.Bag.Slots[slot]
-		if existing == nil || existing.Type != item.Type || existing.Slot != EquipSlotNone {
+		if existing == nil || existing.Type != item.Type || existing.Slot != EquipSlotNone || existing.IsBind != item.IsBind {
 			continue
 		}
 		if config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(existing.TemplateID)) != targetNormProto {
@@ -251,6 +360,28 @@ func (s *GameSession) rollbackGiftItem(item *Item, origSlot int16, oldInstanceID
 	_, _ = s.player.AddBagItem(item)
 }
 
+func (s *GameSession) rollbackGiftMaterialItem(item *Item, origSlot int16, oldInstanceID int64) {
+	if s.player == nil || item == nil {
+		return
+	}
+	item.InstanceID = oldInstanceID
+	matBag := s.player.EnsureMaterialBag()
+	if matBag != nil {
+		matBag.mu.Lock()
+		if origSlot >= 1 && matBag.Slots[origSlot] == nil {
+			matBag.Slots[origSlot] = item
+			matBag.mu.Unlock()
+			return
+		}
+		matBag.mu.Unlock()
+	}
+	cnt := item.Count
+	if cnt <= 0 {
+		cnt = 1
+	}
+	_, _ = s.player.AddMaterialStack(item.TemplateID, item.Name, cnt, item.IsBind)
+}
+
 func formatGiftItemLabel(item *Item) string {
 	if item == nil {
 		return ""
@@ -260,6 +391,65 @@ func formatGiftItemLabel(item *Item) string {
 		return fmt.Sprintf("【%s】x%d", item.Name, item.Count)
 	}
 	return fmt.Sprintf("【%s】", item.Name)
+}
+
+func (s *GameSession) giftMaterialToTarget(selected *Item) {
+	if s.player == nil || selected == nil {
+		return
+	}
+	if s.giftUI.targetID <= 0 || s.giftUI.targetID == s.player.CharID {
+		s.SendNotice("赠送目标无效")
+		return
+	}
+
+	targetSess := findOnlineSessionForPlayer(&Player{CharID: s.giftUI.targetID})
+	if targetSess == nil || targetSess.isClosed() || targetSess.stage != StageInWorld || targetSess.player == nil || targetSess.player.CharID != s.giftUI.targetID {
+		s.SendNotice("目标玩家已下线，无法赠送")
+		return
+	}
+	targetPlayer := targetSess.player
+
+	removedItem, origSlot, err := s.player.RemoveMaterialBagItem(selected.InstanceID)
+	if err != nil {
+		s.SendNotice(err.Error())
+		s.refreshGiftPanelInPlace()
+		return
+	}
+
+	oldInstanceID := removedItem.InstanceID
+	count := removedItem.Count
+	if count <= 0 {
+		count = 1
+	}
+
+	synced, addErr := targetPlayer.AddMaterialStack(removedItem.TemplateID, removedItem.Name, count, removedItem.IsBind)
+	if addErr != nil {
+		s.rollbackGiftMaterialItem(removedItem, origSlot, oldInstanceID)
+		s.SendNotice(fmt.Sprintf("玩家%s的材料背包已满，无法赠送", targetPlayer.Name))
+		s.refreshGiftPanelInPlace()
+		return
+	}
+
+	s.clearRemovedBagSelectionRefs(oldInstanceID)
+
+	ackPkt := protocol.NewPacket(protocol.OpInventoryAction)
+	ackPkt.AddShort(3)
+	ackPkt.AddInt(int32(oldInstanceID))
+	_ = s.SendPacket(ackPkt)
+
+	for _, entry := range synced {
+		if entry.Item != nil {
+			targetSess.sendItemSyncPacket(entry.Item, 0, entry.GridSlot)
+		}
+	}
+
+	_ = s.SavePlayer()
+	_ = targetSess.SavePlayer()
+
+	itemLabel := formatGiftItemLabel(removedItem)
+	targetSess.SendNotice(fmt.Sprintf("玩家%s向您赠送了%s", s.player.Name, itemLabel))
+	s.SendNotice(fmt.Sprintf("已向玩家%s赠送了%s", targetPlayer.Name, itemLabel))
+	s.refreshGiftPanelInPlace()
 }
 
 func (s *GameSession) giftItemToTarget(selected *Item) {

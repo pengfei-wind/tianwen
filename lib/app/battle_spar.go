@@ -1847,10 +1847,18 @@ func (sb *SparBattle) completeRoundLocked() []battleOutboundPacket {
 			actor.pendingPetCmd = nil
 
 			oppCamp := oppositeSparCamp(actor.camp)
-			if sb.campAliveCountLocked(oppCamp) == 0 {
-				sb.pendingEnd = true
-				sb.winnerCamp = actor.camp
-				break
+			oppDead := sb.pendingEnd || sb.campAliveCountLocked(oppCamp) == 0
+			if oppDead {
+				if !sb.pendingEnd {
+					sb.pendingEnd = true
+					sb.winnerCamp = actor.camp
+				}
+				if !shouldExecuteActionAfterAllEnemiesDead(sub.cmd, sub.logic) || isFrozenBuffs(actor.pet.Buffs) || isCharmedActionActive(actor.pet.Buffs) {
+					refundSubmittedBattleConsumable(actor.session, sub, &out)
+					continue
+				}
+				sb.executeSparPetActionLocked(&out, actor, sub)
+				continue
 			}
 			if isFrozenBuffs(actor.pet.Buffs) {
 				sb.queueActionWithEffectsLocked(
@@ -1871,15 +1879,12 @@ func (sb *SparBattle) completeRoundLocked() []battleOutboundPacket {
 			} else {
 				sb.executeSparPetActionLocked(&out, actor, sub)
 			}
-			if sb.campAliveCountLocked(oppCamp) == 0 {
+			if !sb.pendingEnd && sb.campAliveCountLocked(oppCamp) == 0 {
 				sb.pendingEnd = true
 				sb.winnerCamp = actor.camp
-				break
-			}
-			if sb.campAliveCountLocked(actor.camp) == 0 {
+			} else if !sb.pendingEnd && sb.campAliveCountLocked(actor.camp) == 0 {
 				sb.pendingEnd = true
 				sb.winnerCamp = oppCamp
-				break
 			}
 			continue
 		}
@@ -1891,17 +1896,38 @@ func (sb *SparBattle) completeRoundLocked() []battleOutboundPacket {
 		actor.pendingCmd = nil
 
 		oppCamp := oppositeSparCamp(actor.camp)
-		if sb.campAliveCountLocked(oppCamp) == 0 {
-			sb.pendingEnd = true
-			sb.winnerCamp = actor.camp
-			break
+		oppDead := sb.pendingEnd || sb.campAliveCountLocked(oppCamp) == 0
+		if oppDead {
+			if !sb.pendingEnd {
+				sb.pendingEnd = true
+				sb.winnerCamp = actor.camp
+			}
+			if !shouldExecuteActionAfterAllEnemiesDead(sub.cmd, sub.logic) || isFrozenBuffs(actor.buffs) {
+				refundSubmittedBattleConsumable(actor.session, sub, &out)
+				continue
+			}
+			if sub.cmd.Action == battleActionSkill && !canCastAllySkillPostVictory(sub.logic, actor.mp, actor.cooldowns, actor.pet) {
+				continue
+			}
+			sb.executeFighterActionLocked(&out, actor, nil, nil, sub)
+			continue
 		}
 
 		target, targetPet := sb.resolveEnemyTargetLocked(actor.camp, sub.cmd.TargetID)
 		if target == nil && targetPet == nil {
-			sb.pendingEnd = true
-			sb.winnerCamp = actor.camp
-			break
+			if !sb.pendingEnd {
+				sb.pendingEnd = true
+				sb.winnerCamp = actor.camp
+			}
+			if !shouldExecuteActionAfterAllEnemiesDead(sub.cmd, sub.logic) || isFrozenBuffs(actor.buffs) {
+				refundSubmittedBattleConsumable(actor.session, sub, &out)
+				continue
+			}
+			if sub.cmd.Action == battleActionSkill && !canCastAllySkillPostVictory(sub.logic, actor.mp, actor.cooldowns, actor.pet) {
+				continue
+			}
+			sb.executeFighterActionLocked(&out, actor, nil, nil, sub)
+			continue
 		}
 
 		if isFrozenBuffs(actor.buffs) {
@@ -1925,15 +1951,12 @@ func (sb *SparBattle) completeRoundLocked() []battleOutboundPacket {
 		}
 
 		sb.executeFighterActionLocked(&out, actor, target, targetPet, sub)
-		if sb.campAliveCountLocked(oppCamp) == 0 {
+		if !sb.pendingEnd && sb.campAliveCountLocked(oppCamp) == 0 {
 			sb.pendingEnd = true
 			sb.winnerCamp = actor.camp
-			break
-		}
-		if sb.campAliveCountLocked(actor.camp) == 0 {
+		} else if !sb.pendingEnd && sb.campAliveCountLocked(actor.camp) == 0 {
 			sb.pendingEnd = true
 			sb.winnerCamp = oppCamp
-			break
 		}
 	}
 
@@ -2492,6 +2515,9 @@ func (sb *SparBattle) maybeTriggerSparCounterLocked(out *[]battleOutboundPacket,
 }
 
 func (sb *SparBattle) executeSparNormalAttackLocked(out *[]battleOutboundPacket, actor, target *sparFighter, targetPet *battlePetCombatant) {
+	if target == nil && targetPet == nil {
+		return
+	}
 	attacker := actor.toCombatStats(false)
 	actor.sp = clampInt16(int32(actor.sp)+int32(defaultBattleAttackSPGain), 0, int32(actor.maxSP))
 

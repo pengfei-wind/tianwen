@@ -186,11 +186,15 @@ type PlayerQuest struct {
 	Progress map[string]int32
 }
 
-// AutoHealConfig 挂机自动吃药配置
+// AutoHealConfig 挂机自动吃药与战后自动回复储备配置
 type AutoHealConfig struct {
 	Enabled     bool
 	HPThreshold int8
 	MPThreshold int8
+	AutoHPPool  int64 // 大红药包剩余自动回血储备
+	AutoMPPool  int64 // 大蓝药包剩余自动回蓝储备
+	AutoHPUsed  int64 // 大红药包累计已用回血量
+	AutoMPUsed  int64 // 大蓝药包累计已用回蓝量
 }
 
 // ClientGameConfig 客户端基础设置
@@ -198,6 +202,8 @@ type ClientGameConfig struct {
 	EnableMusic      bool
 	EnableSFX        bool
 	ReceiveWorldChat bool
+	WorldShortcuts   []ShortcutSlot `json:"world_shortcuts,omitempty"`
+	BattleShortcuts  []ShortcutSlot `json:"battle_shortcuts,omitempty"`
 }
 
 // PKSystem PK 模式与红名值

@@ -334,11 +334,19 @@ func ResolveItemBasePrice(item *Item) int32 {
 		return int32(base)
 	}
 
-	if spec, ok := config.GetPotionSpec(item.TemplateID); ok && spec != nil && spec.PriceSilver > 0 {
-		return spec.PriceSilver
+	if spec, ok := config.GetPotionSpec(item.TemplateID); ok && spec != nil {
+		if spec.PriceSilver > 0 {
+			return spec.PriceSilver
+		}
+		if spec.PriceCrystal > 0 {
+			return spec.PriceCrystal * 100
+		}
 	}
 	if item.TemplateID == StatRespecPillTemplateID {
 		return 5000
+	}
+	if config.IsWingWutongCrystalID(item.TemplateID) {
+		return config.WingWutongCrystalPriceCrystal * 100
 	}
 	if tpl, ok := config.GetFeatherTemplate(item.TemplateID); ok && tpl != nil && tpl.PriceCrystal > 0 {
 		return tpl.PriceCrystal * 100

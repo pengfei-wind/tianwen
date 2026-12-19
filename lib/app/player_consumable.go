@@ -409,10 +409,62 @@ type ConsumableUseResult struct {
 	MPRestored        int32
 	CultivationGained int32
 	AuraGained        int32
+	AutoHPPoolAdded   int64
+	AutoMPPoolAdded   int64
+	AutoHPPoolTotal   int64
+	AutoMPPoolTotal   int64
 	Remaining         int16
 	GridSlot          int16
 	RemovedIDs        []int64
 	UpdatedItems      []ConsumableSlotSync
+}
+
+// PostBattleAutoRestoreResult 战斗结束后自动回血与回蓝储备的结算结果
+type PostBattleAutoRestoreResult struct {
+	HPRestored  int32
+	MPRestored  int32
+	HPRemaining int64
+	MPRemaining int64
+	HPExhausted bool
+	MPExhausted bool
+}
+
+// ApplyPostBattleAutoRestore 战斗结束后按大红药包与大蓝药包储备自动补满气血与法力
+func (p *Player) ApplyPostBattleAutoRestore() PostBattleAutoRestoreResult {
+	var res PostBattleAutoRestoreResult
+	if p == nil {
+		return res
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.AutoHeal.AutoHPPool > 0 && p.TotalStats.MaxHP > p.HP {
+		need := int64(p.TotalStats.MaxHP - p.HP)
+		used := need
+		if used > p.AutoHeal.AutoHPPool {
+			used = p.AutoHeal.AutoHPPool
+		}
+		p.HP += int32(used)
+		p.AutoHeal.AutoHPPool -= used
+		p.AutoHeal.AutoHPUsed += used
+		res.HPRestored = int32(used)
+		res.HPRemaining = p.AutoHeal.AutoHPPool
+		res.HPExhausted = p.AutoHeal.AutoHPPool <= 0
+	}
+	if p.AutoHeal.AutoMPPool > 0 && p.TotalStats.MaxMP > p.MP {
+		need := int64(p.TotalStats.MaxMP - p.MP)
+		used := need
+		if used > p.AutoHeal.AutoMPPool {
+			used = p.AutoHeal.AutoMPPool
+		}
+		p.MP += int32(used)
+		p.AutoHeal.AutoMPPool -= used
+		p.AutoHeal.AutoMPUsed += used
+		res.MPRestored = int32(used)
+		res.MPRemaining = p.AutoHeal.AutoMPPool
+		res.MPExhausted = p.AutoHeal.AutoMPPool <= 0
+	}
+	return res
 }
 
 // CountBagConsumableByTemplate 统计背包中指定模板的可直接使用消耗品数量
@@ -489,6 +541,9 @@ func (p *Player) UseBagConsumableCount(instanceID int64, count int32) (Consumabl
 	}
 	if targetItem == nil {
 		return res, fmt.Errorf("该物品无法直接使用")
+	}
+	if config.IsWingWutongCrystalID(targetItem.TemplateID) {
+		return res, fmt.Errorf("仙级梧桐晶需在羽翼洗练界面对羽翼使用")
 	}
 	usedCount := count
 	if spec, ok := config.GetPotionSpec(targetItem.TemplateID); ok && spec != nil && (spec.GainCultivation > 0 || spec.GainAura > 0) && spec.RestoreHP <= 0 && spec.RestoreMP <= 0 {
@@ -569,6 +624,65 @@ func (p *Player) UseBagConsumableCount(instanceID int64, count int32) (Consumabl
 	}
 	if usedCount > 1 {
 		return res, fmt.Errorf("【%s】暂不支持批量使用", targetItem.Name)
+	}
+	if spec, ok := config.GetPotionSpec(targetItem.TemplateID); ok && spec != nil && (spec.AutoHPPool > 0 || spec.AutoMPPool > 0) {
+		if spec.AutoHPPool > 0 {
+			if p.AutoHeal.AutoHPPool <= 0 {
+				p.AutoHeal.AutoHPUsed = 0
+			}
+			p.AutoHeal.AutoHPPool += spec.AutoHPPool
+			if p.TotalStats.MaxHP > p.HP {
+				need := int64(p.TotalStats.MaxHP - p.HP)
+				used := need
+				if used > p.AutoHeal.AutoHPPool {
+					used = p.AutoHeal.AutoHPPool
+				}
+				p.HP += int32(used)
+				p.AutoHeal.AutoHPPool -= used
+				p.AutoHeal.AutoHPUsed += used
+				res.HPRestored = int32(used)
+			}
+		}
+		if spec.AutoMPPool > 0 {
+			if p.AutoHeal.AutoMPPool <= 0 {
+				p.AutoHeal.AutoMPUsed = 0
+			}
+			p.AutoHeal.AutoMPPool += spec.AutoMPPool
+			if p.TotalStats.MaxMP > p.MP {
+				need := int64(p.TotalStats.MaxMP - p.MP)
+				used := need
+				if used > p.AutoHeal.AutoMPPool {
+					used = p.AutoHeal.AutoMPPool
+				}
+				p.MP += int32(used)
+				p.AutoHeal.AutoMPPool -= used
+				p.AutoHeal.AutoMPUsed += used
+				res.MPRestored = int32(used)
+			}
+		}
+
+		gridSlot := targetSlot - 1
+		if gridSlot < 0 {
+			gridSlot = 0
+		}
+		remaining := int16(0)
+		if targetItem.Count > usedCount {
+			targetItem.Count -= usedCount
+			remaining = int16(targetItem.Count)
+			res.UpdatedItems = append(res.UpdatedItems, ConsumableSlotSync{Item: targetItem, GridSlot: gridSlot})
+		} else {
+			delete(p.Bag.Slots, targetSlot)
+			res.RemovedIDs = append(res.RemovedIDs, targetItem.InstanceID)
+		}
+		res.Item = targetItem
+		res.UsedCount = usedCount
+		res.AutoHPPoolAdded = spec.AutoHPPool
+		res.AutoMPPoolAdded = spec.AutoMPPool
+		res.AutoHPPoolTotal = p.AutoHeal.AutoHPPool
+		res.AutoMPPoolTotal = p.AutoHeal.AutoMPPool
+		res.Remaining = remaining
+		res.GridSlot = gridSlot
+		return res, nil
 	}
 	if spec, ok := config.GetPotionSpec(targetItem.TemplateID); ok && spec != nil && spec.IsRevive {
 		return res, fmt.Errorf("【%s】仅可在战斗中对倒地目标使用", targetItem.Name)

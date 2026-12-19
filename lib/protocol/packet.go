@@ -47,6 +47,7 @@ const (
 	OpMapAssets                    = 1407 // 地图图元矩阵与网格数据下发
 	OpMallPacket                   = 1508 // 仙晶商城与贵宾商店
 	OpMaterialSynth         uint16 = 1520 // 材料合成与分解
+	OpShortcut                     = 1523 // 快捷栏同步与自定义设置
 	OpAnnouncementResp             = 1527 // 系统公告与传音响应
 	OpAnnouncementQuery            = 1528 // 公告与信道查询请求
 	OpActivityPoll                 = 1529 // 活动公告轮询

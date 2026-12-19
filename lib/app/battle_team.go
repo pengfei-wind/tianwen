@@ -1005,12 +1005,9 @@ func (tb *TeamBattle) resolveRoundLocked(out *[]battleOutboundPacket) {
 		return entries[i].pos < entries[j].pos
 	})
 
-	// 按速度动态选取下一个存活且尚未出手的单位，保证同回合复活后仍可执行原定指令
+	// 按速度动态选取下一个存活且尚未出手的单位，敌方全灭后仍保留己方治疗与药品动作，跳过对敌攻击
 	acted := make([]bool, len(entries))
 	for {
-		if tb.allEnemiesDeadLocked() {
-			break
-		}
 		nextIdx := -1
 		for idx, entry := range entries {
 			if acted[idx] {
@@ -1033,19 +1030,37 @@ func (tb *TeamBattle) resolveRoundLocked(out *[]battleOutboundPacket) {
 		acted[nextIdx] = true
 		entry := entries[nextIdx]
 		f := entry.fighter
+		enemiesDead := tb.allEnemiesDeadLocked()
 		if entry.isPet {
-			if f.pet == nil || f.pet.HP <= 0 || f.pendingPetCmd == nil {
+			sub := f.pendingPetCmd
+			f.pendingPetCmd = nil
+			if f.pet == nil || f.pet.HP <= 0 || sub == nil {
 				continue
 			}
-			tb.executePetCommandLocked(out, f, f.pendingPetCmd)
-			f.pendingPetCmd = nil
+			if enemiesDead {
+				if !shouldExecuteActionAfterAllEnemiesDead(sub.cmd, sub.logic) || isFrozenBuffs(f.pet.Buffs) || isCharmedActionActive(f.pet.Buffs) {
+					refundSubmittedBattleConsumable(f.session, sub, out)
+					continue
+				}
+			}
+			tb.executePetCommandLocked(out, f, sub)
 			continue
 		}
-		if f.hp <= 0 || f.pendingCmd == nil {
-			continue
-		}
-		tb.executeFighterCommandLocked(out, f, f.pendingCmd)
+		sub := f.pendingCmd
 		f.pendingCmd = nil
+		if f.hp <= 0 || sub == nil {
+			continue
+		}
+		if enemiesDead {
+			if !shouldExecuteActionAfterAllEnemiesDead(sub.cmd, sub.logic) || isFrozenBuffs(f.buffs) {
+				refundSubmittedBattleConsumable(f.session, sub, out)
+				continue
+			}
+			if sub.cmd.Action == battleActionSkill && !canCastAllySkillPostVictory(sub.logic, f.mp, f.cooldowns, f.pet) {
+				continue
+			}
+		}
+		tb.executeFighterCommandLocked(out, f, sub)
 	}
 	for _, f := range tb.fighters {
 		if f != nil {
@@ -2108,6 +2123,7 @@ func (tb *TeamBattle) releaseSingleFighterSession(f *teamFighter) {
 		sess.battle.active = false
 		sess.battle = nil
 	}
+	var autoRestore PostBattleAutoRestoreResult
 	if sess.player != nil {
 		sess.player.State = StateNone
 		if f.hp > 0 {
@@ -2120,6 +2136,7 @@ func (tb *TeamBattle) releaseSingleFighterSession(f *teamFighter) {
 		if f.pet != nil {
 			sess.player.RestoreActivePetAfterBattle(f.pet.HP, false)
 		}
+		autoRestore = sess.player.ApplyPostBattleAutoRestore()
 	}
 	sess.suppressNextBattleMapReload = true
 	closed := sess.closed.Load()
@@ -2127,6 +2144,7 @@ func (tb *TeamBattle) releaseSingleFighterSession(f *teamFighter) {
 	broadcastPlayerCombatFlag(f.charID, false)
 
 	if !closed {
+		sess.sendPostBattleAutoRestoreNotice(autoRestore)
 		sess.SyncWealth()
 		sess.SyncVitals()
 		if f.pet != nil {
@@ -2149,6 +2167,12 @@ func (tb *TeamBattle) postFinishRewardAndCleanup(outcome int8, participants []*t
 		enemyName = tb.enemies[0].Name
 	}
 
+	var sharedFireTier int8
+	var hasSharedFireDrop bool
+	if outcome == BattleOutcomeVictory && isTrialBattleNPC(tb.npcDef) {
+		sharedFireTier, hasSharedFireDrop = rollTrialFireEssenceDrop()
+	}
+
 	for _, f := range participants {
 		if f == nil || f.session == nil {
 			continue
@@ -2156,6 +2180,7 @@ func (tb *TeamBattle) postFinishRewardAndCleanup(outcome int8, participants []*t
 		sess := f.session
 		var fireDrop trialFireEssenceDropResult
 		var hasFireDrop bool
+		var autoRestore PostBattleAutoRestoreResult
 		sess.mu.Lock()
 		if sess.battle != nil && sess.battle.team == tb {
 			sess.battle.active = false
@@ -2180,10 +2205,11 @@ func (tb *TeamBattle) postFinishRewardAndCleanup(outcome int8, participants []*t
 				if tb.npcDef.Battle.WinSilver > 0 {
 					sess.player.AddSilver(tb.npcDef.Battle.WinSilver)
 				}
-				if !f.disconnected && !sess.closed.Load() {
-					fireDrop, hasFireDrop = sess.player.applyTrialFireEssenceDrop(tb.npcDef)
+				if hasSharedFireDrop && !f.disconnected && !sess.closed.Load() {
+					fireDrop, hasFireDrop = sess.player.grantTrialFireEssenceTier(sharedFireTier)
 				}
 			}
+			autoRestore = sess.player.ApplyPostBattleAutoRestore()
 		}
 		sess.suppressNextBattleMapReload = true
 		closed := sess.closed.Load()
@@ -2198,6 +2224,7 @@ func (tb *TeamBattle) postFinishRewardAndCleanup(outcome int8, participants []*t
 			sess.sendTrialFireEssenceDropResult(fireDrop)
 		}
 		sess.sendPvEBattleOutcomeNotices(outcome, enemyName, tb.npcDef)
+		sess.sendPostBattleAutoRestoreNotice(autoRestore)
 		sess.SyncVitals()
 		if f.pet != nil {
 			sess.syncActivePetVitals()

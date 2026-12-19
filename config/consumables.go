@@ -21,6 +21,11 @@ const (
 	AuraStoneID             int32 = -1994962170 // 无符号 2300005126，ITEMID_FUNCTOR 区间，5511616 第 26 帧湛蓝旋珠，灵气石
 	LegacyCultivationPillID int32 = 2001008728
 	LegacyAuraStoneID       int32 = 2001005126
+
+	AutoHPPoolItemID       int32 = -1994964195 // 无符号 2300003101，ITEMID_FUNCTOR 区间，5311616 第 1 帧红袋，大红药包
+	AutoMPPoolItemID       int32 = -1994964196 // 无符号 2300003100，ITEMID_FUNCTOR 区间，5311616 第 0 帧蓝袋，大蓝药包
+	LegacyAutoHPPoolItemID int32 = -1994964887
+	LegacyAutoMPPoolItemID int32 = -1994964889
 )
 
 // PotionSpec 消耗品模板配置
@@ -32,7 +37,10 @@ type PotionSpec struct {
 	IsRevive        bool
 	GainCultivation int32
 	GainAura        int32
+	AutoHPPool      int64
+	AutoMPPool      int64
 	PriceSilver     int32
+	PriceCrystal    int32
 	Description     string
 }
 
@@ -101,8 +109,26 @@ var CultivationShopCatalog = []PotionSpec{
 	},
 }
 
+// AutoRestorePoolCatalog 自动回血与回蓝药包目录
+var AutoRestorePoolCatalog = []PotionSpec{
+	{
+		TemplateID:  AutoHPPoolItemID,
+		Name:        "大红药包",
+		AutoHPPool:  100000,
+		PriceSilver: 100000,
+		Description: "自动回血药包，使用后获得 10 万点自动回血储备，使用时与每次战斗结束自动补满气血，累计消耗完毕后失效",
+	},
+	{
+		TemplateID:  AutoMPPoolItemID,
+		Name:        "大蓝药包",
+		AutoMPPool:  30000,
+		PriceSilver: 100000,
+		Description: "自动回蓝药包，使用后获得 3 万点自动回蓝储备，使用时与每次战斗结束自动补满法力，累计消耗完毕后失效",
+	},
+}
+
 var potionSpecMap = func() map[int32]*PotionSpec {
-	m := make(map[int32]*PotionSpec, len(PotionCatalog)+len(CultivationShopCatalog)+4)
+	m := make(map[int32]*PotionSpec, len(PotionCatalog)+len(CultivationShopCatalog)+len(AutoRestorePoolCatalog)+6)
 	for i := range PotionCatalog {
 		spec := &PotionCatalog[i]
 		m[spec.TemplateID] = spec
@@ -111,8 +137,14 @@ var potionSpecMap = func() map[int32]*PotionSpec {
 		spec := &CultivationShopCatalog[i]
 		m[spec.TemplateID] = spec
 	}
+	for i := range AutoRestorePoolCatalog {
+		spec := &AutoRestorePoolCatalog[i]
+		m[spec.TemplateID] = spec
+	}
 	m[LegacyCultivationPillID] = &CultivationShopCatalog[0]
 	m[LegacyAuraStoneID] = &CultivationShopCatalog[1]
+	m[LegacyAutoHPPoolItemID] = &AutoRestorePoolCatalog[0]
+	m[LegacyAutoMPPoolItemID] = &AutoRestorePoolCatalog[1]
 	m[LegacyPotionHPID] = &PotionSpec{
 		TemplateID:  LegacyPotionHPID,
 		Name:        "金创药",
@@ -137,6 +169,10 @@ func NormalizeConsumableTemplateID(templateID int32) int32 {
 		return CultivationPillID
 	case LegacyAuraStoneID:
 		return AuraStoneID
+	case LegacyAutoHPPoolItemID:
+		return AutoHPPoolItemID
+	case LegacyAutoMPPoolItemID:
+		return AutoMPPoolItemID
 	default:
 		return templateID
 	}
@@ -155,6 +191,15 @@ func IsCurrencyConsumable(templateID int32) bool {
 		return false
 	}
 	return spec.RestoreHP <= 0 && spec.RestoreMP <= 0 && (spec.GainCultivation > 0 || spec.GainAura > 0)
+}
+
+// IsAutoRestorePoolConsumable 判断道具是否为战后自动回血或回蓝储备消耗品
+func IsAutoRestorePoolConsumable(templateID int32) bool {
+	spec, ok := GetPotionSpec(templateID)
+	if !ok || spec == nil {
+		return false
+	}
+	return spec.AutoHPPool > 0 || spec.AutoMPPool > 0
 }
 
 // FormatPotionDetailDescription 生成药品详情文本（OpCode 1032）
@@ -179,6 +224,12 @@ func FormatPotionDetailDescription(spec *PotionSpec, count int32) string {
 	}
 	if spec.GainAura > 0 {
 		lines = append(lines, fmt.Sprintf("*9功效：*4增加灵气 +%d", spec.GainAura))
+	}
+	if spec.AutoHPPool > 0 {
+		lines = append(lines, fmt.Sprintf("*9功效：*2战后自动回血储备 +%d", spec.AutoHPPool))
+	}
+	if spec.AutoMPPool > 0 {
+		lines = append(lines, fmt.Sprintf("*9功效：*3战后自动回蓝储备 +%d", spec.AutoMPPool))
 	}
 	if count > 0 {
 		lines = append(lines, fmt.Sprintf("*9数量：*0%d", count))

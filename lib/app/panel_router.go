@@ -141,9 +141,26 @@ func (st *equipAppendPanelState) close() {
 	st.clearPendingDialog()
 }
 
+// wingReforgePanelState 羽翼洗练界面选中状态
+type wingReforgePanelState struct {
+	pageOpen bool
+	npcID    int32
+	targetID int64
+}
+
+func (st *wingReforgePanelState) reset() {
+	*st = wingReforgePanelState{}
+}
+
+func (st *wingReforgePanelState) close() {
+	st.pageOpen = false
+	st.targetID = 0
+}
+
 // giftPanelState 赠送界面状态
 type giftPanelState struct {
 	pageOpen   bool
+	bagTab     int8
 	targetID   int32
 	targetName string
 }
@@ -286,6 +303,7 @@ func (s *GameSession) closeMutuallyExclusivePanels() {
 	s.skillUI.close()
 	s.forgeUI.close()
 	s.wingExpertUI.close()
+	s.wingReforgeUI.close()
 	s.equipCraftUI.close()
 	s.equipAppendUI.close()
 	s.giftUI.reset()
@@ -366,6 +384,8 @@ func (s *GameSession) handleUIFormClose(resourceID int32) {
 	case ui.WingExpertFormID, ui.WingExpertFormBase:
 		s.wingExpertUI.close()
 		s.clearSilverFallbackConfirm()
+	case ui.WingReforgeFormID, ui.WingReforgeFormBase:
+		s.wingReforgeUI.close()
 	case ui.EquipCraftFormID, ui.EquipCraftFormBase:
 		s.equipCraftUI.close()
 	case ui.EquipAppendSelectFormID, ui.EquipAppendSelectFormBase:
@@ -403,6 +423,7 @@ func (s *GameSession) handleUIFormClose(resourceID int32) {
 
 func (s *GameSession) closeTransientMenuPanels() {
 	s.wingExpertUI.pageOpen = false
+	s.wingReforgeUI.pageOpen = false
 	s.equipCraftUI.pageOpen = false
 	s.equipAppendUI.pageOpen = false
 	s.equipAppendUI.clearPendingDialog()
@@ -489,6 +510,8 @@ func (s *GameSession) dispatchUIFormByResource(pkt *protocol.Packet, subCmd, res
 		s.handleWuhunUIForm(pkt, subCmd, resourceID, extra)
 	case ui.IsWingExpertFormResource(resourceID):
 		s.handleWingExpertUIForm(pkt, subCmd, resourceID, extra)
+	case ui.IsWingReforgeFormResource(resourceID):
+		s.handleWingReforgeUIForm(pkt, subCmd, resourceID, extra)
 	case ui.IsEquipCraftFormResource(resourceID):
 		s.handleEquipCraftUIForm(pkt, subCmd, resourceID, extra)
 	case ui.IsEquipAppendSelectFormResource(resourceID):
@@ -533,6 +556,8 @@ func (s *GameSession) dispatchUIFormByActivePanel(pkt *protocol.Packet, subCmd, 
 		s.handleWuhunUIForm(pkt, subCmd, resourceID, extra)
 	case s.wingExpertUI.pageOpen:
 		s.handleWingExpertUIForm(pkt, subCmd, resourceID, extra)
+	case s.wingReforgeUI.pageOpen:
+		s.handleWingReforgeUIForm(pkt, subCmd, resourceID, extra)
 	case s.equipCraftUI.pageOpen:
 		s.handleEquipCraftUIForm(pkt, subCmd, resourceID, extra)
 	case s.equipAppendUI.selectOpen:

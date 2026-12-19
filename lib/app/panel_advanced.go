@@ -343,6 +343,20 @@ func FormatAdvancedTabBody(p *Player, tab int) string {
 		if equipLines := FormatEquipmentSetStatusLines(EvaluateEquipmentSets(p.Equipment)); len(equipLines) > 0 {
 			lines = append(lines, equipLines...)
 		}
+		if p.AutoHeal.AutoHPPool > 0 {
+			lines = append(lines,
+				"*9大红药包",
+				fmt.Sprintf("*3      已用: %d", p.AutoHeal.AutoHPUsed),
+				fmt.Sprintf("*3      剩余: %d", p.AutoHeal.AutoHPPool),
+			)
+		}
+		if p.AutoHeal.AutoMPPool > 0 {
+			lines = append(lines,
+				"*9大蓝药包",
+				fmt.Sprintf("*3      已用: %d", p.AutoHeal.AutoMPUsed),
+				fmt.Sprintf("*3      剩余: %d", p.AutoHeal.AutoMPPool),
+			)
+		}
 		return strings.Join(lines, "_")
 	}
 }

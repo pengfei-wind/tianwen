@@ -671,6 +671,27 @@ func (p *Player) RemoveBagItem(instanceID int64) (*Item, int16, error) {
 	return nil, 0, fmt.Errorf("随身背包中未找到该物品")
 }
 
+// RemoveMaterialBagItem 按实例 ID 从材料背包移除物品
+func (p *Player) RemoveMaterialBagItem(instanceID int64) (*Item, int16, error) {
+	if p == nil || p.MaterialBag == nil {
+		return nil, 0, fmt.Errorf("材料背包尚未就绪")
+	}
+	if instanceID <= 0 {
+		return nil, 0, fmt.Errorf("材料背包中未找到该物品")
+	}
+
+	p.MaterialBag.mu.Lock()
+	defer p.MaterialBag.mu.Unlock()
+
+	for slot, it := range p.MaterialBag.Slots {
+		if it != nil && (it.InstanceID == instanceID || int32(it.InstanceID) == int32(instanceID)) {
+			delete(p.MaterialBag.Slots, slot)
+			return it, slot, nil
+		}
+	}
+	return nil, 0, fmt.Errorf("材料背包中未找到该物品")
+}
+
 // EquipItemFromBag 穿戴背包装备并替换原装备回背包
 func (p *Player) EquipItemFromBag(instanceID int64) (*Item, *Item, error) {
 	if p == nil || p.Bag == nil || p.Equipment == nil {

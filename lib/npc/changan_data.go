@@ -675,6 +675,13 @@ var ChanganNPCDefinitions = []Definition{
 					MaxBuyCount:  999,
 					Description:  "装备锻造材料，可在装备锻造大师处锻造各部位装备，亦可在材料合成处融合或分解，售价 5 仙晶",
 				},
+				{
+					PrototypeID:  config.WingWutongCrystalID,
+					Name:         config.WingWutongCrystalName,
+					PriceCrystal: config.WingWutongCrystalPriceCrystal,
+					MaxBuyCount:  999,
+					Description:  "羽翼洗练晶石，可在羽翼专家处或直接使用，为羽翼随机重铸附加五维属性，售价 5 仙晶",
+				},
 			},
 		},
 	},
@@ -811,15 +818,15 @@ var ChanganNPCDefinitions = []Definition{
 	},
 	{
 		ID:              70037,
-		Name:            "巡城卫士",
-		Title:           "金吾卫当值校尉",
+		Name:            "杂货铺",
+		Title:           "长安综合杂货铺",
 		ModelID:         430227,
 		MapID:           2,
 		X:               56,
 		Y:               75,
 		InteractionType: 1,
-		Category:        CategoryDialogue,
-		Greeting:        "南门要塞，出城通向荒郊野外，仙师出行切记多备符箓。",
+		Category:        CategoryShop,
+		Greeting:        "客官请进！本店专售各种红蓝丹药、复活丹、修为丹、灵气石以及大红药包、大蓝药包！",
 		Stats: CombatStats{
 			Level:   25,
 			HP:      1800,
@@ -832,12 +839,7 @@ var ChanganNPCDefinitions = []Definition{
 			MagDef:  120,
 			Speed:   70,
 		},
-		Dialogue: &DialogueConfig{
-			Prompt: "巡城卫士：若在城外偶遇失控妖邪，不可逞强，速速回城向卫队发讯！",
-			DialogLines: []string{
-				"长安城门常开，庇护天下百姓。",
-			},
-		},
+		Shop: buildGeneralStoreShopConfig(),
 	},
 	{
 		ID:              70038,
@@ -1240,31 +1242,6 @@ var ChanganNPCDefinitions = []Definition{
 		},
 	},
 	{
-		ID:              70051,
-		Name:            "金铃侍女",
-		Title:           "修为灵气商铺",
-		ModelID:         430314,
-		MapID:           2,
-		X:               30,
-		Y:               50,
-		InteractionType: 1,
-		Category:        CategoryShop,
-		Greeting:        "少侠安好，本店以银两专售修为丹与灵气石，助少侠精进修为、充盈灵气！",
-		Stats: CombatStats{
-			Level:   14,
-			HP:      800,
-			MaxHP:   800,
-			MP:      500,
-			MaxMP:   500,
-			PhysAtk: 55,
-			PhysDef: 65,
-			MagAtk:  90,
-			MagDef:  85,
-			Speed:   65,
-		},
-		Shop: buildCultivationShopConfig(),
-	},
-	{
 		ID:              70052,
 		Name:            "装备锻造大师",
 		Title:           "神兵百炼宗师",
@@ -1605,35 +1582,11 @@ var ChanganNPCDefinitions = []Definition{
 			},
 		},
 	},
-	{
-		ID:              70063,
-		Name:            "药店老板",
-		Title:           "长安回春药铺",
-		ModelID:         430203,
-		MapID:           2,
-		X:               14,
-		Y:               48,
-		InteractionType: 1,
-		Category:        CategoryShop,
-		Greeting:        "客官请进！本店专售各种回血回蓝丹药，居家历练必备！",
-		Stats: CombatStats{
-			Level:   40,
-			HP:      3000,
-			MaxHP:   3000,
-			MP:      2000,
-			MaxMP:   2000,
-			PhysAtk: 160,
-			PhysDef: 220,
-			MagAtk:  200,
-			MagDef:  220,
-			Speed:   85,
-		},
-		Shop: buildPotionShopConfig(),
-	},
 }
 
-func buildPotionShopConfig() *ShopConfig {
-	goods := make([]ShopGoods, 0, len(config.PotionCatalog))
+func buildGeneralStoreShopConfig() *ShopConfig {
+	total := len(config.PotionCatalog) + len(config.CultivationShopCatalog) + len(config.AutoRestorePoolCatalog)
+	goods := make([]ShopGoods, 0, total)
 	for _, spec := range config.PotionCatalog {
 		goods = append(goods, ShopGoods{
 			PrototypeID: spec.TemplateID,
@@ -1643,15 +1596,6 @@ func buildPotionShopConfig() *ShopConfig {
 			Description: spec.Description,
 		})
 	}
-	return &ShopConfig{
-		ShopType:   "回春药铺",
-		StoreTitle: "长安回春药铺",
-		Goods:      goods,
-	}
-}
-
-func buildCultivationShopConfig() *ShopConfig {
-	goods := make([]ShopGoods, 0, len(config.CultivationShopCatalog))
 	for _, spec := range config.CultivationShopCatalog {
 		goods = append(goods, ShopGoods{
 			PrototypeID: spec.TemplateID,
@@ -1661,9 +1605,18 @@ func buildCultivationShopConfig() *ShopConfig {
 			Description: spec.Description,
 		})
 	}
+	for _, spec := range config.AutoRestorePoolCatalog {
+		goods = append(goods, ShopGoods{
+			PrototypeID: spec.TemplateID,
+			Name:        spec.Name,
+			PriceSilver: spec.PriceSilver,
+			MaxBuyCount: 999,
+			Description: spec.Description,
+		})
+	}
 	return &ShopConfig{
-		ShopType:   "修为灵气商铺",
-		StoreTitle: "金铃侍女商铺",
+		ShopType:   "综合杂货铺",
+		StoreTitle: "长安综合杂货铺",
 		Goods:      goods,
 	}
 }

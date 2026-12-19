@@ -183,6 +183,8 @@ func (s *GameSession) handleCameraAnchor(pkt *protocol.Packet) {
 		s.sendPlayerAppearance()
 		s.sendCharacterAttributesPanel()
 		s.sendCharacterSkillList()
+		s.sendWorldShortcuts()
+		s.sendBattleShortcuts()
 		s.syncExistingScenePlayersToSelf()
 		s.SendSystemNotice("恭迎仙友降临天问修真仙境！世间万安！")
 		playerName := s.player.Name

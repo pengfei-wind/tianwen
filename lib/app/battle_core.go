@@ -1705,6 +1705,35 @@ func refundSubmittedBattleConsumable(sess *GameSession, sub *battleSubmittedComm
 	}
 }
 
+// shouldExecuteActionAfterAllEnemiesDead 判断敌方全灭后该动作是否仍需执行完毕再退出战斗
+func shouldExecuteActionAfterAllEnemiesDead(cmd BattleCommand, logic *config.SkillLogic) bool {
+	if cmd.Action == battleActionUseItem {
+		return true
+	}
+	if cmd.Action == battleActionSkill && logic != nil && !logic.ShouldFallbackToNormalAttack() && !logic.TargetEnemyPet {
+		return logic.TargetOwnPet || logic.Scope == config.SkillScopeAlly || logic.Scope == config.SkillScopeSelf
+	}
+	return false
+}
+
+// canCastAllySkillPostVictory 校验敌方全灭后施放己方或自身技能的条件，避免法力不足或冷却时回退普攻
+func canCastAllySkillPostVictory(logic *config.SkillLogic, mp int32, cooldowns map[int32]*skillCooldownState, ownPet *battlePetCombatant) bool {
+	if logic == nil || logic.ShouldFallbackToNormalAttack() {
+		return false
+	}
+	costMP := defaultBattleSkillMPCost
+	if logic.CostMP > 0 {
+		costMP = logic.CostMP
+	}
+	if mp < costMP || getSkillCooldownRemaining(cooldowns, logic.ClientID) > 0 {
+		return false
+	}
+	if logic.TargetOwnPet && (ownPet == nil || ownPet.HP <= 0) {
+		return false
+	}
+	return true
+}
+
 // battleAutoSkillState 自动战斗客户端指令与技能面板自动勾选项状态
 type battleAutoSkillState struct {
 	autoSkillCleared      bool
@@ -1872,12 +1901,8 @@ type trialFireEssenceDropResult struct {
 	full   bool
 }
 
-func (p *Player) applyTrialFireEssenceDrop(npcDef *npc.Definition) (trialFireEssenceDropResult, bool) {
-	if p == nil || !isTrialBattleNPC(npcDef) {
-		return trialFireEssenceDropResult{}, false
-	}
-	tier, ok := rollTrialFireEssenceDrop()
-	if !ok {
+func (p *Player) grantTrialFireEssenceTier(tier int8) (trialFireEssenceDropResult, bool) {
+	if p == nil {
 		return trialFireEssenceDropResult{}, false
 	}
 	tpl, found := config.GetFireEssenceTemplateByTier(tier)
@@ -1895,6 +1920,17 @@ func (p *Player) applyTrialFireEssenceDrop(npcDef *npc.Definition) (trialFireEss
 		syncs:  syncs,
 		notice: fmt.Sprintf("试炼掉落：获得【%s】x1（已存入材料背包）！", tpl.Name),
 	}, true
+}
+
+func (p *Player) applyTrialFireEssenceDrop(npcDef *npc.Definition) (trialFireEssenceDropResult, bool) {
+	if p == nil || !isTrialBattleNPC(npcDef) {
+		return trialFireEssenceDropResult{}, false
+	}
+	tier, ok := rollTrialFireEssenceDrop()
+	if !ok {
+		return trialFireEssenceDropResult{}, false
+	}
+	return p.grantTrialFireEssenceTier(tier)
 }
 
 func (s *GameSession) sendTrialFireEssenceDropResult(res trialFireEssenceDropResult) {

@@ -118,6 +118,18 @@ func NewPlayerFromRecord(rec *storage.CharacterRecord) (*Player, error) {
 	if p.Wealth.Aura < 0 {
 		p.Wealth.Aura = 0
 	}
+	if p.AutoHeal.AutoHPPool < 0 {
+		p.AutoHeal.AutoHPPool = 0
+	}
+	if p.AutoHeal.AutoMPPool < 0 {
+		p.AutoHeal.AutoMPPool = 0
+	}
+	if p.AutoHeal.AutoHPUsed < 0 {
+		p.AutoHeal.AutoHPUsed = 0
+	}
+	if p.AutoHeal.AutoMPUsed < 0 {
+		p.AutoHeal.AutoMPUsed = 0
+	}
 	p.Revision = rec.Revision
 	p.Team = TeamInfo{}
 

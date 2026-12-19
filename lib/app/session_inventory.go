@@ -9,6 +9,7 @@ import (
 	"strings"
 	"tw_wind/config"
 	"tw_wind/lib/protocol"
+	"tw_wind/lib/ui"
 )
 
 // buildItemSyncPacket 构建物品同步包（OpCode 1008）
@@ -103,12 +104,12 @@ func (s *GameSession) buildItemSyncPacket(subCmd int8, item *Item, slot int8, gr
 	userRule := int16(0)
 	if !isEquip && item.Type == ItemTypeConsumable {
 		userRule = 3140
-		if item.TemplateID == StatRespecPillTemplateID {
+		if item.TemplateID == StatRespecPillTemplateID || config.IsWingWutongCrystalID(item.TemplateID) {
 			userRule = 1140
 		} else if spec, ok := config.GetPotionSpec(item.TemplateID); ok && spec != nil {
 			if spec.IsRevive {
 				userRule = 2140
-			} else if spec.RestoreHP <= 0 && spec.RestoreMP <= 0 && (spec.GainCultivation > 0 || spec.GainAura > 0) {
+			} else if spec.RestoreHP <= 0 && spec.RestoreMP <= 0 && (spec.GainCultivation > 0 || spec.GainAura > 0 || spec.AutoHPPool > 0 || spec.AutoMPPool > 0) {
 				userRule = 1140
 			}
 		}
@@ -263,6 +264,9 @@ func resolveItemDetail(viewer *Player, itemID int32) (int32, string) {
 	}
 	if potionSpec, ok := config.GetPotionSpec(itemID); ok && potionSpec != nil {
 		return potionSpec.TemplateID, config.FormatPotionDetailDescription(potionSpec, 0)
+	}
+	if config.IsWingWutongCrystalID(itemID) {
+		return config.WingWutongCrystalID, config.FormatWingWutongCrystalDetailDescription(0)
 	}
 	return itemID, formatUnknownItem(itemID)
 }
@@ -888,6 +892,10 @@ func (s *GameSession) handleUseConsumableItem(instanceID int64) {
 			s.useStatRespecPill(item.InstanceID)
 			return
 		}
+		if config.IsWingWutongCrystalID(item.TemplateID) {
+			s.OpenWingReforgePanel(70013)
+			return
+		}
 		if config.IsCurrencyConsumable(item.TemplateID) {
 			totalCount := s.player.CountBagConsumableByTemplate(item.TemplateID)
 			if totalCount > 1 {
@@ -1075,6 +1083,30 @@ func (s *GameSession) applyBagConsumableUse(instanceID int64, qty int32) {
 		return
 	}
 
+	if res.AutoHPPoolAdded > 0 || res.AutoMPPoolAdded > 0 {
+		s.SyncVitals()
+		_ = s.SavePlayer()
+		if s.advancedUI.pageOpen && s.advancedUI.tab == ui.AdvancedTabStatusIdx {
+			s.refreshAdvancedPanelInPlace()
+		}
+		var notice string
+		switch {
+		case res.AutoHPPoolAdded > 0 && res.AutoMPPoolAdded > 0:
+			notice = fmt.Sprintf("使用了【%s】，战后自动回血储备 +%d（当前 %d），自动回蓝储备 +%d（当前 %d）", res.Item.Name, res.AutoHPPoolAdded, res.AutoHPPoolTotal, res.AutoMPPoolAdded, res.AutoMPPoolTotal)
+		case res.AutoHPPoolAdded > 0 && res.HPRestored > 0:
+			notice = fmt.Sprintf("使用了【%s】，立即恢复气血 %d 点，战后自动回血剩余储备：%d", res.Item.Name, res.HPRestored, res.AutoHPPoolTotal)
+		case res.AutoHPPoolAdded > 0:
+			notice = fmt.Sprintf("使用了【%s】，获得 %d 点战后自动回血储备（当前剩余：%d）", res.Item.Name, res.AutoHPPoolAdded, res.AutoHPPoolTotal)
+		case res.MPRestored > 0:
+			notice = fmt.Sprintf("使用了【%s】，立即恢复法力 %d 点，战后自动回蓝剩余储备：%d", res.Item.Name, res.MPRestored, res.AutoMPPoolTotal)
+		default:
+			notice = fmt.Sprintf("使用了【%s】，获得 %d 点战后自动回蓝储备（当前剩余：%d）", res.Item.Name, res.AutoMPPoolAdded, res.AutoMPPoolTotal)
+		}
+		s.SendFloatingNotice(notice)
+		s.SendSystemNotice(notice)
+		return
+	}
+
 	s.SyncVitals()
 	_ = s.SavePlayer()
 
@@ -1085,6 +1117,26 @@ func (s *GameSession) applyBagConsumableUse(instanceID int64, qty int32) {
 		s.SendSystemNotice(fmt.Sprintf("使用了【%s】，恢复了 %d 点气血", res.Item.Name, res.HPRestored))
 	default:
 		s.SendSystemNotice(fmt.Sprintf("使用了【%s】，恢复了 %d 点法力", res.Item.Name, res.MPRestored))
+	}
+}
+
+func (s *GameSession) sendPostBattleAutoRestoreNotice(res PostBattleAutoRestoreResult) {
+	if s == nil {
+		return
+	}
+	if res.HPRestored > 0 {
+		if res.HPExhausted {
+			s.SendSystemNotice(fmt.Sprintf("大红药包自动恢复气血 %d 点（储备已耗尽）。", res.HPRestored))
+		} else {
+			s.SendSystemNotice(fmt.Sprintf("大红药包自动恢复气血 %d 点（剩余储备：%d）。", res.HPRestored, res.HPRemaining))
+		}
+	}
+	if res.MPRestored > 0 {
+		if res.MPExhausted {
+			s.SendSystemNotice(fmt.Sprintf("大蓝药包自动恢复法力 %d 点（储备已耗尽）。", res.MPRestored))
+		} else {
+			s.SendSystemNotice(fmt.Sprintf("大蓝药包自动恢复法力 %d 点（剩余储备：%d）。", res.MPRestored, res.MPRemaining))
+		}
 	}
 }
 
@@ -1166,6 +1218,9 @@ func formatItemFallbackForViewer(item *Item, viewerSect int8) string {
 		}
 		if featherTpl, ok := config.GetFeatherTemplate(item.TemplateID); ok && featherTpl != nil {
 			return config.FormatFeatherDetailDescription(featherTpl, item.Count)
+		}
+		if config.IsWingWutongCrystalID(item.TemplateID) {
+			return config.FormatWingWutongCrystalDetailDescription(item.Count)
 		}
 		if craftedSpec, ok := config.GetCraftedFeatherSpec(item.TemplateID); ok && craftedSpec != nil {
 			tier := item.FeatherTier
