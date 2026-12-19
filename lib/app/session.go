@@ -89,9 +89,10 @@ type GameSession struct {
 
 	skillUI      skillPanelState
 	forgeUI      forgePanelState
-	wingExpertUI wingExpertPanelState
-	equipCraftUI equipCraftPanelState
-	giftUI       giftPanelState
+	wingExpertUI  wingExpertPanelState
+	equipCraftUI  equipCraftPanelState
+	equipAppendUI equipAppendPanelState
+	giftUI        giftPanelState
 	wuhunUI      wuhunPanelState
 	mohunUI      mohunPanelState
 	advancedUI   advancedPanelState

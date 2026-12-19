@@ -109,7 +109,9 @@ type Item struct {
 	Durability         int16
 	MaxDurability      int16
 	EnhanceLevel       int16
-	WingLayer          int8 // 羽翼在当前境界内的层数 (1..5)
+	AppendStatKey      string `json:"append_stat_key,omitempty"`
+	AppendLevel        int8   `json:"append_level,omitempty"`
+	WingLayer          int8   // 羽翼在当前境界内的层数 (1..5)
 	IsIdentified       bool
 	GuaranteedQualTier string `json:"guaranteed_qual_tier,omitempty"` // 鉴定时保底产出的资质档位（如六等青铜锻造为“完美”）
 	Qualifications     []config.QualificationEntry
@@ -279,7 +281,7 @@ func (item *Item) CanAppraise() bool {
 	return true
 }
 
-// GetTotalStats 计算装备总属性（基础、品质、强化、资质、宝石与鉴定词条）
+// GetTotalStats 计算装备总属性（基础、品质、强化、宝石、追加、鉴定词条与资质百分比）
 func (item *Item) GetTotalStats() CombatStats {
 	if item == nil {
 		return CombatStats{}
@@ -319,6 +321,13 @@ func (item *Item) GetTotalStats() CombatStats {
 		}
 	}
 
+	for _, gem := range item.InlaidGems {
+		total.Add(gem.Bonus)
+	}
+
+	total.Add(item.AppendBonusStats())
+	total.Add(item.AppraisalStats)
+
 	if item.CanAppraise() && item.IsIdentified && len(item.Qualifications) > 0 {
 		applyQualBonus := func(base int32, pct int16) int32 {
 			if base <= 0 || pct <= 0 {
@@ -355,12 +364,6 @@ func (item *Item) GetTotalStats() CombatStats {
 			}
 		}
 	}
-
-	for _, gem := range item.InlaidGems {
-		total.Add(gem.Bonus)
-	}
-
-	total.Add(item.AppraisalStats)
 
 	return total
 }
@@ -1879,7 +1882,7 @@ func formatItemDetailSnapshot(item *Item, viewerSect int8) (int32, string) {
 	}
 	if ok && tpl != nil {
 		bp := item.GetTotalBonusPoints()
-		return protoID, tpl.FormatDetailDescriptionComplete(
+		return protoID, tpl.FormatDetailDescriptionWithAppend(
 			item.Quality,
 			item.EnhanceLevel,
 			item.Durability,
@@ -1897,6 +1900,8 @@ func formatItemDetailSnapshot(item *Item, viewerSect int8) (int32, string) {
 				Agility:   bp.Agility,
 			},
 			item.CreatorName,
+			item.AppendStatKey,
+			item.AppendLevel,
 		)
 	}
 	return protoID, formatItemFallbackForViewer(item, viewerSect)

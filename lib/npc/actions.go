@@ -55,6 +55,11 @@ type ForgeMenuBridge interface {
 	OpenForgeMenu(npcID int32)
 }
 
+// WingExpertMenuBridge 打开羽翼专家功能选择菜单的会话扩展接口
+type WingExpertMenuBridge interface {
+	OpenWingExpertMenu(npcID int32)
+}
+
 // PlayerBridge NPC 交互所需的玩家数据读写接口
 type PlayerBridge interface {
 	GetID() int32
@@ -695,29 +700,38 @@ func NewForgeActionHandler() *ForgeActionHandler {
 	return NewWingExpertActionHandler()
 }
 
-// OnClick 优先打开羽翼工坊，无对应界面时弹出引导提示
+// OnClick 优先打开羽翼专家功能菜单或工坊，无对应界面时弹出引导提示
 func (h *WingExpertActionHandler) OnClick(ctx *ActionContext) error {
 	if err := sendInteractionReceipt(ctx.Session); err != nil {
 		return err
+	}
+
+	if bridge, ok := ctx.Session.(WingExpertMenuBridge); ok {
+		bridge.OpenWingExpertMenu(ctx.NPC.ID)
+		return nil
 	}
 
 	if ctx.Session.OpenWingExpertWorkshop(ctx.NPC) {
 		return nil
 	}
 
-	prompt := "羽翼专家：可在此进行精羽合成与羽翼羽毛镶嵌，请前往羽翼专家界面中选择操作。"
+	prompt := "羽翼专家：可在此进行精羽合成、羽翼追加与羽翼羽毛镶嵌，请前往羽翼专家界面中选择操作。"
 	if ctx.NPC != nil && ctx.NPC.Dialogue != nil && ctx.NPC.Dialogue.Prompt != "" {
 		prompt = ctx.NPC.Dialogue.Prompt
 	}
 	return sendConfirmationDialog(ctx.Session, ctx.NPC.ID, prompt)
 }
 
-// OnConfirm 打开羽翼专家界面或发送提示
+// OnConfirm 打开羽翼专家功能菜单或界面，未接入界面时发送提示
 func (h *WingExpertActionHandler) OnConfirm(ctx *ActionContext) error {
+	if bridge, ok := ctx.Session.(WingExpertMenuBridge); ok {
+		bridge.OpenWingExpertMenu(ctx.NPC.ID)
+		return nil
+	}
 	if ctx.Session.OpenWingExpertWorkshop(ctx.NPC) {
 		return nil
 	}
-	ctx.Session.SendNotice("请在长安羽翼专家界面中进行精羽合成或羽翼羽毛镶嵌！")
+	ctx.Session.SendNotice("请在长安羽翼专家界面中进行精羽合成、羽翼追加或羽翼羽毛镶嵌！")
 	return nil
 }
 

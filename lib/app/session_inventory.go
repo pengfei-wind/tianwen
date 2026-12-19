@@ -963,6 +963,11 @@ func (s *GameSession) handleTaskDialog(pkt *protocol.Packet) {
 		return
 	}
 
+	if s.wingExpertUI.pendingDialog != wingExpertDialogNone {
+		s.handleWingExpertDialog(int8(idxTaskVal))
+		return
+	}
+
 	if s.equipCraftUI.pendingDialog != equipCraftDialogNone {
 		s.handleEquipCraftDialog(int8(idxTaskVal))
 		return
@@ -1300,6 +1305,15 @@ func formatItemFallbackForViewer(item *Item, viewerSect int8) string {
 		socketCount = config.MaxEquipmentSockets
 	}
 	lines = config.AppendSocketDetailLines(lines, socketCount, item.BuildSocketEntries())
+	var appendLine string
+	if item.IsWing() {
+		appendLine = config.FormatWingAppendDetailLine(item.AppendStatKey, item.AppendLevel)
+	} else {
+		appendLine = config.FormatEquipAppendDetailLine(item.AppendStatKey, item.AppendLevel)
+	}
+	if appendLine != "" {
+		lines = append(lines, appendLine)
+	}
 	lines = append(lines, "*9描述：*0蕴含玄奇道韵的修真异宝")
 	return strings.Join(lines, "_")
 }

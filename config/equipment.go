@@ -321,6 +321,31 @@ func (t *EquipmentTemplate) CanAppraise() bool {
 	return part != "羽毛" && part != "羽翼"
 }
 
+// CanAppend 判断装备是否支持属性追加（羽翼类不参与）
+func (t *EquipmentTemplate) CanAppend() bool {
+	if t == nil {
+		return false
+	}
+	if t.Slot == 17 {
+		return false
+	}
+	part := strings.TrimSpace(t.PartName)
+	return part != "羽毛" && part != "羽翼"
+}
+
+// CanWingAppend 判断装备是否为可进行羽翼追加的羽翼
+func (t *EquipmentTemplate) CanWingAppend() bool {
+	return t != nil && IsWingTemplate(t)
+}
+
+// AvailableAppendStats 返回装备在指定品质下可供追加的非零属性列表
+func (t *EquipmentTemplate) AvailableAppendStats(qualityTier int8) []EquipAppendStatDef {
+	if !t.CanAppend() {
+		return nil
+	}
+	return AvailableAppendStatsFromComputed(t.ComputeStats(qualityTier, 0))
+}
+
 // RollQualifications 为装备的所有非零基础属性抽取同一档位的鉴定资质
 func (t *EquipmentTemplate) RollQualifications(qualityTier int8) []QualificationEntry {
 	return t.RollQualificationsWithRand(qualityTier, nil)
@@ -732,6 +757,11 @@ func (t *EquipmentTemplate) FormatDetailDescriptionForViewerWithWingLayer(qualit
 
 // FormatDetailDescriptionComplete 按查看者门派、羽翼层数、附加五维属性与制造者生成完整详情文本
 func (t *EquipmentTemplate) FormatDetailDescriptionComplete(qualityTier int8, enhanceLevel int16, currentDurability int16, isIdentified bool, qualifications []QualificationEntry, socketCount int8, sockets []SocketEntry, viewerSect int8, wingLayer int8, bonusPoints EquipmentBonusPoints, creatorName string) string {
+	return t.FormatDetailDescriptionWithAppend(qualityTier, enhanceLevel, currentDurability, isIdentified, qualifications, socketCount, sockets, viewerSect, wingLayer, bonusPoints, creatorName, "", 0)
+}
+
+// FormatDetailDescriptionWithAppend 在完整详情文本基础上包含装备追加属性行
+func (t *EquipmentTemplate) FormatDetailDescriptionWithAppend(qualityTier int8, enhanceLevel int16, currentDurability int16, isIdentified bool, qualifications []QualificationEntry, socketCount int8, sockets []SocketEntry, viewerSect int8, wingLayer int8, bonusPoints EquipmentBonusPoints, creatorName string, appendStatKey string, appendLevel int8) string {
 	if qualityTier < QualityCommon {
 		qualityTier = ParseQualityTier(t.Quality)
 	}
@@ -854,6 +884,16 @@ func (t *EquipmentTemplate) FormatDetailDescriptionComplete(qualityTier int8, en
 		displaySocketCount = MaxEquipmentSockets
 	}
 	lines = AppendSocketDetailLines(lines, displaySocketCount, sockets)
+
+	appendLine := ""
+	if isWing {
+		appendLine = FormatWingAppendDetailLine(appendStatKey, appendLevel)
+	} else {
+		appendLine = FormatEquipAppendDetailLine(appendStatKey, appendLevel)
+	}
+	if appendLine != "" {
+		lines = append(lines, appendLine)
+	}
 
 	if t.SpecialEffects != "" {
 		effects := strings.Split(t.SpecialEffects, ",")

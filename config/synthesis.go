@@ -20,6 +20,13 @@ const (
 	MaterialBronzeTier4ID int32 = -1884425196 // 无符号 2410542100，四等青铜
 	MaterialBronzeTier5ID int32 = -1884415196 // 无符号 2410552100，五等青铜
 	MaterialBronzeTier6ID int32 = -1884405196 // 无符号 2410562100，六等青铜
+
+	// 火精追加材料模板编号（对应 5251616.png 第 6 帧，atlas=25, frame=6，用于装备追加）
+	MaterialFireEssenceTier1ID int32 = -1884354790 // 无符号 2410612506，一等火精
+	MaterialFireEssenceTier2ID int32 = -1884344790 // 无符号 2410622506，二等火精
+	MaterialFireEssenceTier3ID int32 = -1884334790 // 无符号 2410632506，三等火精
+	MaterialFireEssenceTier4ID int32 = -1884324790 // 无符号 2410642506，四等火精
+	MaterialFireEssenceTier5ID int32 = -1884314790 // 无符号 2410652506，五等火精
 )
 
 // MaterialTemplate 可合成与分解的打造材料模板配置
@@ -50,18 +57,21 @@ var materialFamilySpecs = []materialFamilySpec{
 	{baseU32: 2410302103, family: "云锦", maxTier: 7, usage: "缝制法袍与披风的云锦织材"},
 	{baseU32: 2410402104, family: "兽皮", maxTier: 7, usage: "鞣制护腕与战靴的坚韧皮材"},
 	{baseU32: 2410502100, family: "青铜", maxTier: 6, usage: "在装备锻造大师处锻造各部位神装的青铜灵材"},
+	{baseU32: 2410602506, family: "火精", maxTier: 5, usage: "在天工铸造师处进行装备追加的炽焰灵材"},
 }
 
 var (
 	materialTemplateList []*MaterialTemplate
 	materialTemplateMap  map[int32]*MaterialTemplate
 	bronzeByTierMap      map[int8]*MaterialTemplate
+	fireEssenceByTierMap map[int8]*MaterialTemplate
 )
 
 func init() {
 	materialTemplateList = make([]*MaterialTemplate, 0, len(materialFamilySpecs)*7)
 	materialTemplateMap = make(map[int32]*MaterialTemplate, len(materialFamilySpecs)*7)
 	bronzeByTierMap = make(map[int8]*MaterialTemplate, 6)
+	fireEssenceByTierMap = make(map[int8]*MaterialTemplate, 5)
 
 	for _, fam := range materialFamilySpecs {
 		maxTier := fam.maxTier
@@ -88,9 +98,32 @@ func init() {
 			materialTemplateMap[tplID] = tpl
 			if fam.family == "青铜" {
 				bronzeByTierMap[tier] = tpl
+			} else if fam.family == "火精" {
+				fireEssenceByTierMap[tier] = tpl
 			}
 		}
 	}
+}
+
+// GetFireEssenceTemplateByTier 按火精等阶（1~5）查询对应火精模板
+func GetFireEssenceTemplateByTier(tier int8) (*MaterialTemplate, bool) {
+	tpl, ok := fireEssenceByTierMap[tier]
+	return tpl, ok
+}
+
+// IsFireEssenceTemplateID 判断模板编号是否属于火精追加材料
+func IsFireEssenceTemplateID(templateID int32) bool {
+	tpl, ok := materialTemplateMap[templateID]
+	return ok && tpl != nil && tpl.Family == "火精"
+}
+
+// FireEssenceTierOfTemplateID 返回火精模板对应的等阶（1~5）
+func FireEssenceTierOfTemplateID(templateID int32) (int8, bool) {
+	tpl, ok := materialTemplateMap[templateID]
+	if !ok || tpl == nil || tpl.Family != "火精" {
+		return 0, false
+	}
+	return tpl.Tier, true
 }
 
 // GetBronzeTemplateByTier 按青铜等阶（1~6）查询对应青铜模板

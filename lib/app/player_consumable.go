@@ -189,6 +189,67 @@ func (p *Player) ConsumeBagConsumable(id int64) (*Item, bool) {
 	return it, ok
 }
 
+// RestoreConsumedBagItem 归还因中途被控等原因取消结算的单个消耗品，返回存放的物品与 0 起始网格索引
+func (p *Player) RestoreConsumedBagItem(item *Item, preferredGridSlot int16) (*Item, int16, bool) {
+	if p == nil || p.Bag == nil || item == nil {
+		return nil, 0, false
+	}
+
+	const defaultMaxStack int32 = 99
+	p.Bag.mu.Lock()
+	defer p.Bag.mu.Unlock()
+
+	capacity := p.Bag.Capacity
+	if capacity <= 0 {
+		capacity = DefaultBagCapacity
+	}
+	if p.Bag.Slots == nil {
+		p.Bag.Slots = make(map[int16]*Item)
+	}
+
+	slot := preferredGridSlot + 1
+	if slot >= 1 && slot <= capacity {
+		if existing, ok := p.Bag.Slots[slot]; ok && existing != nil {
+			if existing == item || existing.InstanceID == item.InstanceID {
+				existing.Count++
+				return existing, preferredGridSlot, true
+			}
+		} else {
+			item.Count = 1
+			p.Bag.Slots[slot] = item
+			return item, preferredGridSlot, true
+		}
+	}
+
+	targetTpl := config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(item.TemplateID))
+	for s := int16(1); s <= capacity; s++ {
+		existing := p.Bag.Slots[s]
+		if existing == nil || existing.Type == ItemTypeEquip || existing.Slot != EquipSlotNone || existing.IsBind != item.IsBind {
+			continue
+		}
+		if config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(existing.TemplateID)) != targetTpl {
+			continue
+		}
+		maxStack := existing.MaxStack
+		if maxStack <= 0 {
+			maxStack = defaultMaxStack
+		}
+		if existing.Count < maxStack {
+			existing.Count++
+			return existing, s - 1, true
+		}
+	}
+
+	for s := int16(1); s <= capacity; s++ {
+		if p.Bag.Slots[s] == nil {
+			item.Count = 1
+			p.Bag.Slots[s] = item
+			return item, s - 1, true
+		}
+	}
+	return nil, 0, false
+}
+
 // ConsumableSlotSync 物品变更后需要同步给客户端的背包格位（GridSlot: 背包 0..79，材料背包 80..139）
 type ConsumableSlotSync struct {
 	Item     *Item

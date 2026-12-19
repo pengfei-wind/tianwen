@@ -1099,6 +1099,10 @@ func (s *GameSession) handleMohunUIForm(pkt *protocol.Packet, subCmd, resourceID
 		if totalPages <= 1 {
 			return
 		}
+		// 忽略旧客户端同帧连发两次翻页包时携带过期页码的重复请求
+		if extra > 0 && int(extra) != s.mohunUI.exchangePage+1 {
+			return
+		}
 		prev := s.mohunUI.exchangePage - 1
 		if prev < 0 {
 			prev = totalPages - 1
@@ -1111,6 +1115,9 @@ func (s *GameSession) handleMohunUIForm(pkt *protocol.Packet, subCmd, resourceID
 		}
 		totalPages := MohunExchangeTotalPages()
 		if totalPages <= 1 {
+			return
+		}
+		if extra > 0 && int(extra) != s.mohunUI.exchangePage+1 {
 			return
 		}
 		next := (s.mohunUI.exchangePage + 1) % totalPages

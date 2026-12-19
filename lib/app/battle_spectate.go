@@ -233,6 +233,9 @@ func collectSpectateUnitImmediateEffects(unitID int32, hp int32, buffs []ActiveB
 		})
 	}
 	for _, bf := range buffs {
+		if hp <= 0 && !bf.IsPermanent {
+			continue
+		}
 		if !bf.IsPermanent && bf.RemainingTurns <= 0 {
 			continue
 		}

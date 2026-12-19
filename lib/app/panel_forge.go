@@ -31,7 +31,9 @@ func (s *GameSession) OpenForgeMenu(npcID int32) {
 	s.synthUI.pendingDialog = synthDialogNone
 	s.synthUI.pendingBatchConsumableID = 0
 	s.warehouseUI.reset()
+	s.wingExpertUI.pendingDialog = wingExpertDialogNone
 	s.equipCraftUI.pendingDialog = equipCraftDialogNone
+	s.equipAppendUI.clearPendingDialog()
 	s.clearSilverFallbackConfirm()
 
 	s.forgeUI.pendingDialog = forgeDialogMain
@@ -44,7 +46,8 @@ func (s *GameSession) OpenForgeMenu(npcID int32) {
 	s.sendTaskDialogPacket(0, 0, 1, "炉火纯青淬百炼，凡铁亦能化仙兵！少侠今日需要办理哪项铸造业务？")
 	s.sendTaskDialogPacket(0, 1, 2, "装备升级")
 	s.sendTaskDialogPacket(0, 2, 2, "装备融合")
-	s.sendTaskDialogPacket(0, 3, 2, "再见。")
+	s.sendTaskDialogPacket(0, 3, 2, "装备追加")
+	s.sendTaskDialogPacket(0, 4, 2, "再见。")
 	s.sendTaskDialogPacket(0, 0, 100, "")
 }
 
@@ -60,6 +63,8 @@ func (s *GameSession) handleForgeDialog(idxTask int8) {
 		s.OpenForgeWorkshop(npcDef)
 	case 2:
 		s.OpenForgeFuseWorkshop(npcDef)
+	case 3:
+		s.OpenEquipAppendPanel(npcID)
 	}
 }
 

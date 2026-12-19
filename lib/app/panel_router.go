@@ -3,6 +3,7 @@ package app
 import (
 	"sync"
 
+	"tw_wind/config"
 	"tw_wind/lib/protocol"
 	"tw_wind/lib/ui"
 )
@@ -58,12 +59,13 @@ func (st *forgePanelState) close() {
 	st.sacrificeID = 0
 }
 
-// wingExpertPanelState 羽翼合成与分解界面状态
+// wingExpertPanelState 羽翼合成、分解与对话菜单界面状态
 type wingExpertPanelState struct {
-	pageOpen  bool
-	leftID    int64
-	inspectID int64
-	npcID     int32
+	pageOpen      bool
+	pendingDialog int8
+	leftID        int64
+	inspectID     int64
+	npcID         int32
 }
 
 func (st *wingExpertPanelState) reset() {
@@ -72,6 +74,7 @@ func (st *wingExpertPanelState) reset() {
 
 func (st *wingExpertPanelState) close() {
 	st.pageOpen = false
+	st.pendingDialog = wingExpertDialogNone
 	st.leftID = 0
 	st.inspectID = 0
 }
@@ -103,6 +106,39 @@ func (st *equipCraftPanelState) close() {
 	st.selectedTemplateID = 0
 	st.targetTemplateID = 0
 	st.matItemID = 0
+}
+
+// equipAppendPanelState 装备与羽翼追加界面及属性选择子窗体状态
+type equipAppendPanelState struct {
+	pageOpen        bool
+	selectOpen      bool
+	wingMode        bool
+	npcID           int32
+	targetID        int64
+	pendingDialog   int8
+	pendingTargetID int64
+	pendingOptions  []config.EquipAppendStatDef
+	pendingStatKey  string
+}
+
+func (st *equipAppendPanelState) clearPendingDialog() {
+	st.selectOpen = false
+	st.pendingDialog = equipAppendDialogNone
+	st.pendingTargetID = 0
+	st.pendingOptions = nil
+	st.pendingStatKey = ""
+}
+
+func (st *equipAppendPanelState) reset() {
+	*st = equipAppendPanelState{}
+	st.clearPendingDialog()
+}
+
+func (st *equipAppendPanelState) close() {
+	st.pageOpen = false
+	st.wingMode = false
+	st.targetID = 0
+	st.clearPendingDialog()
 }
 
 // giftPanelState 赠送界面状态
@@ -251,6 +287,7 @@ func (s *GameSession) closeMutuallyExclusivePanels() {
 	s.forgeUI.close()
 	s.wingExpertUI.close()
 	s.equipCraftUI.close()
+	s.equipAppendUI.close()
 	s.giftUI.reset()
 	s.wuhunUI.close()
 	s.mohunUI.close()
@@ -331,6 +368,18 @@ func (s *GameSession) handleUIFormClose(resourceID int32) {
 		s.clearSilverFallbackConfirm()
 	case ui.EquipCraftFormID, ui.EquipCraftFormBase:
 		s.equipCraftUI.close()
+	case ui.EquipAppendSelectFormID, ui.EquipAppendSelectFormBase:
+		s.equipAppendUI.clearPendingDialog()
+		if s.equipAppendUI.pageOpen {
+			s.refreshEquipAppendInPlace()
+		}
+	case ui.EquipAppendFormID, ui.EquipAppendFormBase:
+		if !s.equipAppendUI.selectOpen {
+			s.equipAppendUI.close()
+			s.clearSilverFallbackConfirm()
+		} else {
+			s.equipAppendUI.pageOpen = false
+		}
 	case ui.GiftFormID, ui.GiftFormBase:
 		s.giftUI.reset()
 	case ui.WuhunFormID, ui.WuhunFormBase:
@@ -355,6 +404,8 @@ func (s *GameSession) handleUIFormClose(resourceID int32) {
 func (s *GameSession) closeTransientMenuPanels() {
 	s.wingExpertUI.pageOpen = false
 	s.equipCraftUI.pageOpen = false
+	s.equipAppendUI.pageOpen = false
+	s.equipAppendUI.clearPendingDialog()
 	s.giftUI.pageOpen = false
 	s.clearSilverFallbackConfirm()
 }
@@ -440,6 +491,10 @@ func (s *GameSession) dispatchUIFormByResource(pkt *protocol.Packet, subCmd, res
 		s.handleWingExpertUIForm(pkt, subCmd, resourceID, extra)
 	case ui.IsEquipCraftFormResource(resourceID):
 		s.handleEquipCraftUIForm(pkt, subCmd, resourceID, extra)
+	case ui.IsEquipAppendSelectFormResource(resourceID):
+		s.handleEquipAppendSelectUIForm(pkt, subCmd, resourceID, extra)
+	case ui.IsEquipAppendFormResource(resourceID):
+		s.handleEquipAppendUIForm(pkt, subCmd, resourceID, extra)
 	case ui.IsForgeFormResource(resourceID):
 		s.handleForgeUIForm(pkt, subCmd, resourceID, extra)
 	case resourceID == ui.SkillSoftRight:
@@ -480,6 +535,10 @@ func (s *GameSession) dispatchUIFormByActivePanel(pkt *protocol.Packet, subCmd, 
 		s.handleWingExpertUIForm(pkt, subCmd, resourceID, extra)
 	case s.equipCraftUI.pageOpen:
 		s.handleEquipCraftUIForm(pkt, subCmd, resourceID, extra)
+	case s.equipAppendUI.selectOpen:
+		s.handleEquipAppendSelectUIForm(pkt, subCmd, resourceID, extra)
+	case s.equipAppendUI.pageOpen:
+		s.handleEquipAppendUIForm(pkt, subCmd, resourceID, extra)
 	case s.forgeUI.pageOpen:
 		s.handleForgeUIForm(pkt, subCmd, resourceID, extra)
 	case s.skillUI.pageOpen:

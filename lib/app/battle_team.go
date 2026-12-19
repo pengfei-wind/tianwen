@@ -1276,35 +1276,74 @@ func (tb *TeamBattle) applyTeamItemConsumableLocked(out *[]battleOutboundPacket,
 		return
 	}
 	var (
-		resolvedID int32
-		hpPtr      *int32
-		maxHP      int32
-		mpPtr      *int32
-		maxMP      int32
+		resolvedID    int32
+		hpPtr         *int32
+		maxHP         int32
+		mpPtr         *int32
+		maxMP         int32
+		targetBuffs   *[]ActiveBuff
+		targetFighter *teamFighter
+		targetPet     *battlePetCombatant
 	)
 	for _, ally := range tb.activeFightersLocked() {
 		if ally.charID == requestedTargetID {
 			resolvedID = ally.charID
 			hpPtr, maxHP = &ally.hp, ally.maxHP
 			mpPtr, maxMP = &ally.mp, ally.maxMP
+			targetBuffs = &ally.buffs
+			targetFighter = ally
 			break
 		}
 		if ally.pet != nil && ally.pet.ID == requestedTargetID {
 			resolvedID = ally.pet.ID
 			hpPtr, maxHP = &ally.pet.HP, ally.pet.MaxHP
 			mpPtr, maxMP = &ally.pet.MP, ally.pet.MaxMP
+			targetBuffs = &ally.pet.Buffs
+			targetPet = ally.pet
 			break
+		}
+	}
+	if hpPtr == nil && sub.itemIsRevive {
+		for _, ally := range tb.activeFightersLocked() {
+			if ally.hp <= 0 {
+				resolvedID = ally.charID
+				hpPtr, maxHP = &ally.hp, ally.maxHP
+				mpPtr, maxMP = &ally.mp, ally.maxMP
+				targetBuffs = &ally.buffs
+				targetFighter = ally
+				break
+			}
+			if ally.pet != nil && ally.pet.HP <= 0 {
+				resolvedID = ally.pet.ID
+				hpPtr, maxHP = &ally.pet.HP, ally.pet.MaxHP
+				mpPtr, maxMP = &ally.pet.MP, ally.pet.MaxMP
+				targetBuffs = &ally.pet.Buffs
+				targetPet = ally.pet
+				break
+			}
 		}
 	}
 	if hpPtr == nil && fallbackFighter != nil {
 		resolvedID = fallbackFighter.charID
 		hpPtr, maxHP = &fallbackFighter.hp, fallbackFighter.maxHP
 		mpPtr, maxMP = &fallbackFighter.mp, fallbackFighter.maxMP
+		targetBuffs = &fallbackFighter.buffs
+		targetFighter = fallbackFighter
 	}
 	if hpPtr == nil {
 		return
 	}
-	effects := applyConsumableReviveOrRestoreEffects(resolvedID, hpPtr, maxHP, mpPtr, maxMP, sub.itemHeal, sub.itemMana, sub.itemIsRevive)
+	wasDead := *hpPtr <= 0
+	effects := applyConsumableReviveOrRestoreEffects(resolvedID, hpPtr, maxHP, mpPtr, maxMP, targetBuffs, sub.itemHeal, sub.itemMana, sub.itemIsRevive)
+	if sub.itemIsRevive && wasDead && *hpPtr > 0 {
+		if targetFighter != nil {
+			targetFighter.defending = false
+			targetFighter.guardTargetID = 0
+		} else if targetPet != nil {
+			targetPet.defending = false
+			targetPet.guardTargetID = 0
+		}
+	}
 	tb.emitActionWithEffectsLocked(
 		out, actorID, battleActionClientInstant, 0, resolvedID, 0, sub.itemName,
 		effects...,
@@ -1325,6 +1364,7 @@ func (tb *TeamBattle) executePetCommandLocked(out *[]battleOutboundPacket, owner
 		return
 	}
 	if isCharmedActionActive(pet.Buffs) {
+		refundSubmittedBattleConsumable(owner.session, sub, out)
 		var allies []*teamFighter
 		for _, f := range tb.activeFightersLocked() {
 			if f != nil && f.hp > 0 {
@@ -1332,6 +1372,10 @@ func (tb *TeamBattle) executePetCommandLocked(out *[]battleOutboundPacket, owner
 			}
 		}
 		if len(allies) == 0 {
+			tb.emitActionWithEffectsLocked(
+				out, pet.ID, battleActionClientInstant, 0, pet.ID, 0, "魅惑",
+				actionMarkerBattleEffect(pet.ID),
+			)
 			return
 		}
 		idx := int(battleRandFloat() * float64(len(allies)))
@@ -2110,6 +2154,8 @@ func (tb *TeamBattle) postFinishRewardAndCleanup(outcome int8, participants []*t
 			continue
 		}
 		sess := f.session
+		var fireDrop trialFireEssenceDropResult
+		var hasFireDrop bool
 		sess.mu.Lock()
 		if sess.battle != nil && sess.battle.team == tb {
 			sess.battle.active = false
@@ -2134,6 +2180,9 @@ func (tb *TeamBattle) postFinishRewardAndCleanup(outcome int8, participants []*t
 				if tb.npcDef.Battle.WinSilver > 0 {
 					sess.player.AddSilver(tb.npcDef.Battle.WinSilver)
 				}
+				if !f.disconnected && !sess.closed.Load() {
+					fireDrop, hasFireDrop = sess.player.applyTrialFireEssenceDrop(tb.npcDef)
+				}
 			}
 		}
 		sess.suppressNextBattleMapReload = true
@@ -2145,6 +2194,9 @@ func (tb *TeamBattle) postFinishRewardAndCleanup(outcome int8, participants []*t
 			continue
 		}
 
+		if hasFireDrop {
+			sess.sendTrialFireEssenceDropResult(fireDrop)
+		}
 		sess.sendPvEBattleOutcomeNotices(outcome, enemyName, tb.npcDef)
 		sess.SyncVitals()
 		if f.pet != nil {

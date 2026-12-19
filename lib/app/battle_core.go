@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"tw_wind/config"
@@ -317,15 +318,17 @@ func newBattlePetCombatantPacket(petUnit *battlePetCombatant) *protocol.Packet {
 
 // battleSubmittedCommand 同步战场（切磋/组队战）中已解析的玩家回合指令
 type battleSubmittedCommand struct {
-	cmd          BattleCommand
-	logic        *config.SkillLogic
-	skillName    string
-	skillLvl     int16
-	itemHeal     int32
-	itemMana     int32
-	itemName     string
-	itemIsRevive bool
-	isAuto       bool
+	cmd              BattleCommand
+	logic            *config.SkillLogic
+	skillName        string
+	skillLvl         int16
+	itemHeal         int32
+	itemMana         int32
+	itemName         string
+	itemIsRevive     bool
+	consumedItem     *Item
+	consumedGridSlot int16
+	isAuto           bool
 }
 
 // battleOutboundPacket 待在战场锁外发送的封包
@@ -1035,8 +1038,28 @@ func resolveBattleConsumableEffects(item *Item) (healAmount, manaAmount int32) {
 	return hpGain, mpGain
 }
 
+// clearNonPermanentBuffs 清理倒地复活目标身上的非永久状态，并生成 Delta=0 的图标移除效果
+func clearNonPermanentBuffs(targetID int32, buffs *[]ActiveBuff) []BattleEffect {
+	if buffs == nil || len(*buffs) == 0 {
+		return nil
+	}
+	var clearEffects []BattleEffect
+	kept := make([]ActiveBuff, 0, len(*buffs))
+	for _, bf := range *buffs {
+		if bf.IsPermanent {
+			kept = append(kept, bf)
+			continue
+		}
+		if bf.RemainingTurns > 0 {
+			clearEffects = append(clearEffects, buffTickBattleEffect(targetID, bf))
+		}
+	}
+	*buffs = kept
+	return clearEffects
+}
+
 // applyConsumableReviveOrRestoreEffects 根据道具类型执行战斗内复活或回血回蓝结算
-func applyConsumableReviveOrRestoreEffects(targetID int32, hp *int32, maxHP int32, mp *int32, maxMP int32, itemHeal, itemMana int32, isRevive bool) []BattleEffect {
+func applyConsumableReviveOrRestoreEffects(targetID int32, hp *int32, maxHP int32, mp *int32, maxMP int32, targetBuffs *[]ActiveBuff, itemHeal, itemMana int32, isRevive bool) []BattleEffect {
 	if itemHeal <= 0 && itemMana <= 0 {
 		itemHeal = defaultBattleHealAmount
 	}
@@ -1061,6 +1084,7 @@ func applyConsumableReviveOrRestoreEffects(targetID int32, hp *int32, maxHP int3
 					}
 				}
 			}
+			effects = append(effects, clearNonPermanentBuffs(targetID, targetBuffs)...)
 			return effects
 		}
 		if itemHeal > 0 {
@@ -1656,10 +1680,29 @@ func (s *GameSession) buildBattleSubmittedCommandWithIgnoreItemLocked(cmd Battle
 				sub.itemName = item.Name
 				sub.itemHeal, sub.itemMana = resolveBattleConsumableEffects(item)
 				sub.itemIsRevive = isReviveConsumable(item)
+				sub.consumedItem = item
+				sub.consumedGridSlot = gridSlot
 			}
 		}
 	}
 	return sub
+}
+
+// refundSubmittedBattleConsumable 退回因单位中途被控而取消结算的已扣消耗品，并排队下发背包同步包
+func refundSubmittedBattleConsumable(sess *GameSession, sub *battleSubmittedCommand, out *[]battleOutboundPacket) {
+	if sess == nil || sess.player == nil || sub == nil || sub.consumedItem == nil {
+		return
+	}
+	item := sub.consumedItem
+	gridSlot := sub.consumedGridSlot
+	sub.consumedItem = nil
+	restored, restoredSlot, ok := sess.player.RestoreConsumedBagItem(item, gridSlot)
+	if !ok || restored == nil || sess.isClosed() || out == nil {
+		return
+	}
+	if pkt := sess.buildItemSyncPacket(1, restored, 0, restoredSlot, -1, nil); pkt != nil {
+		*out = append(*out, battleOutboundPacket{dst: sess, pkt: pkt})
+	}
 }
 
 // battleAutoSkillState 自动战斗客户端指令与技能面板自动勾选项状态
@@ -1772,6 +1815,115 @@ func (s *GameSession) sendPvEBattleOutcomeNotices(outcome int8, enemyName string
 	}
 }
 
+// TrialFireEssenceDropRate 试炼战斗胜利后掉落火精的概率
+const TrialFireEssenceDropRate = 0.50
+
+var (
+	trialFireEssenceRollMu sync.RWMutex
+	trialFireEssenceRoll   = func() (float64, int) {
+		return rand.Float64(), rand.Intn(100)
+	}
+)
+
+// SetTrialFireEssenceRollForTest 替换试炼火精掉落随机源并返回恢复函数（测试用）
+func SetTrialFireEssenceRollForTest(fn func() (dropRoll float64, tierRoll int)) func() {
+	trialFireEssenceRollMu.Lock()
+	prev := trialFireEssenceRoll
+	if fn != nil {
+		trialFireEssenceRoll = fn
+	} else {
+		trialFireEssenceRoll = func() (float64, int) {
+			return rand.Float64(), rand.Intn(100)
+		}
+	}
+	trialFireEssenceRollMu.Unlock()
+	return func() {
+		trialFireEssenceRollMu.Lock()
+		trialFireEssenceRoll = prev
+		trialFireEssenceRollMu.Unlock()
+	}
+}
+
+func isTrialBattleNPC(npcDef *npc.Definition) bool {
+	return npcDef != nil && npcDef.Battle != nil && strings.Contains(npcDef.Battle.BattleType, "试炼")
+}
+
+func rollTrialFireEssenceDrop() (int8, bool) {
+	trialFireEssenceRollMu.RLock()
+	fn := trialFireEssenceRoll
+	trialFireEssenceRollMu.RUnlock()
+	dropRoll, tierRoll := fn()
+	if dropRoll >= TrialFireEssenceDropRate {
+		return 0, false
+	}
+	switch {
+	case tierRoll < 60:
+		return 3, true
+	case tierRoll < 90:
+		return 4, true
+	default:
+		return 5, true
+	}
+}
+
+type trialFireEssenceDropResult struct {
+	syncs  []ConsumableSlotSync
+	notice string
+	full   bool
+}
+
+func (p *Player) applyTrialFireEssenceDrop(npcDef *npc.Definition) (trialFireEssenceDropResult, bool) {
+	if p == nil || !isTrialBattleNPC(npcDef) {
+		return trialFireEssenceDropResult{}, false
+	}
+	tier, ok := rollTrialFireEssenceDrop()
+	if !ok {
+		return trialFireEssenceDropResult{}, false
+	}
+	tpl, found := config.GetFireEssenceTemplateByTier(tier)
+	if !found || tpl == nil {
+		return trialFireEssenceDropResult{}, false
+	}
+	syncs, err := p.AddMaterialStack(tpl.TemplateID, tpl.Name, 1, false)
+	if err != nil {
+		return trialFireEssenceDropResult{
+			notice: fmt.Sprintf("试炼掉落【%s】，但材料背包已满，请及时清理。", tpl.Name),
+			full:   true,
+		}, true
+	}
+	return trialFireEssenceDropResult{
+		syncs:  syncs,
+		notice: fmt.Sprintf("试炼掉落：获得【%s】x1（已存入材料背包）！", tpl.Name),
+	}, true
+}
+
+func (s *GameSession) sendTrialFireEssenceDropResult(res trialFireEssenceDropResult) {
+	if s == nil {
+		return
+	}
+	for _, entry := range res.syncs {
+		if entry.Item != nil {
+			s.sendItemSyncPacket(entry.Item, 0, entry.GridSlot)
+		}
+	}
+	if res.notice != "" {
+		s.SendSystemNotice(res.notice)
+		s.SendFloatingNotice(res.notice)
+	}
+}
+
+// grantTrialFireEssenceDrop 判定试炼火精掉落并下发材料同步与提示
+func (s *GameSession) grantTrialFireEssenceDrop(npcDef *npc.Definition) {
+	if s == nil || s.player == nil {
+		return
+	}
+	res, dropped := s.player.applyTrialFireEssenceDrop(npcDef)
+	if !dropped {
+		return
+	}
+	s.sendTrialFireEssenceDropResult(res)
+}
+
 var battleRandFloat = rand.Float64
 
 // SetBattleRandFloatForTest 替换战斗随机源并返回恢复函数（测试用）
@@ -1816,7 +1968,7 @@ func isCharmedBuffs(buffs []ActiveBuff) bool {
 
 func isCharmedActionActive(buffs []ActiveBuff) bool {
 	for _, bf := range buffs {
-		if bf.BuffType == config.BuffTypeCharm && bf.RemainingTurns > 0 && !bf.SkipNextTick {
+		if bf.BuffType == config.BuffTypeCharm && bf.RemainingTurns > 0 {
 			return true
 		}
 	}

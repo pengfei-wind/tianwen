@@ -392,7 +392,9 @@ func (s *GameSession) OpenWarehouseMenu(npcID int32) {
 	}
 	s.synthUI.pendingDialog = synthDialogNone
 	s.synthUI.pendingBatchConsumableID = 0
+	s.wingExpertUI.pendingDialog = wingExpertDialogNone
 	s.equipCraftUI.pendingDialog = equipCraftDialogNone
+	s.equipAppendUI.clearPendingDialog()
 	s.forgeUI.pendingDialog = forgeDialogNone
 	s.clearSilverFallbackConfirm()
 	s.warehouseUI.menuOpen = true

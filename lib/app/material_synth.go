@@ -143,7 +143,9 @@ func (s *GameSession) OpenMaterialSynthMenu(npcID int32) {
 	}
 	s.synthUI.pendingBatchConsumableID = 0
 	s.warehouseUI.reset()
+	s.wingExpertUI.pendingDialog = wingExpertDialogNone
 	s.equipCraftUI.pendingDialog = equipCraftDialogNone
+	s.equipAppendUI.clearPendingDialog()
 	s.forgeUI.pendingDialog = forgeDialogNone
 	s.clearSilverFallbackConfirm()
 	s.synthUI.pendingDialog = synthDialogMain

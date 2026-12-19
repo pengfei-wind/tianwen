@@ -1483,6 +1483,7 @@ func (sb *SparBattle) SubmitPetCommand(s *GameSession, sub *battleSubmittedComma
 		cmdCopy := sub.cmd
 		actor.autoPetCmd = &cmdCopy
 	} else if sub.cmd.Manual {
+		actor.stopAutoTimer()
 		actor.autoBattle = false
 		actor.autoPetCmd = nil
 	}
@@ -1612,6 +1613,7 @@ func (sb *SparBattle) applySparConsumableLocked(
 	defaultMaxHP int32,
 	defaultMP *int32,
 	defaultMaxMP int32,
+	defaultBuffs *[]ActiveBuff,
 	sub *battleSubmittedCommand,
 ) {
 	if sub.itemHeal <= 0 && sub.itemMana <= 0 {
@@ -1632,6 +1634,9 @@ func (sb *SparBattle) applySparConsumableLocked(
 	targetMaxHP := defaultMaxHP
 	targetMP := defaultMP
 	targetMaxMP := defaultMaxMP
+	targetBuffs := defaultBuffs
+	var targetFighter *sparFighter
+	var targetPet *battlePetCombatant
 
 	desired := sub.cmd.TargetID
 	resolved := false
@@ -1643,6 +1648,8 @@ func (sb *SparBattle) applySparConsumableLocked(
 				targetMaxHP = tf.maxHP
 				targetMP = &tf.mp
 				targetMaxMP = tf.maxMP
+				targetBuffs = &tf.buffs
+				targetFighter = tf
 				resolved = true
 			}
 		} else if pOwner, pet := sb.findPetByUnitIDLocked(desired); pOwner != nil && pOwner.camp == camp && sb.isActiveFighter(pOwner) && pet != nil {
@@ -1652,6 +1659,8 @@ func (sb *SparBattle) applySparConsumableLocked(
 				targetMaxHP = pet.MaxHP
 				targetMP = &pet.MP
 				targetMaxMP = pet.MaxMP
+				targetBuffs = &pet.Buffs
+				targetPet = pet
 				resolved = true
 			}
 		}
@@ -1667,6 +1676,8 @@ func (sb *SparBattle) applySparConsumableLocked(
 				targetMaxHP = f.maxHP
 				targetMP = &f.mp
 				targetMaxMP = f.maxMP
+				targetBuffs = &f.buffs
+				targetFighter = f
 				resolved = true
 				break
 			}
@@ -1676,13 +1687,25 @@ func (sb *SparBattle) applySparConsumableLocked(
 				targetMaxHP = f.pet.MaxHP
 				targetMP = &f.pet.MP
 				targetMaxMP = f.pet.MaxMP
+				targetBuffs = &f.pet.Buffs
+				targetPet = f.pet
 				resolved = true
 				break
 			}
 		}
 	}
 
-	effects := applyConsumableReviveOrRestoreEffects(targetID, targetHP, targetMaxHP, targetMP, targetMaxMP, sub.itemHeal, sub.itemMana, sub.itemIsRevive)
+	wasDead := targetHP != nil && *targetHP <= 0
+	effects := applyConsumableReviveOrRestoreEffects(targetID, targetHP, targetMaxHP, targetMP, targetMaxMP, targetBuffs, sub.itemHeal, sub.itemMana, sub.itemIsRevive)
+	if sub.itemIsRevive && wasDead && targetHP != nil && *targetHP > 0 {
+		if targetFighter != nil {
+			targetFighter.defending = false
+			targetFighter.guardTargetID = 0
+		} else if targetPet != nil {
+			targetPet.defending = false
+			targetPet.guardTargetID = 0
+		}
+	}
 	itemName := sub.itemName
 	if itemName == "" {
 		itemName = "金创药"
@@ -1843,6 +1866,7 @@ func (sb *SparBattle) completeRoundLocked() []battleOutboundPacket {
 				continue
 			}
 			if isCharmedActionActive(actor.pet.Buffs) {
+				refundSubmittedBattleConsumable(actor.session, sub, &out)
 				sb.executeCharmedSparPetAttackLocked(&out, actor)
 			} else {
 				sb.executeSparPetActionLocked(&out, actor, sub)
@@ -1980,7 +2004,7 @@ func (sb *SparBattle) executeFighterActionLocked(out *[]battleOutboundPacket, ac
 		)
 
 	case battleActionUseItem:
-		sb.applySparConsumableLocked(out, actor.camp, actor.unitID, &actor.hp, actor.maxHP, &actor.mp, actor.maxMP, sub)
+		sb.applySparConsumableLocked(out, actor.camp, actor.unitID, &actor.hp, actor.maxHP, &actor.mp, actor.maxMP, &actor.buffs, sub)
 
 	case battleActionSkill:
 		if sb.executeSparSkillLocked(out, actor, target, targetPet, sub) {
@@ -2012,7 +2036,7 @@ func (sb *SparBattle) executeSparPetActionLocked(out *[]battleOutboundPacket, ow
 			defendBattleEffect(pet.ID, 0),
 		)
 	case battleActionUseItem:
-		sb.applySparConsumableLocked(out, owner.camp, pet.ID, &pet.HP, pet.MaxHP, &pet.MP, pet.MaxMP, sub)
+		sb.applySparConsumableLocked(out, owner.camp, pet.ID, &pet.HP, pet.MaxHP, &pet.MP, pet.MaxMP, &pet.Buffs, sub)
 	default:
 		target, targetPet := sb.resolveEnemyTargetLocked(owner.camp, sub.cmd.TargetID)
 		if target == nil && targetPet == nil {
@@ -2550,6 +2574,16 @@ func (sb *SparBattle) executeCharmedSparPetAttackLocked(out *[]battleOutboundPac
 		}
 	}
 	if len(allies) == 0 {
+		sb.queueActionWithEffectsLocked(
+			out,
+			pet.ID,
+			battleActionClientInstant,
+			0,
+			pet.ID,
+			0,
+			"魅惑",
+			actionMarkerBattleEffect(pet.ID),
+		)
 		return
 	}
 	idx := int(battleRandFloat() * float64(len(allies)))

@@ -74,9 +74,9 @@ const (
 	// DefaultDefenseRate 物理与法术统一防御系数
 	DefaultDefenseRate = 1.0
 	// DamageBreakCoeff 破防差值放大系数
-	DamageBreakCoeff = 1.5
+	DamageBreakCoeff = 1.3
 	// DamageFloorAtkRatio 按攻击力比例计算的基础保底系数
-	DamageFloorAtkRatio = 0.20
+	DamageFloorAtkRatio = 0.10
 	// DefaultDamageVariance 统一伤害随机波动比例
 	DefaultDamageVariance = 0.05
 	// BaseCritMultiplier 全游戏统一基础暴击倍率

@@ -140,6 +140,9 @@ func ComputePlayerPowerBreakdown(p *Player) PlayerPowerBreakdown {
 			case EquipSlotTalisman:
 				pb.TalismanQualityPower += clampEquipQualityPower(item.Quality)
 				pb.TalismanSocketPower += itemEffectiveSocketCount(item)
+				if item.AppendLevel > 0 {
+					pb.TalismanEnhancePower += int(item.AppendLevel)
+				}
 			case EquipSlotWing:
 				equippedWingItem = item
 				pb.EquipQualityPower += equipQualityPower(item.Quality)
@@ -148,10 +151,16 @@ func ComputePlayerPowerBreakdown(p *Player) PlayerPowerBreakdown {
 						pb.EquipSuperiorPower++
 					}
 				}
+				if item.AppendLevel > 0 {
+					pb.EquipEnhancePower += int(item.AppendLevel)
+				}
 			default:
 				pb.EquipQualityPower += equipQualityPower(item.Quality)
 				pb.EquipSocketPower += itemEffectiveSocketCount(item)
 				pb.EquipSuperiorPower += len(item.InlaidGems)
+				if item.AppendLevel > 0 {
+					pb.EquipEnhancePower += int(item.AppendLevel)
+				}
 				pb.EquipQualPower += equipQualificationPower(item)
 			}
 		}

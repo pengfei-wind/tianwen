@@ -704,9 +704,19 @@ func (s *GameSession) executePlayerBattleCommand(cmd BattleCommand) (bool, int8)
 		var effects []BattleEffect
 		if b.pet != nil && cmd.TargetID == b.pet.ID {
 			targetID = b.pet.ID
-			effects = applyConsumableReviveOrRestoreEffects(targetID, &b.pet.HP, b.pet.MaxHP, &b.pet.MP, b.pet.MaxMP, healAmount, manaAmount, isRevive)
+			wasDead := b.pet.HP <= 0
+			effects = applyConsumableReviveOrRestoreEffects(targetID, &b.pet.HP, b.pet.MaxHP, &b.pet.MP, b.pet.MaxMP, &b.pet.Buffs, healAmount, manaAmount, isRevive)
+			if isRevive && wasDead && b.pet.HP > 0 {
+				b.pet.defending = false
+				b.pet.guardTargetID = 0
+			}
 		} else {
-			effects = applyConsumableReviveOrRestoreEffects(targetID, &p.HP, p.TotalStats.MaxHP, &p.MP, p.TotalStats.MaxMP, healAmount, manaAmount, isRevive)
+			wasDead := p.HP <= 0
+			effects = applyConsumableReviveOrRestoreEffects(targetID, &p.HP, p.TotalStats.MaxHP, &p.MP, p.TotalStats.MaxMP, &b.playerBuffs, healAmount, manaAmount, isRevive)
+			if isRevive && wasDead && p.HP > 0 {
+				b.playerDefending = false
+				b.playerGuardPet = false
+			}
 		}
 
 		s.sendBattleActionWithEffects(
@@ -1041,9 +1051,19 @@ func (s *GameSession) executePetBattleCommand(petCmd *BattleCommand) int8 {
 		var effects []BattleEffect
 		if targetID == pet.ID {
 			resolvedTarget = pet.ID
-			effects = applyConsumableReviveOrRestoreEffects(resolvedTarget, &pet.HP, pet.MaxHP, &pet.MP, pet.MaxMP, healAmount, manaAmount, isRevive)
+			wasDead := pet.HP <= 0
+			effects = applyConsumableReviveOrRestoreEffects(resolvedTarget, &pet.HP, pet.MaxHP, &pet.MP, pet.MaxMP, &pet.Buffs, healAmount, manaAmount, isRevive)
+			if isRevive && wasDead && pet.HP > 0 {
+				pet.defending = false
+				pet.guardTargetID = 0
+			}
 		} else {
-			effects = applyConsumableReviveOrRestoreEffects(resolvedTarget, &p.HP, p.TotalStats.MaxHP, &p.MP, p.TotalStats.MaxMP, healAmount, manaAmount, isRevive)
+			wasDead := p.HP <= 0
+			effects = applyConsumableReviveOrRestoreEffects(resolvedTarget, &p.HP, p.TotalStats.MaxHP, &p.MP, p.TotalStats.MaxMP, &b.playerBuffs, healAmount, manaAmount, isRevive)
+			if isRevive && wasDead && p.HP > 0 {
+				b.playerDefending = false
+				b.playerGuardPet = false
+			}
 		}
 		s.sendBattleActionWithEffects(
 			pet.ID,
@@ -2038,6 +2058,7 @@ func (s *GameSession) finishBattle(outcome int8) []*spectateSession {
 		if npcDef.Battle.WinSilver > 0 {
 			s.player.AddSilver(npcDef.Battle.WinSilver)
 		}
+		s.grantTrialFireEssenceDrop(npcDef)
 	}
 	s.sendPvEBattleOutcomeNotices(outcome, enemyName, npcDef)
 

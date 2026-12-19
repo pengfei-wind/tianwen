@@ -261,7 +261,9 @@ func (s *GameSession) OpenEquipCraftMenu(npcID int32) {
 	s.synthUI.pendingDialog = synthDialogNone
 	s.synthUI.pendingBatchConsumableID = 0
 	s.warehouseUI.reset()
+	s.wingExpertUI.pendingDialog = wingExpertDialogNone
 	s.forgeUI.pendingDialog = forgeDialogNone
+	s.equipAppendUI.clearPendingDialog()
 	s.clearSilverFallbackConfirm()
 
 	s.equipCraftUI.pendingDialog = equipCraftDialogMain
@@ -723,6 +725,10 @@ func (s *GameSession) handleEquipCraftUIForm(pkt *protocol.Packet, subCmd, resou
 	switch resourceID {
 	case ui.EquipCraftPagePrev:
 		if totalPages > 1 {
+			// 忽略旧客户端同帧连发两次翻页包时携带过期页码的重复请求
+			if extra > 0 && int(extra) != s.equipCraftUI.page+1 {
+				return
+			}
 			prev := s.equipCraftUI.page - 1
 			if prev < 0 {
 				prev = totalPages - 1
@@ -732,6 +738,9 @@ func (s *GameSession) handleEquipCraftUIForm(pkt *protocol.Packet, subCmd, resou
 		}
 	case ui.EquipCraftPageNext:
 		if totalPages > 1 {
+			if extra > 0 && int(extra) != s.equipCraftUI.page+1 {
+				return
+			}
 			s.equipCraftUI.page = (s.equipCraftUI.page + 1) % totalPages
 			s.renderEquipCraftListForm()
 		}
