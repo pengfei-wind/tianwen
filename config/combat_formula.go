@@ -22,28 +22,32 @@ func SetSkillRandFloatForTest(fn func() float64) func() {
 
 // BattleStats 技能与战斗结算用的单位属性
 type BattleStats struct {
-	ID               int32 // 参战单位编号
-	Level            int32
-	HP               int32
-	MaxHP            int32
-	MP               int32
-	MaxMP            int32
-	PhysicalAttack   int32
-	MagicalAttack    int32
-	PhysicalDefense  int32
-	MagicalDefense   int32
-	CritRate         float64 // 暴击几率（0.0~1.0）
-	CritResist       float64 // 免爆几率（0.0~1.0）
-	DodgeRate        float64 // 闪避几率（0.0~1.0）
-	DamageBonus      float64 // 附加伤害加成比例
-	DefenseBonus     float64 // 附加减伤比例
-	CritDamageBonus  float64 // 暴击伤害倍率加成
-	CritDamageResist float64 // 暴击伤害回避比例
-	CurseResist      float64 // 诅咒控制抗性比例（0.0~1.0）
-	FlatDamage       int32   // 附加固定伤害点数
-	EnhanceBonus     float64 // 攻强增伤比例
-	EnhanceReduction float64 // 防强减伤比例
-	Penetrate        float64 // 物理或法术穿透比例（0.0~0.8）
+	ID                   int32 // 参战单位编号
+	Level                int32
+	HP                   int32
+	MaxHP                int32
+	MP                   int32
+	MaxMP                int32
+	PhysicalAttack       int32
+	MagicalAttack        int32
+	PhysicalDefense      int32
+	MagicalDefense       int32
+	CritRate             float64 // 暴击几率（0.0~1.0）
+	CritResist           float64 // 免爆几率（0.0~1.0）
+	DodgeRate            float64 // 闪避几率（0.0~1.0）
+	DamageBonus          float64 // 附加伤害加成比例
+	DefenseBonus         float64 // 附加减伤比例
+	CritDamageBonus      float64 // 暴击伤害倍率加成
+	CritDamageResist     float64 // 暴击伤害回避比例
+	CurseResist          float64 // 诅咒控制抗性比例（0.0~1.0）
+	FlatDamage           int32   // 附加固定伤害点数
+	EnhanceBonus         float64 // 攻强增伤比例
+	EnhanceReduction     float64 // 防强减伤比例
+	Penetrate            float64 // 物理或法术穿透比例（0.0~0.8）
+	MustHit              bool    // 必中：无视目标闪避必定命中
+	MagicCritDamageBonus float64 // 法怒：法术暴击时附加暴击伤害加成比例
+	LowHPDamageReduce    float64 // 逆转：生命值低于 30% 时受到伤害降低比例
+	HealBonusRate        float64 // 神农：使用或受到回复效果时回复量提升比例
 }
 
 // SkillHitResult 单次技能对单个目标的结算结果
@@ -204,6 +208,40 @@ func CalcGuardShareDamage(rawDamage int32) int32 {
 	return share
 }
 
+// ApplyLowHPDamageReduce 当目标生命值低于最大生命 30% 时按比例降低受到的伤害（逆转特效）
+func ApplyLowHPDamageReduce(dmg, hp, maxHP int32, reduceRate float64) int32 {
+	if dmg <= 0 || reduceRate <= 0 || maxHP <= 0 || hp <= 0 {
+		return dmg
+	}
+	if int64(hp)*100 >= int64(maxHP)*30 {
+		return dmg
+	}
+	if reduceRate >= 1.0 {
+		return 1
+	}
+	reduced := int32(math.Round(float64(dmg) * (1.0 - reduceRate)))
+	if reduced < 1 {
+		return 1
+	}
+	return reduced
+}
+
+// ApplyHealBonus 计算回复量加成，施法方与受疗方取较大值避免自身回复重复叠加（神农特效）
+func ApplyHealBonus(amount int32, casterRate, targetRate float64) int32 {
+	if amount <= 0 {
+		return amount
+	}
+	bonus := math.Max(casterRate, targetRate)
+	if bonus <= 0 {
+		return amount
+	}
+	boosted := int32(math.Round(float64(amount) * (1.0 + bonus)))
+	if boosted <= amount {
+		return amount + 1
+	}
+	return boosted
+}
+
 // ResolveDefenseAndGuard 统一结算目标防御姿态与护卫分摊后的最终承伤
 func ResolveDefenseAndGuard(rawDamage int32, defending, guarded, ignoreDefense bool) (targetDamage, guardDamage int32) {
 	if rawDamage < 1 {
@@ -253,6 +291,7 @@ func ResolveDamageHit(caster, target BattleStats, spec HitSpec) SkillHitResult {
 		if amount < 1 {
 			amount = 1
 		}
+		amount = ApplyHealBonus(amount, caster.HealBonusRate, target.HealBonusRate)
 		res.Amount = amount
 		if spec.EffectType == EffectTypeHealHP {
 			res.RemainHP = target.HP + amount
@@ -268,7 +307,7 @@ func ResolveDamageHit(caster, target BattleStats, spec HitSpec) SkillHitResult {
 		return res
 	}
 
-	if target.DodgeRate > 0 && skillRandFloat() < target.DodgeRate {
+	if !caster.MustHit && target.DodgeRate > 0 && skillRandFloat() < target.DodgeRate {
 		res.IsDodged = true
 		return res
 	}
@@ -336,7 +375,11 @@ func ResolveDamageHit(caster, target BattleStats, spec HitSpec) SkillHitResult {
 	effCrit := EffectiveCritRate(caster.CritRate, target.CritResist)
 	if spec.CanCrit && effCrit > 0 && skillRandFloat() < effCrit {
 		res.IsCrit = true
-		raw *= EffectiveCritMultiplier(caster.CritDamageBonus, target.CritDamageResist)
+		critDmgBonus := caster.CritDamageBonus
+		if spec.EffectType == EffectTypeMagicalDamage && caster.MagicCritDamageBonus > 0 {
+			critDmgBonus += caster.MagicCritDamageBonus
+		}
+		raw *= EffectiveCritMultiplier(critDmgBonus, target.CritDamageResist)
 	}
 
 	if caster.DamageBonus != 0 {
@@ -361,6 +404,7 @@ func ResolveDamageHit(caster, target BattleStats, spec HitSpec) SkillHitResult {
 	if dmg < 1 {
 		dmg = 1
 	}
+	dmg = ApplyLowHPDamageReduce(dmg, target.HP, target.MaxHP, target.LowHPDamageReduce)
 
 	res.Amount = dmg
 	if dmg >= target.HP {

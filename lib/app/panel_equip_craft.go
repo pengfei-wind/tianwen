@@ -203,6 +203,11 @@ func (p *Player) CraftEquipmentWithBronzeRand(templateID int32, bronzeTier int8,
 
 	quality := config.RollBronzeCraftQualityWithRand(bronzeTier, r)
 	bonus := config.RollBronzeCraftBonusPointsWithRand(tpl.RequiredLevel, r)
+	var randFloat func() float64
+	if r != nil {
+		randFloat = r.Float64
+	}
+	specialEffects := config.RollEquipSpecialEffectsWithRand(tpl, randFloat)
 	guaranteedQual := ""
 	if bronzeTier >= config.BronzeMaxTier && tpl.CanAppraise() {
 		guaranteedQual = config.QualTierPerfect
@@ -235,7 +240,8 @@ func (p *Player) CraftEquipmentWithBronzeRand(templateID int32, bronzeTier int8,
 			Intellect: bonus.Intellect,
 			Agility:   bonus.Agility,
 		},
-		CreatorName: p.Name,
+		SpecialEffects: specialEffects,
+		CreatorName:    p.Name,
 	}
 	crafted.applyComputedBaseStats(tpl, quality)
 	crafted.CalculateScore()
@@ -997,6 +1003,10 @@ func (s *GameSession) performEquipCraftFromSlot() {
 	if bonusDesc != "" {
 		bonusDesc = "，附加" + bonusDesc
 	}
+	effectDesc := strings.Join(crafted.SpecialEffectNames(), " ")
+	if effectDesc != "" {
+		effectDesc = "，特效：" + effectDesc
+	}
 
 	bronzeName := "青铜"
 	if bt, ok := config.GetBronzeTemplateByTier(tier); ok && bt != nil {
@@ -1004,8 +1014,8 @@ func (s *GameSession) performEquipCraftFromSlot() {
 	}
 	cost := config.BronzeCostForLevel(crafted.RequiredLevel)
 	remain := s.player.CountBronzeByTier(tier)
-	s.sendEquipCraftNotice(fmt.Sprintf("锻造成功！消耗 %s x%d，获得%s【%s】%s（剩余 %s %d 个）",
-		bronzeName, cost, config.QualityTierName(crafted.Quality), crafted.Name, bonusDesc, bronzeName, remain))
+	s.sendEquipCraftNotice(fmt.Sprintf("锻造成功！消耗 %s x%d，获得%s【%s】%s%s（剩余 %s %d 个）",
+		bronzeName, cost, config.QualityTierName(crafted.Quality), crafted.Name, effectDesc, bonusDesc, bronzeName, remain))
 
 	s.refreshEquipCraftForgeInPlace()
 }

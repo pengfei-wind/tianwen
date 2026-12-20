@@ -281,7 +281,44 @@ func (item *Item) CanAppraise() bool {
 	return true
 }
 
-// GetTotalStats 计算装备总属性（基础、品质、强化、宝石、追加、鉴定词条与资质百分比）
+// HasSpecialEffect 判断装备实例是否拥有指定编号的装备特效
+func (item *Item) HasSpecialEffect(effectID int32) bool {
+	if item == nil || effectID <= 0 {
+		return false
+	}
+	return config.HasEquipSpecialEffect(item.SpecialEffects, effectID)
+}
+
+// SpecialEffectNames 返回装备实例全部合法特效的中文展示名称列表
+func (item *Item) SpecialEffectNames() []string {
+	if item == nil {
+		return nil
+	}
+	return config.FormatEquipSpecialEffectNames(item.SpecialEffects)
+}
+
+// EffectiveRequiredLevel 计算考虑无级别与简易特效后的实际穿戴需求等级
+func (item *Item) EffectiveRequiredLevel() int16 {
+	if item == nil {
+		return 0
+	}
+	if item.HasSpecialEffect(config.EquipEffectWuJiBie) {
+		return 0
+	}
+	req := item.RequiredLevel
+	if req <= 0 {
+		return 0
+	}
+	if item.HasSpecialEffect(config.EquipEffectJianYi) {
+		if req <= 5 {
+			return 1
+		}
+		return req - 5
+	}
+	return req
+}
+
+// GetTotalStats 计算装备总属性（基础、品质、强化、宝石、追加、鉴定词条与资质/珍宝百分比）
 func (item *Item) GetTotalStats() CombatStats {
 	if item == nil {
 		return CombatStats{}
@@ -328,8 +365,25 @@ func (item *Item) GetTotalStats() CombatStats {
 	total.Add(item.AppendBonusStats())
 	total.Add(item.AppraisalStats)
 
-	if item.CanAppraise() && item.IsIdentified && len(item.Qualifications) > 0 {
-		applyQualBonus := func(base int32, pct int16) int32 {
+	hasZhenBao := item.HasSpecialEffect(config.EquipEffectZhenBao)
+	hasQuals := item.CanAppraise() && item.IsIdentified && len(item.Qualifications) > 0
+	if hasQuals || hasZhenBao {
+		qualPct := make(map[string]int16, len(item.Qualifications))
+		if hasQuals {
+			for _, q := range item.Qualifications {
+				if q.StatKey != "" && q.Percent > 0 {
+					if _, exists := qualPct[q.StatKey]; !exists {
+						qualPct[q.StatKey] = q.Percent
+					}
+				}
+			}
+		}
+		extraPct := int16(0)
+		if hasZhenBao {
+			extraPct = 5
+		}
+		applyPctBonus := func(base int32, key string) int32 {
+			pct := qualPct[key] + extraPct
 			if base <= 0 || pct <= 0 {
 				return base
 			}
@@ -339,30 +393,16 @@ func (item *Item) GetTotalStats() CombatStats {
 			}
 			return base + bonus
 		}
-		for _, q := range item.Qualifications {
-			switch q.StatKey {
-			case "phys_atk":
-				total.PhysAtk = applyQualBonus(total.PhysAtk, q.Percent)
-			case "mag_atk":
-				total.MagAtk = applyQualBonus(total.MagAtk, q.Percent)
-			case "phys_def":
-				total.PhysDef = applyQualBonus(total.PhysDef, q.Percent)
-			case "mag_def":
-				total.MagDef = applyQualBonus(total.MagDef, q.Percent)
-			case "max_hp":
-				total.MaxHP = applyQualBonus(total.MaxHP, q.Percent)
-			case "max_mp":
-				total.MaxMP = applyQualBonus(total.MaxMP, q.Percent)
-			case "speed":
-				total.Speed = int16(applyQualBonus(int32(total.Speed), q.Percent))
-			case "hit":
-				total.Hit = int16(applyQualBonus(int32(total.Hit), q.Percent))
-			case "dodge":
-				total.Dodge = int16(applyQualBonus(int32(total.Dodge), q.Percent))
-			case "crit":
-				total.PhysCrit = int16(applyQualBonus(int32(total.PhysCrit), q.Percent))
-			}
-		}
+		total.PhysAtk = applyPctBonus(total.PhysAtk, "phys_atk")
+		total.MagAtk = applyPctBonus(total.MagAtk, "mag_atk")
+		total.PhysDef = applyPctBonus(total.PhysDef, "phys_def")
+		total.MagDef = applyPctBonus(total.MagDef, "mag_def")
+		total.MaxHP = applyPctBonus(total.MaxHP, "max_hp")
+		total.MaxMP = applyPctBonus(total.MaxMP, "max_mp")
+		total.Speed = int16(applyPctBonus(int32(total.Speed), "speed"))
+		total.Hit = int16(applyPctBonus(int32(total.Hit), "hit"))
+		total.Dodge = int16(applyPctBonus(int32(total.Dodge), "dodge"))
+		total.PhysCrit = int16(applyPctBonus(int32(total.PhysCrit), "crit"))
 	}
 
 	return total
@@ -465,6 +505,9 @@ func NewEquipmentItemFromTemplate(templateID int32, qualityTier int8) (*Item, er
 		Durability:    dur,
 		MaxDurability: dur,
 	}
+	if tpl.SpecialEffects != "" {
+		item.SpecialEffects = config.ParseEquipSpecialEffectsCSV(tpl.SpecialEffects)
+	}
 	if config.IsWingTemplate(tpl) {
 		item.WingLayer = config.WingMinLayer
 		item.SocketCount = config.MaxEquipmentSockets
@@ -481,8 +524,8 @@ func (p *Player) ValidateEquipRequirements(item *Item) error {
 	}
 	item.SyncMetaFromTemplate()
 
-	if item.RequiredLevel > 0 && int16(p.Level) < item.RequiredLevel {
-		return fmt.Errorf("等级不足！穿戴【%s】需要 %d 级（当前 %d 级）", item.Name, item.RequiredLevel, p.Level)
+	if effReqLevel := item.EffectiveRequiredLevel(); effReqLevel > 0 && int16(p.Level) < effReqLevel {
+		return fmt.Errorf("等级不足！穿戴【%s】需要 %d 级（当前 %d 级）", item.Name, effReqLevel, p.Level)
 	}
 	if item.RequiredSect > 0 && p.SectCode > 0 && !config.CanSectEquip(item.RequiredSect, p.SectCode) {
 		return fmt.Errorf("门派不符！穿戴【%s】限%s使用", item.Name, config.SectDisplayName(item.RequiredSect))
@@ -540,6 +583,9 @@ func (p *Player) UpgradeItemQuality(instanceID int64) (*Item, int8, int8, error)
 	}
 
 	item.SyncMetaFromTemplate()
+	if item.HasSpecialEffect(config.EquipEffectWuJiBie) {
+		return nil, item.Quality, item.Quality, fmt.Errorf("无级别装备不可提升品质")
+	}
 	oldQuality := item.Quality
 	if oldQuality < config.QualityCommon {
 		oldQuality = config.QualityCommon
@@ -577,6 +623,9 @@ func (p *Player) UpgradeItemLevelTier(instanceID int64) (*Item, string, int16, e
 	}
 
 	item.SyncMetaFromTemplate()
+	if item.HasSpecialEffect(config.EquipEffectWuJiBie) {
+		return nil, item.Name, item.RequiredLevel, fmt.Errorf("无级别装备不可升级")
+	}
 	tpl, hasTpl := config.GetEquipmentTemplate(item.TemplateID)
 	if !hasTpl || tpl == nil {
 		return nil, item.Name, item.RequiredLevel, fmt.Errorf("%s 暂不支持继续升级", item.Name)
@@ -652,6 +701,9 @@ func (p *Player) DowngradeItemLevelTier(instanceID int64) (*Item, string, int16,
 	}
 
 	item.SyncMetaFromTemplate()
+	if item.HasSpecialEffect(config.EquipEffectWuJiBie) {
+		return nil, item.Name, item.RequiredLevel, fmt.Errorf("无级别装备不可降级")
+	}
 	tpl, hasTpl := config.GetEquipmentTemplate(item.TemplateID)
 	if !hasTpl || tpl == nil {
 		return nil, item.Name, item.RequiredLevel, fmt.Errorf("%s 暂不支持降级", item.Name)
@@ -1882,7 +1934,16 @@ func formatItemDetailSnapshot(item *Item, viewerSect int8) (int32, string) {
 	}
 	if ok && tpl != nil {
 		bp := item.GetTotalBonusPoints()
-		return protoID, tpl.FormatDetailDescriptionWithAppend(
+		var effectNames []string
+		if len(item.SpecialEffects) > 0 {
+			effectNames = item.SpecialEffectNames()
+			if effectNames == nil {
+				effectNames = []string{}
+			}
+		} else if strings.TrimSpace(item.CreatorName) != "" || strings.TrimSpace(tpl.SpecialEffects) == "" {
+			effectNames = []string{}
+		}
+		return protoID, tpl.FormatDetailDescriptionWithEffects(
 			item.Quality,
 			item.EnhanceLevel,
 			item.Durability,
@@ -1902,6 +1963,7 @@ func formatItemDetailSnapshot(item *Item, viewerSect int8) (int32, string) {
 			item.CreatorName,
 			item.AppendStatKey,
 			item.AppendLevel,
+			effectNames,
 		)
 	}
 	return protoID, formatItemFallbackForViewer(item, viewerSect)

@@ -35,8 +35,8 @@ func (s *GameSession) buildItemSyncPacket(subCmd int8, item *Item, slot int8, gr
 		if item.IsIdentified {
 			identifiedShort = 1
 		}
-		if item.RequiredLevel > 0 {
-			lvl := item.RequiredLevel
+		if effLvl := item.EffectiveRequiredLevel(); effLvl > 0 {
+			lvl := effLvl
 			if lvl > 255 {
 				lvl = 255
 			}
@@ -1431,6 +1431,31 @@ func formatItemFallbackForViewer(item *Item, viewerSect int8) string {
 	}
 	if appendLine != "" {
 		lines = append(lines, appendLine)
+	}
+	if effectNames := item.SpecialEffectNames(); len(effectNames) > 0 {
+		for i, eff := range effectNames {
+			if i == 0 {
+				lines = append(lines, "*9特效：*4"+eff)
+			} else {
+				lines = append(lines, "　　　*4"+eff)
+			}
+		}
+	}
+	bp := item.GetTotalBonusPoints()
+	if bonusLines := (config.EquipmentBonusPoints{
+		Strength:  bp.Strength,
+		Defense:   bp.Defense,
+		Vitality:  bp.Vitality,
+		Intellect: bp.Intellect,
+		Agility:   bp.Agility,
+	}).FormatDetailLines(); len(bonusLines) > 0 {
+		for i, bl := range bonusLines {
+			if i == 0 {
+				lines = append(lines, "*9附加属性：*4"+bl)
+			} else {
+				lines = append(lines, "　　　　　*4"+bl)
+			}
+		}
 	}
 	lines = append(lines, "*9描述：*0蕴含玄奇道韵的修真异宝")
 	return strings.Join(lines, "_")

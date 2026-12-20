@@ -123,32 +123,34 @@ type characterDetailDTO struct {
 }
 
 type inventoryItemDTO struct {
-	Slot           int16                       `json:"slot"`
-	InstanceID     int64                       `json:"instance_id"`
-	TemplateID     int32                       `json:"template_id"`
-	Name           string                      `json:"name"`
-	Type           string                      `json:"type"`
-	Count          int32                       `json:"count"`
-	MaxStack       int32                       `json:"max_stack"`
-	EnhanceLevel   int16                       `json:"enhance_level"`
-	IsBind         bool                        `json:"is_bind"`
-	RequiredLevel  int16                       `json:"required_level,omitempty"`
-	Quality        int8                        `json:"quality,omitempty"`
-	IsWing         bool                        `json:"is_wing,omitempty"`
-	WingLayer      int8                        `json:"wing_layer,omitempty"`
-	IsFeather      bool                        `json:"is_feather,omitempty"`
-	FeatherTier    int8                        `json:"feather_tier,omitempty"`
-	FeatherStats   *CraftedFeatherStatsDTO     `json:"feather_stats,omitempty"`
-	InlaidFeathers []InlaidFeatherDTO          `json:"inlaid_feathers,omitempty"`
-	InlaidGems     []InlaidGemDTO              `json:"inlaid_gems,omitempty"`
-	IsIdentified   bool                        `json:"is_identified,omitempty"`
-	Qualifications []config.QualificationEntry `json:"qualifications,omitempty"`
-	AppendStatKey  string                      `json:"append_stat_key,omitempty"`
-	AppendLevel    int8                        `json:"append_level,omitempty"`
-	SocketCount    int8                        `json:"socket_count,omitempty"`
-	InlaidCount    int                         `json:"inlaid_count,omitempty"`
-	BonusPoints    *EquipBonusPointsSpec       `json:"bonus_points,omitempty"`
-	CreatorName    string                      `json:"creator_name,omitempty"`
+	Slot               int16                       `json:"slot"`
+	InstanceID         int64                       `json:"instance_id"`
+	TemplateID         int32                       `json:"template_id"`
+	Name               string                      `json:"name"`
+	Type               string                      `json:"type"`
+	Count              int32                       `json:"count"`
+	MaxStack           int32                       `json:"max_stack"`
+	EnhanceLevel       int16                       `json:"enhance_level"`
+	IsBind             bool                        `json:"is_bind"`
+	RequiredLevel      int16                       `json:"required_level,omitempty"`
+	Quality            int8                        `json:"quality,omitempty"`
+	IsWing             bool                        `json:"is_wing,omitempty"`
+	WingLayer          int8                        `json:"wing_layer,omitempty"`
+	IsFeather          bool                        `json:"is_feather,omitempty"`
+	FeatherTier        int8                        `json:"feather_tier,omitempty"`
+	FeatherStats       *CraftedFeatherStatsDTO     `json:"feather_stats,omitempty"`
+	InlaidFeathers     []InlaidFeatherDTO          `json:"inlaid_feathers,omitempty"`
+	InlaidGems         []InlaidGemDTO              `json:"inlaid_gems,omitempty"`
+	IsIdentified       bool                        `json:"is_identified,omitempty"`
+	Qualifications     []config.QualificationEntry `json:"qualifications,omitempty"`
+	AppendStatKey      string                      `json:"append_stat_key,omitempty"`
+	AppendLevel        int8                        `json:"append_level,omitempty"`
+	SocketCount        int8                        `json:"socket_count,omitempty"`
+	InlaidCount        int                         `json:"inlaid_count,omitempty"`
+	SpecialEffects     []int32                     `json:"special_effects,omitempty"`
+	SpecialEffectNames []string                    `json:"special_effect_names,omitempty"`
+	BonusPoints        *EquipBonusPointsSpec       `json:"bonus_points,omitempty"`
+	CreatorName        string                      `json:"creator_name,omitempty"`
 }
 
 type characterExtendedDTO struct {
@@ -714,7 +716,7 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	app.OnlinePlayers.KickExistingSession(accountID, nil)
+	app.OnlinePlayers.KickExistingSessionWithoutSave(accountID)
 
 	if err := s.gameStore.DeleteAccount(accountID); err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
@@ -911,6 +913,10 @@ func exportInventoryDTOs(inv *app.Inventory) []inventoryItemDTO {
 			dto.AppendLevel = it.AppendLevel
 			dto.SocketCount = it.SocketCount
 			dto.InlaidCount = len(it.InlaidGems)
+			if effects := config.NormalizeEquipSpecialEffects(it.SpecialEffects); len(effects) > 0 {
+				dto.SpecialEffects = effects
+				dto.SpecialEffectNames = config.FormatEquipSpecialEffectNames(effects)
+			}
 			if dto.IsWing {
 				dto.InlaidFeathers = exportWingInlaidFeathers(it)
 			} else {
@@ -1436,7 +1442,7 @@ func (s *Server) handleUpdateCharacter(w http.ResponseWriter, r *http.Request) {
 	p.LastSaveTime = outRec.UpdatedAt
 
 	if onlinePlayer, ok := app.OnlinePlayers.FindPlayerByCharID(charID); ok && onlinePlayer != nil {
-		app.OnlinePlayers.KickExistingSession(onlinePlayer.AccountID, nil)
+		app.OnlinePlayers.KickExistingSessionWithoutSave(onlinePlayer.AccountID)
 	}
 
 	s.recordAudit(r, "character.update", "character", strconv.FormatInt(int64(charID), 10), map[string]any{
@@ -1826,6 +1832,9 @@ func (s *Server) handleCharacterItems(w http.ResponseWriter, r *http.Request) {
 			auditDetail["append_stat_key"] = candidate.AppendStatKey
 			auditDetail["append_level"] = candidate.AppendLevel
 			auditDetail["socket_count"] = candidate.SocketCount
+			if len(candidate.SpecialEffects) > 0 {
+				auditDetail["special_effects"] = candidate.SpecialEffects
+			}
 		}
 
 	case "remove":
@@ -1871,7 +1880,7 @@ func (s *Server) handleCharacterItems(w http.ResponseWriter, r *http.Request) {
 	auditDetail["new_revision"] = outRec.Revision
 
 	if onlinePlayer, ok := app.OnlinePlayers.FindPlayerByCharID(charID); ok && onlinePlayer != nil {
-		app.OnlinePlayers.KickExistingSession(onlinePlayer.AccountID, nil)
+		app.OnlinePlayers.KickExistingSessionWithoutSave(onlinePlayer.AccountID)
 	}
 
 	s.recordAudit(r, "character.item_"+action, "character", strconv.FormatInt(int64(charID), 10), auditDetail)
@@ -2125,7 +2134,7 @@ func (s *Server) handleCharacterRawJSON(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if onlinePlayer, ok := app.OnlinePlayers.FindPlayerByCharID(charID); ok && onlinePlayer != nil {
-		app.OnlinePlayers.KickExistingSession(onlinePlayer.AccountID, nil)
+		app.OnlinePlayers.KickExistingSessionWithoutSave(onlinePlayer.AccountID)
 	}
 
 	s.recordAudit(r, "character.raw_json_update", "character", strconv.FormatInt(int64(charID), 10), map[string]any{
@@ -2252,7 +2261,7 @@ func (s *Server) handleDeleteCharacter(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if onlinePlayer, ok := app.OnlinePlayers.FindPlayerByCharID(charID); ok && onlinePlayer != nil {
-		app.OnlinePlayers.KickExistingSession(onlinePlayer.AccountID, nil)
+		app.OnlinePlayers.KickExistingSessionWithoutSave(onlinePlayer.AccountID)
 	}
 
 	if err := s.gameStore.ForceDeleteCharacter(charID); err != nil {

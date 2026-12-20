@@ -439,14 +439,14 @@ func (t *EquipmentTemplate) AdaptQualifications(qualityTier int8, existing []Qua
 	return result
 }
 
-// IsPhysicalSect 判断门派编号是否属于物理职业（无双城、影舞门、碧云宫、蜀山派）
+// IsPhysicalSect 判断门派或职业组编号是否属于物理职业（无双城、影舞门、碧云宫、蜀山派及物理职业组）
 func IsPhysicalSect(sectCode int8) bool {
-	return sectCode >= 1 && sectCode <= 4
+	return (sectCode >= 1 && sectCode <= 4) || sectCode == SectGroupPhysical
 }
 
-// IsMagicSect 判断门派编号是否属于法术职业（昆仑派、蓬莱派、星魂殿、天玄宗）
+// IsMagicSect 判断门派或职业组编号是否属于法术职业（昆仑派、蓬莱派、星魂殿、天玄宗及法术职业组）
 func IsMagicSect(sectCode int8) bool {
-	return sectCode >= 5 && sectCode <= 8
+	return (sectCode >= 5 && sectCode <= 8) || sectCode == SectGroupMagic
 }
 
 // ParseSectCode 将门派名称解析为服务端内部门派编码（0 表示通用，1 至 8 为单门派，101/102 为物理/法术职业组）
@@ -762,6 +762,12 @@ func (t *EquipmentTemplate) FormatDetailDescriptionComplete(qualityTier int8, en
 
 // FormatDetailDescriptionWithAppend 在完整详情文本基础上包含装备追加属性行
 func (t *EquipmentTemplate) FormatDetailDescriptionWithAppend(qualityTier int8, enhanceLevel int16, currentDurability int16, isIdentified bool, qualifications []QualificationEntry, socketCount int8, sockets []SocketEntry, viewerSect int8, wingLayer int8, bonusPoints EquipmentBonusPoints, creatorName string, appendStatKey string, appendLevel int8) string {
+	return t.FormatDetailDescriptionWithEffects(qualityTier, enhanceLevel, currentDurability, isIdentified, qualifications, socketCount, sockets, viewerSect, wingLayer, bonusPoints, creatorName, appendStatKey, appendLevel, nil)
+}
+
+// FormatDetailDescriptionWithEffects 在完整详情文本基础上支持实例级装备特效展示
+// specialEffects 为 nil 时回退读取模板配置的 SpecialEffects；非 nil 时以传入实例特效列表为准
+func (t *EquipmentTemplate) FormatDetailDescriptionWithEffects(qualityTier int8, enhanceLevel int16, currentDurability int16, isIdentified bool, qualifications []QualificationEntry, socketCount int8, sockets []SocketEntry, viewerSect int8, wingLayer int8, bonusPoints EquipmentBonusPoints, creatorName string, appendStatKey string, appendLevel int8, specialEffects []string) string {
 	if qualityTier < QualityCommon {
 		qualityTier = ParseQualityTier(t.Quality)
 	}
@@ -895,18 +901,21 @@ func (t *EquipmentTemplate) FormatDetailDescriptionWithAppend(qualityTier int8, 
 		lines = append(lines, appendLine)
 	}
 
-	if t.SpecialEffects != "" {
-		effects := strings.Split(t.SpecialEffects, ",")
-		for i, eff := range effects {
-			eff = strings.TrimSpace(eff)
-			if eff == "" {
-				continue
-			}
-			if i == 0 {
-				lines = append(lines, "*9特效：*4"+eff)
-			} else {
-				lines = append(lines, "　　　*4"+eff)
-			}
+	effectNames := specialEffects
+	if effectNames == nil && t.SpecialEffects != "" {
+		effectNames = strings.Split(t.SpecialEffects, ",")
+	}
+	hasEffectHeader := false
+	for _, eff := range effectNames {
+		eff = strings.TrimSpace(eff)
+		if eff == "" {
+			continue
+		}
+		if !hasEffectHeader {
+			lines = append(lines, "*9特效：*4"+eff)
+			hasEffectHeader = true
+		} else {
+			lines = append(lines, "　　　*4"+eff)
 		}
 	}
 

@@ -429,6 +429,42 @@ type PostBattleAutoRestoreResult struct {
 	MPExhausted bool
 }
 
+// consumeAutoRestorePool 从自动回血或回蓝药包储备中扣除消耗并返回实际恢复量，佩戴神农项链时按 1.3 倍计算回复量
+func consumeAutoRestorePool(cur, max int32, pool *int64, usedTotal *int64, hasShenNong bool) int32 {
+	if pool == nil || *pool <= 0 || max <= cur {
+		return 0
+	}
+	need := max - cur
+	if !hasShenNong {
+		used := int64(need)
+		if used > *pool {
+			used = *pool
+		}
+		*pool -= used
+		if usedTotal != nil {
+			*usedTotal += used
+		}
+		return int32(used)
+	}
+	poolNeed := int64(math.Ceil(float64(need) / (1.0 + battleShenNongHealBonus)))
+	if poolNeed < 1 {
+		poolNeed = 1
+	}
+	used := poolNeed
+	if used > *pool {
+		used = *pool
+	}
+	restored := config.ApplyHealBonus(int32(used), battleShenNongHealBonus, battleShenNongHealBonus)
+	if restored > need {
+		restored = need
+	}
+	*pool -= used
+	if usedTotal != nil {
+		*usedTotal += used
+	}
+	return restored
+}
+
 // ApplyPostBattleAutoRestore 战斗结束后按大红药包与大蓝药包储备自动补满气血与法力
 func (p *Player) ApplyPostBattleAutoRestore() PostBattleAutoRestoreResult {
 	var res PostBattleAutoRestoreResult
@@ -437,30 +473,19 @@ func (p *Player) ApplyPostBattleAutoRestore() PostBattleAutoRestoreResult {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	hasShenNong := collectPlayerEquipEffects(p).HasShenNong
 
 	if p.AutoHeal.AutoHPPool > 0 && p.TotalStats.MaxHP > p.HP {
-		need := int64(p.TotalStats.MaxHP - p.HP)
-		used := need
-		if used > p.AutoHeal.AutoHPPool {
-			used = p.AutoHeal.AutoHPPool
-		}
-		p.HP += int32(used)
-		p.AutoHeal.AutoHPPool -= used
-		p.AutoHeal.AutoHPUsed += used
-		res.HPRestored = int32(used)
+		restored := consumeAutoRestorePool(p.HP, p.TotalStats.MaxHP, &p.AutoHeal.AutoHPPool, &p.AutoHeal.AutoHPUsed, hasShenNong)
+		p.HP += restored
+		res.HPRestored = restored
 		res.HPRemaining = p.AutoHeal.AutoHPPool
 		res.HPExhausted = p.AutoHeal.AutoHPPool <= 0
 	}
 	if p.AutoHeal.AutoMPPool > 0 && p.TotalStats.MaxMP > p.MP {
-		need := int64(p.TotalStats.MaxMP - p.MP)
-		used := need
-		if used > p.AutoHeal.AutoMPPool {
-			used = p.AutoHeal.AutoMPPool
-		}
-		p.MP += int32(used)
-		p.AutoHeal.AutoMPPool -= used
-		p.AutoHeal.AutoMPUsed += used
-		res.MPRestored = int32(used)
+		restored := consumeAutoRestorePool(p.MP, p.TotalStats.MaxMP, &p.AutoHeal.AutoMPPool, &p.AutoHeal.AutoMPUsed, hasShenNong)
+		p.MP += restored
+		res.MPRestored = restored
 		res.MPRemaining = p.AutoHeal.AutoMPPool
 		res.MPExhausted = p.AutoHeal.AutoMPPool <= 0
 	}
@@ -522,6 +547,7 @@ func (p *Player) UseBagConsumableCount(instanceID int64, count int32) (Consumabl
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	hasShenNong := collectPlayerEquipEffects(p).HasShenNong
 	p.Bag.mu.Lock()
 	defer p.Bag.mu.Unlock()
 
@@ -632,15 +658,9 @@ func (p *Player) UseBagConsumableCount(instanceID int64, count int32) (Consumabl
 			}
 			p.AutoHeal.AutoHPPool += spec.AutoHPPool
 			if p.TotalStats.MaxHP > p.HP {
-				need := int64(p.TotalStats.MaxHP - p.HP)
-				used := need
-				if used > p.AutoHeal.AutoHPPool {
-					used = p.AutoHeal.AutoHPPool
-				}
-				p.HP += int32(used)
-				p.AutoHeal.AutoHPPool -= used
-				p.AutoHeal.AutoHPUsed += used
-				res.HPRestored = int32(used)
+				restored := consumeAutoRestorePool(p.HP, p.TotalStats.MaxHP, &p.AutoHeal.AutoHPPool, &p.AutoHeal.AutoHPUsed, hasShenNong)
+				p.HP += restored
+				res.HPRestored = restored
 			}
 		}
 		if spec.AutoMPPool > 0 {
@@ -649,15 +669,9 @@ func (p *Player) UseBagConsumableCount(instanceID int64, count int32) (Consumabl
 			}
 			p.AutoHeal.AutoMPPool += spec.AutoMPPool
 			if p.TotalStats.MaxMP > p.MP {
-				need := int64(p.TotalStats.MaxMP - p.MP)
-				used := need
-				if used > p.AutoHeal.AutoMPPool {
-					used = p.AutoHeal.AutoMPPool
-				}
-				p.MP += int32(used)
-				p.AutoHeal.AutoMPPool -= used
-				p.AutoHeal.AutoMPUsed += used
-				res.MPRestored = int32(used)
+				restored := consumeAutoRestorePool(p.MP, p.TotalStats.MaxMP, &p.AutoHeal.AutoMPPool, &p.AutoHeal.AutoMPUsed, hasShenNong)
+				p.MP += restored
+				res.MPRestored = restored
 			}
 		}
 
@@ -690,6 +704,14 @@ func (p *Player) UseBagConsumableCount(instanceID int64, count int32) (Consumabl
 	hpGain, mpGain := resolveConsumableRestore(targetItem)
 	if hpGain <= 0 && mpGain <= 0 {
 		return res, fmt.Errorf("【%s】无法直接使用", targetItem.Name)
+	}
+	if hasShenNong {
+		if hpGain > 0 {
+			hpGain = config.ApplyHealBonus(hpGain, battleShenNongHealBonus, battleShenNongHealBonus)
+		}
+		if mpGain > 0 {
+			mpGain = config.ApplyHealBonus(mpGain, battleShenNongHealBonus, battleShenNongHealBonus)
+		}
 	}
 
 	maxHP := p.TotalStats.MaxHP

@@ -97,6 +97,7 @@ type GameSession struct {
 	writeLoopWG       sync.WaitGroup
 	slowAborted       atomic.Bool
 	closed            atomic.Bool
+	skipSaveOnClose   atomic.Bool
 	closeOnce         sync.Once
 	closeDone         chan struct{}
 	lastWorldChatAt   time.Time
@@ -520,6 +521,15 @@ func (s *GameSession) Dispatch(pkt *protocol.Packet) {
 	}
 }
 
+// CloseWithoutSave 强制关闭会话并跳过存档，用于后台已覆盖写入数据库的场景
+func (s *GameSession) CloseWithoutSave() {
+	if s == nil {
+		return
+	}
+	s.skipSaveOnClose.Store(true)
+	s.Close()
+}
+
 // Close 先断开底层连接与写循环，再摘除场景索引、清理关联状态并存档
 func (s *GameSession) Close() {
 	if s == nil {
@@ -603,7 +613,9 @@ func (s *GameSession) Close() {
 
 		s.mu.Lock()
 		if s.player != nil && s.accountID > 0 && GlobalStore != nil {
-			if err := s.SavePlayer(); err != nil {
+			if s.skipSaveOnClose.Load() {
+				log.Printf("[session] 玩家 %s (ID:%d) 已被后台覆盖下线，跳过旧状态存档", s.player.Name, s.player.CharID)
+			} else if err := s.SavePlayer(); err != nil {
 				log.Printf("[session] 玩家 %s 存档失败: %v", s.player.Name, err)
 			} else {
 				log.Printf("[session] 玩家 %s (ID:%d) 下线已存档", s.player.Name, s.player.CharID)
@@ -721,6 +733,9 @@ func (s *GameSession) SyncExperience() {
 func (s *GameSession) SavePlayer() error {
 	store := GlobalStore
 	if s.player == nil || store == nil {
+		return nil
+	}
+	if s.skipSaveOnClose.Load() {
 		return nil
 	}
 	s.player.LastSaveTime = time.Now().UnixMilli()

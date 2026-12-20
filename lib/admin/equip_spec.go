@@ -37,6 +37,7 @@ type EquipCustomSpec struct {
 	AppendStatKey  *string                     `json:"append_stat_key,omitempty"`
 	AppendLevel    *int8                       `json:"append_level,omitempty"`
 	SocketCount    *int8                       `json:"socket_count,omitempty"`
+	SpecialEffects *[]int32                    `json:"special_effects,omitempty"`
 	BonusPoints    *EquipBonusPointsSpec       `json:"bonus_points,omitempty"`
 	WingFeathers   *[]WingFeatherSlotSpec      `json:"wing_feathers,omitempty"`
 	InlaidGems     *[]EquipGemSlotSpec         `json:"inlaid_gems,omitempty"`
@@ -146,11 +147,11 @@ type FeatherQualityOptionDTO struct {
 
 // FeatherMetaDTO 成品羽毛全部上限与可选项
 type FeatherMetaDTO struct {
-	MaxSlots  int8                      `json:"max_slots"`
+	MaxSlots  int8                       `json:"max_slots"`
 	Templates []FeatherTemplateOptionDTO `json:"templates"`
-	Tiers     []FeatherTierOptionDTO    `json:"tiers"`
-	Qualities []FeatherQualityOptionDTO `json:"qualities"`
-	QualTiers []EquipQualTierMeta       `json:"qual_tiers"`
+	Tiers     []FeatherTierOptionDTO     `json:"tiers"`
+	Qualities []FeatherQualityOptionDTO  `json:"qualities"`
+	QualTiers []EquipQualTierMeta        `json:"qual_tiers"`
 }
 
 // GetFeatherCatalogMeta 返回成品羽毛的模板、成色、品质与资质档位元数据
@@ -735,27 +736,29 @@ type EquipLevelVariant struct {
 
 // EquipmentMetaDTO 装备模板上限与可选项
 type EquipmentMetaDTO struct {
-	TemplateID     int32               `json:"template_id"`
-	Name           string              `json:"name"`
-	PartName       string              `json:"part_name"`
-	RequiredLevel  int16               `json:"required_level"`
-	RequiredSect   string              `json:"required_sect"`
-	IsWing         bool                `json:"is_wing"`
-	CanAppraise    bool                `json:"can_appraise"`
-	CanAppend      bool                `json:"can_append"`
-	DefaultQuality int8                `json:"default_quality"`
-	MaxQuality     int8                `json:"max_quality"`
-	MinWingLayer   int8                `json:"min_wing_layer"`
-	MaxWingLayer   int8                `json:"max_wing_layer"`
-	MaxAppendLevel int8                `json:"max_append_level"`
-	MaxSockets     int8                `json:"max_sockets"`
-	BonusMaxLines  int                 `json:"bonus_max_lines"`
-	BonusSingleCap int16               `json:"bonus_single_cap"`
-	BonusTotalCap  int16               `json:"bonus_total_cap"`
-	QualTiers      []EquipQualTierMeta `json:"qual_tiers"`
-	QualStats      []EquipStatOption   `json:"qual_stats"`
-	AppendStats    []EquipStatOption   `json:"append_stats"`
-	LevelVariants  []EquipLevelVariant `json:"level_variants"`
+	TemplateID             int32                           `json:"template_id"`
+	Name                   string                          `json:"name"`
+	PartName               string                          `json:"part_name"`
+	RequiredLevel          int16                           `json:"required_level"`
+	RequiredSect           string                          `json:"required_sect"`
+	IsWing                 bool                            `json:"is_wing"`
+	CanAppraise            bool                            `json:"can_appraise"`
+	CanAppend              bool                            `json:"can_append"`
+	DefaultQuality         int8                            `json:"default_quality"`
+	MaxQuality             int8                            `json:"max_quality"`
+	MinWingLayer           int8                            `json:"min_wing_layer"`
+	MaxWingLayer           int8                            `json:"max_wing_layer"`
+	MaxAppendLevel         int8                            `json:"max_append_level"`
+	MaxSockets             int8                            `json:"max_sockets"`
+	BonusMaxLines          int                             `json:"bonus_max_lines"`
+	BonusSingleCap         int16                           `json:"bonus_single_cap"`
+	BonusTotalCap          int16                           `json:"bonus_total_cap"`
+	QualTiers              []EquipQualTierMeta             `json:"qual_tiers"`
+	QualStats              []EquipStatOption               `json:"qual_stats"`
+	AppendStats            []EquipStatOption               `json:"append_stats"`
+	EligibleSpecialEffects []config.EquipSpecialEffectMeta `json:"eligible_special_effects,omitempty"`
+	MaxSpecialEffects      int                             `json:"max_special_effects"`
+	LevelVariants          []EquipLevelVariant             `json:"level_variants"`
 }
 
 var equipQualTierMetas = []EquipQualTierMeta{
@@ -822,6 +825,23 @@ func collectTemplateAppendStats(tpl *config.EquipmentTemplate, quality int8) []E
 			Name:          def.Name,
 			ValuePerLevel: def.ValuePerLevel,
 		})
+	}
+	return out
+}
+
+func collectTemplateSpecialEffects(tpl *config.EquipmentTemplate) []config.EquipSpecialEffectMeta {
+	ids := config.EligibleEquipSpecialEffects(tpl)
+	if len(ids) == 0 {
+		return nil
+	}
+	out := make([]config.EquipSpecialEffectMeta, 0, len(ids))
+	for _, id := range ids {
+		if meta, ok := config.GetEquipSpecialEffectMeta(id); ok {
+			out = append(out, meta)
+		}
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }
@@ -908,27 +928,29 @@ func GetEquipmentMeta(templateID int32) (*EquipmentMetaDTO, error) {
 	copy(tiers, equipQualTierMetas)
 
 	return &EquipmentMetaDTO{
-		TemplateID:     tpl.TemplateID,
-		Name:           tpl.Name,
-		PartName:       strings.TrimSpace(tpl.PartName),
-		RequiredLevel:  tpl.RequiredLevel,
-		RequiredSect:   strings.TrimSpace(tpl.RequiredSect),
-		IsWing:         isWing,
-		CanAppraise:    tpl.CanAppraise(),
-		CanAppend:      tpl.CanAppend() || isWing,
-		DefaultQuality: defaultQuality,
-		MaxQuality:     config.QualityImmortal,
-		MinWingLayer:   config.WingMinLayer,
-		MaxWingLayer:   config.WingMaxLayer,
-		MaxAppendLevel: config.MaxEquipmentAppendLevel,
-		MaxSockets:     config.MaxEquipmentSockets,
-		BonusMaxLines:  maxLines,
-		BonusSingleCap: singleCap,
-		BonusTotalCap:  totalCap,
-		QualTiers:      tiers,
-		QualStats:      collectTemplateQualStats(tpl, defaultQuality),
-		AppendStats:    collectTemplateAppendStats(tpl, defaultQuality),
-		LevelVariants:  listEquipLevelVariants(tpl),
+		TemplateID:             tpl.TemplateID,
+		Name:                   tpl.Name,
+		PartName:               strings.TrimSpace(tpl.PartName),
+		RequiredLevel:          tpl.RequiredLevel,
+		RequiredSect:           strings.TrimSpace(tpl.RequiredSect),
+		IsWing:                 isWing,
+		CanAppraise:            tpl.CanAppraise(),
+		CanAppend:              tpl.CanAppend() || isWing,
+		DefaultQuality:         defaultQuality,
+		MaxQuality:             config.QualityImmortal,
+		MinWingLayer:           config.WingMinLayer,
+		MaxWingLayer:           config.WingMaxLayer,
+		MaxAppendLevel:         config.MaxEquipmentAppendLevel,
+		MaxSockets:             config.MaxEquipmentSockets,
+		BonusMaxLines:          maxLines,
+		BonusSingleCap:         singleCap,
+		BonusTotalCap:          totalCap,
+		QualTiers:              tiers,
+		QualStats:              collectTemplateQualStats(tpl, defaultQuality),
+		AppendStats:            collectTemplateAppendStats(tpl, defaultQuality),
+		EligibleSpecialEffects: collectTemplateSpecialEffects(tpl),
+		MaxSpecialEffects:      config.MaxEquipSpecialEffects,
+		LevelVariants:          listEquipLevelVariants(tpl),
 	}, nil
 }
 
@@ -1105,6 +1127,12 @@ func ApplyEquipCustomSpec(item *app.Item, spec *EquipCustomSpec) error {
 		return fmt.Errorf("当前开孔数 (%d) 不足以镶嵌至第 %d 槽位，请同步提高开孔数", item.SocketCount, minSockets)
 	}
 
+	if spec.SpecialEffects != nil {
+		if err := applyEquipSpecialEffectsSpec(item, targetTpl, *spec.SpecialEffects); err != nil {
+			return err
+		}
+	}
+
 	if spec.BonusPoints != nil {
 		if err := applyEquipBonusPointsSpec(item, targetTpl, *spec.BonusPoints); err != nil {
 			return err
@@ -1234,6 +1262,34 @@ func isAllowedAppendStat(tpl *config.EquipmentTemplate, quality int8, statKey st
 		}
 	}
 	return false
+}
+
+func applyEquipSpecialEffectsSpec(item *app.Item, tpl *config.EquipmentTemplate, effects []int32) error {
+	if len(effects) == 0 {
+		item.SpecialEffects = nil
+		return nil
+	}
+	unique := make([]int32, 0, len(effects))
+	seen := make(map[int32]struct{}, len(effects))
+	for _, id := range effects {
+		meta, ok := config.GetEquipSpecialEffectMeta(id)
+		if !ok {
+			return fmt.Errorf("无效的装备特效编号 %d", id)
+		}
+		if !config.IsEquipSpecialEffectAllowed(tpl, id) {
+			return fmt.Errorf("当前装备不支持特效「%s」", meta.Name)
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+		if len(unique) > config.MaxEquipSpecialEffects {
+			return fmt.Errorf("单件装备最多配置 %d 条特效", config.MaxEquipSpecialEffects)
+		}
+	}
+	item.SpecialEffects = config.NormalizeEquipSpecialEffects(unique)
+	return nil
 }
 
 func validateEquipBonusPointsLimits(tpl *config.EquipmentTemplate, bp EquipBonusPointsSpec) error {

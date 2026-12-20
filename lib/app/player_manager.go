@@ -96,6 +96,33 @@ func (pm *PlayerManager) KickExistingSession(accountID int64, current *GameSessi
 	}
 }
 
+// KickExistingSessionWithoutSave 强制断开指定账号已有会话并跳过存档，避免后台覆盖后旧会话回写触发版本冲突
+func (pm *PlayerManager) KickExistingSessionWithoutSave(accountID int64) {
+	if accountID <= 0 {
+		return
+	}
+	pm.mu.Lock()
+	oldSession := pm.sessions[accountID]
+	var oldConn net.Conn
+	if oldSession != nil {
+		delete(pm.sessions, accountID)
+		delete(pm.players, accountID)
+	} else if oldPlayer, ok := pm.players[accountID]; ok && oldPlayer != nil && oldPlayer.Conn != nil {
+		oldConn = oldPlayer.Conn
+		delete(pm.players, accountID)
+	}
+	pm.mu.Unlock()
+
+	if oldSession != nil {
+		log.Printf("[player_mgr] 账号 %d 已被后台覆盖，强制关闭旧会话（跳过存档）", accountID)
+		oldSession.CloseWithoutSave()
+		return
+	}
+	if oldConn != nil {
+		_ = oldConn.Close()
+	}
+}
+
 // RegisterSession 登记账号对应的会话与角色
 func (pm *PlayerManager) RegisterSession(accountID int64, s *GameSession, newPlayer *Player) {
 	if accountID <= 0 || newPlayer == nil {

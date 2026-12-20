@@ -721,6 +721,14 @@ func (s *GameSession) handleNPCInteract(pkt *protocol.Packet) {
 	}
 	npcID := int32(npcIDVal)
 
+	if def, found := npc.GetNPC(npcID); found && def.Category == npc.CategoryBattle && GlobalTeamHub.IsFollowingMember(s.player.CharID) {
+		receipt := protocol.NewPacket(protocol.OpNPCInteract)
+		receipt.AddByte(3)
+		_ = s.SendPacket(receipt)
+		s.SendNotice("组队状态下只有队长才能打怪。")
+		return
+	}
+
 	if err := npc.DispatchClick(s, npcID, subCmd); err != nil {
 		log.Printf("[npc] 玩家 %s 点击 NPC %d 失败: %v", s.player.Name, npcID, err)
 	}
@@ -760,6 +768,11 @@ func (s *GameSession) handleNPCDialog(pkt *protocol.Packet) {
 
 	// 试炼开战确认需在无锁状态下进入战斗流程，避免组队开战跨会话加锁产生死锁
 	if def, found := npc.GetNPC(npcID); found && def.Category == npc.CategoryBattle {
+		if GlobalTeamHub.IsFollowingMember(s.player.CharID) {
+			s.mu.Unlock()
+			s.SendNotice("组队状态下只有队长才能打怪。")
+			return
+		}
 		playerName := s.player.Name
 		s.mu.Unlock()
 		if err := npc.DispatchConfirm(s, npcID); err != nil {

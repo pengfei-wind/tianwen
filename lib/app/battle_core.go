@@ -65,12 +65,79 @@ const (
 	defaultBattleSkillSPGain       int16 = 15
 	defaultBattleAttackSPGain      int16 = 10
 	defaultBattleDefendSPGain      int16 = 5
+	defaultBattleMaxSP             int16 = 100
+
+	battleHitSPGainPercent       int32 = 25
+	battleFenNuHitSPGainPercent  int32 = 50
+	battleGodBlessTriggerRate          = 0.30
+	battleNiZhuanDamageReduce          = 0.30
+	battleFaNuCritDamageBonus          = 0.30
+	battleShenNongHealBonus            = 0.30
+	defaultBattleFleeSuccessRate       = 0.50
 )
 
 var (
-	battleAckTimeout    = 10 * time.Second
-	autoBattleTurnDelay = 500 * time.Millisecond
+	battleAckTimeout     = 10 * time.Second
+	autoBattleTurnDelay  = 500 * time.Millisecond
+	battleGodBlessRandMu sync.RWMutex
+	battleGodBlessRand   = rand.Float64
+	battleFleeRandMu     sync.RWMutex
+	battleFleeRand       = rand.Float64
 )
+
+// SetBattleGodBlessRandFloat 替换神佑免死概率随机源并返回恢复函数（测试用）
+func SetBattleGodBlessRandFloat(fn func() float64) (restore func()) {
+	battleGodBlessRandMu.Lock()
+	prev := battleGodBlessRand
+	if fn != nil {
+		battleGodBlessRand = fn
+	} else {
+		battleGodBlessRand = rand.Float64
+	}
+	battleGodBlessRandMu.Unlock()
+	return func() {
+		battleGodBlessRandMu.Lock()
+		battleGodBlessRand = prev
+		battleGodBlessRandMu.Unlock()
+	}
+}
+
+func rollBattleGodBlessFloat() float64 {
+	battleGodBlessRandMu.RLock()
+	fn := battleGodBlessRand
+	battleGodBlessRandMu.RUnlock()
+	if fn == nil {
+		return rand.Float64()
+	}
+	return fn()
+}
+
+// SetBattleFleeRandFloat 替换战斗逃跑成功率随机源并返回恢复函数（测试用）
+func SetBattleFleeRandFloat(fn func() float64) (restore func()) {
+	battleFleeRandMu.Lock()
+	prev := battleFleeRand
+	if fn != nil {
+		battleFleeRand = fn
+	} else {
+		battleFleeRand = rand.Float64
+	}
+	battleFleeRandMu.Unlock()
+	return func() {
+		battleFleeRandMu.Lock()
+		battleFleeRand = prev
+		battleFleeRandMu.Unlock()
+	}
+}
+
+func rollBattleFleeFloat() float64 {
+	battleFleeRandMu.RLock()
+	fn := battleFleeRand
+	battleFleeRandMu.RUnlock()
+	if fn == nil {
+		return rand.Float64()
+	}
+	return fn()
+}
 
 // SetAutoBattleTurnDelayForTest 调整自动战斗回合延迟并返回恢复函数（测试用）
 func SetAutoBattleTurnDelayForTest(d time.Duration) func() {
@@ -385,6 +452,92 @@ func normalizeBattleActionMeta(actionType, targetEffect int32, actionName string
 	return actionType, actionName
 }
 
+// battleEquipEffects 角色当前已穿戴装备汇总出的战斗与回复特效标记
+type battleEquipEffects struct {
+	HasShenYou  bool
+	HasNiZhuan  bool
+	HasBiZhong  bool
+	HasFaNu     bool
+	HasMiZong   bool
+	HasFenNu    bool
+	HasShenNong bool
+}
+
+func (fx battleEquipEffects) magicCritDamageBonus() float64 {
+	if fx.HasFaNu {
+		return battleFaNuCritDamageBonus
+	}
+	return 0
+}
+
+func (fx battleEquipEffects) lowHPDamageReduce() float64 {
+	if fx.HasNiZhuan {
+		return battleNiZhuanDamageReduce
+	}
+	return 0
+}
+
+func (fx battleEquipEffects) healBonusRate() float64 {
+	if fx.HasShenNong {
+		return battleShenNongHealBonus
+	}
+	return 0
+}
+
+// collectPlayerEquipEffects 汇总角色已穿戴装备上的战斗与回复类特效
+func collectPlayerEquipEffects(p *Player) battleEquipEffects {
+	var fx battleEquipEffects
+	if p == nil || p.Equipment == nil {
+		return fx
+	}
+	p.Equipment.mu.RLock()
+	defer p.Equipment.mu.RUnlock()
+
+	for _, it := range p.Equipment.Slots {
+		if it == nil || len(it.SpecialEffects) == 0 {
+			continue
+		}
+		if config.HasEquipSpecialEffect(it.SpecialEffects, config.EquipEffectShenYou) {
+			fx.HasShenYou = true
+		}
+		if config.HasEquipSpecialEffect(it.SpecialEffects, config.EquipEffectNiZhuan) {
+			fx.HasNiZhuan = true
+		}
+		if config.HasEquipSpecialEffect(it.SpecialEffects, config.EquipEffectBiZhong) {
+			fx.HasBiZhong = true
+		}
+		if config.HasEquipSpecialEffect(it.SpecialEffects, config.EquipEffectFaNu) {
+			fx.HasFaNu = true
+		}
+		if config.HasEquipSpecialEffect(it.SpecialEffects, config.EquipEffectMiZong) {
+			fx.HasMiZong = true
+		}
+		if config.HasEquipSpecialEffect(it.SpecialEffects, config.EquipEffectFenNu) {
+			fx.HasFenNu = true
+		}
+		if config.HasEquipSpecialEffect(it.SpecialEffects, config.EquipEffectShenNong) {
+			fx.HasShenNong = true
+		}
+	}
+	return fx
+}
+
+// resolvePlayerMaxSP 返回角色怒气上限，未初始化时回退到统一默认值
+func resolvePlayerMaxSP(p *Player) int16 {
+	if p != nil && p.TotalStats.MaxSP > 0 {
+		return p.TotalStats.MaxSP
+	}
+	return defaultBattleMaxSP
+}
+
+// rollBattleFleeSuccess 判定玩家本次逃跑是否成功，佩戴迷踪鞋子时必定成功
+func rollBattleFleeSuccess(p *Player) bool {
+	if collectPlayerEquipEffects(p).HasMiZong {
+		return true
+	}
+	return rollBattleFleeFloat() < defaultBattleFleeSuccessRate
+}
+
 // battleCombatantStats 战斗公式计算用的单位攻防属性
 type battleCombatantStats struct {
 	UnitID           int32
@@ -413,6 +566,7 @@ type battleCombatantStats struct {
 	MagFlatDamage    int32
 	PhysPenetrate    int16
 	MagPenetrate     int16
+	EquipEffects     battleEquipEffects
 }
 
 // capturePlayerCombatantStats 提取角色当前战斗属性快照
@@ -447,6 +601,7 @@ func capturePlayerCombatantStats(p *Player, unitID int32) battleCombatantStats {
 		MagFlatDamage:    p.TotalStats.MagFlatDamage,
 		PhysPenetrate:    p.TotalStats.PhysPenetrate,
 		MagPenetrate:     p.TotalStats.MagPenetrate,
+		EquipEffects:     collectPlayerEquipEffects(p),
 	}
 }
 
@@ -483,18 +638,22 @@ func buildConfigBattleStats(snap battleCombatantStats, buffs []ActiveBuff, isMag
 		flatDamage = snap.MagFlatDamage
 	}
 	base := config.BattleStats{
-		ID:              snap.UnitID,
-		Level:           int32(snap.Level),
-		HP:              snap.HP,
-		MaxHP:           snap.MaxHP,
-		MP:              snap.MP,
-		MaxMP:           snap.MaxMP,
-		PhysicalAttack:  snap.PhysAtk,
-		MagicalAttack:   snap.MagAtk,
-		PhysicalDefense: snap.PhysDef,
-		MagicalDefense:  snap.MagDef,
-		CritRate:        critRate,
-		FlatDamage:      flatDamage,
+		ID:                   snap.UnitID,
+		Level:                int32(snap.Level),
+		HP:                   snap.HP,
+		MaxHP:                snap.MaxHP,
+		MP:                   snap.MP,
+		MaxMP:                snap.MaxMP,
+		PhysicalAttack:       snap.PhysAtk,
+		MagicalAttack:        snap.MagAtk,
+		PhysicalDefense:      snap.PhysDef,
+		MagicalDefense:       snap.MagDef,
+		CritRate:             critRate,
+		FlatDamage:           flatDamage,
+		MustHit:              snap.EquipEffects.HasBiZhong,
+		MagicCritDamageBonus: snap.EquipEffects.magicCritDamageBonus(),
+		LowHPDamageReduce:    snap.EquipEffects.lowHPDamageReduce(),
+		HealBonusRate:        snap.EquipEffects.healBonusRate(),
 	}
 	populateBattleEnhanceAndCritResist(&base, CombatStats{
 		CritDamage:       snap.CritDamage,
@@ -837,6 +996,8 @@ type buffTickOptions struct {
 	MinDotDamage    int32
 	AllowTypedRegen bool
 	SkipEffectRegen bool
+	EquipEffects    battleEquipEffects
+	GodBlessUsed    *bool
 }
 
 // tickBuffsEndOfRound 回合末处理状态回血/掉血、衰减与过期清理
@@ -844,6 +1005,7 @@ func tickBuffsEndOfRound(buffs *[]ActiveBuff, opts buffTickOptions) []BattleEffe
 	if buffs == nil || len(*buffs) == 0 {
 		return nil
 	}
+	healBonus := opts.EquipEffects.healBonusRate()
 	var tickEffects []BattleEffect
 	kept := make([]ActiveBuff, 0, len(*buffs))
 	for i := range *buffs {
@@ -861,6 +1023,7 @@ func tickBuffsEndOfRound(buffs *[]ActiveBuff, opts buffTickOptions) []BattleEffe
 						heal = int32(math.Round(float64(opts.MaxHP) * v))
 					}
 					if heal > 0 {
+						heal = config.ApplyHealBonus(heal, 0, healBonus)
 						if actual := applyBattleHealToHP(opts.HP, opts.MaxHP, heal); actual > 0 {
 							tickEffects = append(tickEffects, healingBattleEffect(opts.UnitID, actual))
 						}
@@ -872,6 +1035,7 @@ func tickBuffsEndOfRound(buffs *[]ActiveBuff, opts buffTickOptions) []BattleEffe
 							mana = int32(math.Round(float64(opts.MaxMP) * v))
 						}
 						if mana > 0 {
+							mana = config.ApplyHealBonus(mana, 0, healBonus)
 							if actual := applyBattleHealToHP(opts.MP, opts.MaxMP, mana); actual > 0 {
 								tickEffects = append(tickEffects, manaTickBattleEffect(opts.UnitID, actual))
 							}
@@ -893,13 +1057,15 @@ func tickBuffsEndOfRound(buffs *[]ActiveBuff, opts buffTickOptions) []BattleEffe
 			switch bf.BuffType {
 			case config.BuffTypeRegenHP:
 				if bf.Value > 0 {
-					if actual := applyBattleHealToHP(opts.HP, opts.MaxHP, bf.Value); actual > 0 {
+					heal := config.ApplyHealBonus(bf.Value, 0, healBonus)
+					if actual := applyBattleHealToHP(opts.HP, opts.MaxHP, heal); actual > 0 {
 						tickEffects = append(tickEffects, healingBattleEffect(opts.UnitID, actual))
 					}
 				}
 			case config.BuffTypeRegenMP:
 				if bf.Value > 0 && opts.MP != nil {
-					if actual := applyBattleHealToHP(opts.MP, opts.MaxMP, bf.Value); actual > 0 {
+					mana := config.ApplyHealBonus(bf.Value, 0, healBonus)
+					if actual := applyBattleHealToHP(opts.MP, opts.MaxMP, mana); actual > 0 {
 						tickEffects = append(tickEffects, manaTickBattleEffect(opts.UnitID, actual))
 					}
 				}
@@ -908,7 +1074,19 @@ func tickBuffsEndOfRound(buffs *[]ActiveBuff, opts buffTickOptions) []BattleEffe
 				if dmg <= 0 {
 					dmg = opts.MinDotDamage
 				}
-				tickEffects = append(tickEffects, applyBattleDamageToHP(opts.UnitID, opts.HP, dmg))
+				if opts.GodBlessUsed != nil || opts.EquipEffects.HasNiZhuan || opts.EquipEffects.HasShenYou {
+					tickEffects = append(tickEffects, applyBattleDamageToPlayer(dmg, playerDamageOptions{
+						TargetID:     opts.UnitID,
+						HP:           opts.HP,
+						MaxHP:        opts.MaxHP,
+						EquipEffects: opts.EquipEffects,
+						GodBlessUsed: opts.GodBlessUsed,
+						ApplyLowHP:   true,
+						GrantHitSP:   false,
+					})...)
+				} else {
+					tickEffects = append(tickEffects, applyBattleDamageToHP(opts.UnitID, opts.HP, dmg))
+				}
 			}
 		}
 
@@ -1008,6 +1186,129 @@ func textBattleEffect(targetID int32, text string) BattleEffect {
 	}
 }
 
+type playerDamageOptions struct {
+	TargetID     int32
+	HP           *int32
+	MaxHP        int32
+	SP           *int16
+	MaxSP        int16
+	EquipEffects battleEquipEffects
+	GodBlessUsed *bool
+	ApplyLowHP   bool
+	GrantHitSP   bool
+}
+
+// calcHitSPGain 计算玩家受击后应获得的怒气增量（基础 25% 上限，佩戴愤怒腰带为 50% 上限）
+func calcHitSPGain(maxSP int16, hasFenNu bool) int32 {
+	if maxSP <= 0 {
+		maxSP = defaultBattleMaxSP
+	}
+	pct := battleHitSPGainPercent
+	if hasFenNu {
+		pct = battleFenNuHitSPGainPercent
+	}
+	gain := int32(maxSP) * pct / 100
+	if gain < 1 {
+		gain = 1
+	}
+	return gain
+}
+
+// godBlessTextBattleEffect 构造神佑免死飘字效果，使用 SP 类型 33 且 Delta=0 避免客户端弹出 0 伤害数字
+func godBlessTextBattleEffect(targetID int32) BattleEffect {
+	return BattleEffect{
+		EntityID:   targetID,
+		Display:    0,
+		Code:       battleNormalEffectCode,
+		EffectType: battleEffectCurrentSP,
+		Delta:      0,
+		Text:       "神佑",
+		Trailing:   0,
+	}
+}
+
+// hitSPGainBattleEffect 构造受击增加怒气的客户端同步效果（EffectType = 33）
+func hitSPGainBattleEffect(targetID int32, gain int32) BattleEffect {
+	return BattleEffect{
+		EntityID:   targetID,
+		Display:    0,
+		Code:       battleNormalEffectCode,
+		EffectType: battleEffectCurrentSP,
+		Delta:      gain,
+		Text:       "",
+		Trailing:   0,
+	}
+}
+
+// fleeFailedBattleEffect 构造逃跑失败飘字效果，使用 SP 类型 33 且 Delta=0 避免触发 0 伤害数字
+func fleeFailedBattleEffect(targetID int32) BattleEffect {
+	return BattleEffect{
+		EntityID:   targetID,
+		Display:    0,
+		Code:       battleNormalEffectCode,
+		EffectType: battleEffectCurrentSP,
+		Delta:      0,
+		Text:       "逃跑失败",
+		Trailing:   0,
+	}
+}
+
+// applyBattleDamageToPlayer 统一结算玩家承伤、逆转兜底减伤、神佑免死与受击增怒
+func applyBattleDamageToPlayer(dmg int32, opts playerDamageOptions) []BattleEffect {
+	if opts.HP == nil || dmg <= 0 {
+		return nil
+	}
+	if opts.ApplyLowHP && opts.EquipEffects.HasNiZhuan {
+		dmg = config.ApplyLowHPDamageReduce(dmg, *opts.HP, opts.MaxHP, battleNiZhuanDamageReduce)
+	}
+
+	prevHP := *opts.HP
+	triggeredGodBless := false
+	if prevHP > 0 && dmg >= prevHP && opts.EquipEffects.HasShenYou && opts.GodBlessUsed != nil && !*opts.GodBlessUsed {
+		if rollBattleGodBlessFloat() < battleGodBlessTriggerRate {
+			triggeredGodBless = true
+			*opts.GodBlessUsed = true
+		}
+	}
+
+	effects := make([]BattleEffect, 0, 3)
+	if triggeredGodBless {
+		actualDmg := prevHP - 1
+		*opts.HP = 1
+		if actualDmg > 0 {
+			effects = append(effects, damageBattleEffect(opts.TargetID, actualDmg, battleNormalEffectCode))
+		} else {
+			effects = append(effects, BattleEffect{
+				EntityID:   opts.TargetID,
+				Display:    0,
+				Code:       battleNormalEffectCode,
+				EffectType: battleEffectCurrentHP,
+				Delta:      0,
+				Text:       "0",
+				Trailing:   1,
+			})
+		}
+		effects = append(effects, godBlessTextBattleEffect(opts.TargetID))
+	} else {
+		effects = append(effects, applyBattleDamageToHP(opts.TargetID, opts.HP, dmg))
+	}
+
+	if opts.GrantHitSP && opts.SP != nil && *opts.HP > 0 {
+		maxSP := opts.MaxSP
+		if maxSP <= 0 {
+			maxSP = defaultBattleMaxSP
+		}
+		gain := calcHitSPGain(maxSP, opts.EquipEffects.HasFenNu)
+		before := *opts.SP
+		after := clampInt16(int32(before)+gain, 0, int32(maxSP))
+		*opts.SP = after
+		if actualGain := int32(after - before); actualGain > 0 {
+			effects = append(effects, hitSPGainBattleEffect(opts.TargetID, actualGain))
+		}
+	}
+	return effects
+}
+
 func applyBattleDamageToHP(targetID int32, hp *int32, dmg int32) BattleEffect {
 	*hp -= dmg
 	effCode := battleNormalEffectCode
@@ -1058,10 +1359,16 @@ func clearNonPermanentBuffs(targetID int32, buffs *[]ActiveBuff) []BattleEffect 
 	return clearEffects
 }
 
-// applyConsumableReviveOrRestoreEffects 根据道具类型执行战斗内复活或回血回蓝结算
-func applyConsumableReviveOrRestoreEffects(targetID int32, hp *int32, maxHP int32, mp *int32, maxMP int32, targetBuffs *[]ActiveBuff, itemHeal, itemMana int32, isRevive bool) []BattleEffect {
+// applyConsumableReviveOrRestoreEffects 根据道具类型执行战斗内复活或回血回蓝结算，并应用神农回复加成
+func applyConsumableReviveOrRestoreEffects(targetID int32, hp *int32, maxHP int32, mp *int32, maxMP int32, targetBuffs *[]ActiveBuff, itemHeal, itemMana int32, isRevive bool, casterHealRate, targetHealRate float64) []BattleEffect {
 	if itemHeal <= 0 && itemMana <= 0 {
 		itemHeal = defaultBattleHealAmount
+	}
+	if itemHeal > 0 {
+		itemHeal = config.ApplyHealBonus(itemHeal, casterHealRate, targetHealRate)
+	}
+	if itemMana > 0 {
+		itemMana = config.ApplyHealBonus(itemMana, casterHealRate, targetHealRate)
 	}
 	if isRevive {
 		if *hp <= 0 {
@@ -1076,7 +1383,7 @@ func applyConsumableReviveOrRestoreEffects(targetID int32, hp *int32, maxHP int3
 			effects := make([]BattleEffect, 0, 2)
 			effects = append(effects, reviveBattleEffect(targetID, heal))
 			if mp != nil && maxMP > 0 {
-				halfMP := maxMP / 2
+				halfMP := config.ApplyHealBonus(maxMP/2, casterHealRate, targetHealRate)
 				if halfMP > 0 {
 					mana := applyBattleHealToHP(mp, maxMP, halfMP)
 					if mana > 0 {

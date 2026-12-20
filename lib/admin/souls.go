@@ -384,7 +384,7 @@ func (s *Server) handleUpdateCharacterWuhun(w http.ResponseWriter, r *http.Reque
 	}
 
 	if onlinePlayer, ok := app.OnlinePlayers.FindPlayerByCharID(charID); ok && onlinePlayer != nil {
-		app.OnlinePlayers.KickExistingSession(onlinePlayer.AccountID, nil)
+		app.OnlinePlayers.KickExistingSessionWithoutSave(onlinePlayer.AccountID)
 	}
 
 	s.recordAudit(r, "character.wuhun.update", "character", strconv.FormatInt(int64(charID), 10), map[string]any{
@@ -711,7 +711,7 @@ func (s *Server) handleManageCharacterMohun(w http.ResponseWriter, r *http.Reque
 	}
 
 	if onlinePlayer, ok := app.OnlinePlayers.FindPlayerByCharID(charID); ok && onlinePlayer != nil {
-		app.OnlinePlayers.KickExistingSession(onlinePlayer.AccountID, nil)
+		app.OnlinePlayers.KickExistingSessionWithoutSave(onlinePlayer.AccountID)
 	}
 
 	auditDetail["old_revision"] = req.Revision

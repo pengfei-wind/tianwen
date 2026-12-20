@@ -576,6 +576,11 @@ func (s *GameSession) forgeUpgradeQuality(instanceID int64) {
 	}
 
 	item.SyncMetaFromTemplate()
+	if item.HasSpecialEffect(config.EquipEffectWuJiBie) {
+		s.sendForgeNotice("无级别装备不可提升品质")
+		s.refreshForgeStateInPlace()
+		return
+	}
 	if item.Quality >= config.QualityImmortal {
 		s.sendForgeNotice(fmt.Sprintf("%s 已达仙品最高品质", item.Name))
 		s.refreshForgeStateInPlace()
@@ -625,6 +630,11 @@ func (s *GameSession) forgeUpgradeLevelTier(instanceID int64) {
 	}
 
 	item.SyncMetaFromTemplate()
+	if item.HasSpecialEffect(config.EquipEffectWuJiBie) {
+		s.sendForgeNotice("无级别装备不可升级")
+		s.refreshForgeStateInPlace()
+		return
+	}
 	tpl, hasTpl := config.GetEquipmentTemplate(item.TemplateID)
 	if !hasTpl || tpl == nil {
 		s.sendForgeNotice(fmt.Sprintf("%s 暂不支持升级", item.Name))
@@ -734,6 +744,11 @@ func (s *GameSession) forgeDowngradeLevelTier(instanceID int64) {
 	}
 
 	item.SyncMetaFromTemplate()
+	if item.HasSpecialEffect(config.EquipEffectWuJiBie) {
+		s.sendForgeNotice("无级别装备不可降级")
+		s.refreshForgeStateInPlace()
+		return
+	}
 	tpl, hasTpl := config.GetEquipmentTemplate(item.TemplateID)
 	if !hasTpl || tpl == nil {
 		s.sendForgeNotice(fmt.Sprintf("%s 暂不支持降级", item.Name))

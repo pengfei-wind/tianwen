@@ -1515,7 +1515,8 @@ body {
 }
 
 .equip-qual-box,
-.equip-gem-box {
+.equip-gem-box,
+.equip-effect-box {
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1526,12 +1527,59 @@ body {
 }
 
 .equip-qual-head,
-.equip-gem-head {
+.equip-gem-head,
+.equip-effect-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.equip-effect-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.equip-effect-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.equip-effect-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.equip-effect-item.is-locked {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.equip-effect-item-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.equip-effect-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.equip-effect-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.35;
 }
 
 .equip-qual-quick,
@@ -1715,6 +1763,10 @@ body {
 
   .equip-bonus-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .equip-effect-list {
+    grid-template-columns: 1fr;
   }
 
   .wing-feather-row,

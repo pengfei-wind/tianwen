@@ -45,6 +45,7 @@ type teamFighter struct {
 	autoTimer      *time.Timer
 	ackReceived    bool
 	defending      bool
+	godBlessUsed   bool
 	fled           bool
 	disconnected   bool
 	autoSkillState battleAutoSkillState
@@ -101,10 +102,7 @@ func newTeamFighterFromPlayer(sess *GameSession, p *Player, pos int16) *teamFigh
 	if name == "" {
 		name = "玩家"
 	}
-	maxSP := p.TotalStats.MaxSP
-	if maxSP <= 0 {
-		maxSP = 100
-	}
+	maxSP := resolvePlayerMaxSP(p)
 	speed := p.TotalStats.Speed
 	if speed <= 0 {
 		speed = 100
@@ -749,6 +747,60 @@ func (tb *TeamBattle) SubmitPlayerCommand(sess *GameSession, sub *battleSubmitte
 
 	if isBattleFleeAction(sub.cmd.Action) {
 		f.stopAutoTimer()
+		if !rollBattleFleeSuccess(f.player) {
+			if tb.pendingEnd || tb.awaitingAck || f.hp <= 0 {
+				if sess != nil {
+					out = append(out, battleOutboundPacket{
+						dst: sess,
+						pkt: newSystemNoticePacket("逃跑失败！"),
+					})
+				}
+				tb.mu.Unlock()
+				flushBattleOutboundPackets(out)
+				return
+			}
+			f.autoBattle = false
+			f.autoCmd = nil
+			f.autoPetCmd = nil
+			if f.pendingCmd != nil {
+				tb.mu.Unlock()
+				return
+			}
+			f.pendingCmd = &battleSubmittedCommand{
+				cmd: BattleCommand{
+					Action:        battleActionClientFlee,
+					Side:          int8(tb.round),
+					ActorID:       f.charID,
+					ActorPosition: 1,
+					Confirmed:     1,
+					Manual:        true,
+				},
+			}
+			if f.pet != nil && f.pet.HP > 0 && f.pendingPetCmd == nil {
+				targetID := int32(0)
+				if enemy := tb.firstLivingEnemyLocked(); enemy != nil {
+					targetID = enemy.ID
+				}
+				f.pendingPetCmd = &battleSubmittedCommand{
+					cmd: BattleCommand{
+						Action:         battleActionNormal,
+						Side:           int8(tb.round),
+						ActorID:        f.pet.ID,
+						ActorPosition:  2,
+						TargetID:       targetID,
+						TargetPosition: 4,
+						Confirmed:      1,
+					},
+				}
+			}
+			tb.emitAllLocked(&out, newBattleReadyPacket(f.charID))
+			if tb.allLivingReadyLocked() {
+				tb.resolveRoundLocked(&out)
+			}
+			tb.mu.Unlock()
+			flushBattleOutboundPackets(out)
+			return
+		}
 		if f.charID == tb.leaderID {
 			finishedOutcome = BattleOutcomeFled
 			participants = tb.finishLocked(&out, BattleOutcomeFled)
@@ -1137,8 +1189,41 @@ func (tb *TeamBattle) isLivingAllyUnitLocked(unitID int32) bool {
 	return false
 }
 
+type teamGuardRef struct {
+	unitID  int32
+	hp      *int32
+	fighter *teamFighter
+}
+
+func (tb *TeamBattle) applyTeamFighterDamageLocked(target *teamFighter, dmg int32, applyLowHP, grantHitSP bool) []BattleEffect {
+	if target == nil {
+		return nil
+	}
+	return applyBattleDamageToPlayer(dmg, playerDamageOptions{
+		TargetID:     target.charID,
+		HP:           &target.hp,
+		MaxHP:        target.maxHP,
+		SP:           &target.sp,
+		MaxSP:        target.maxSP,
+		EquipEffects: target.baseStats.EquipEffects,
+		GodBlessUsed: &target.godBlessUsed,
+		ApplyLowHP:   applyLowHP,
+		GrantHitSP:   grantHitSP,
+	})
+}
+
+func (tb *TeamBattle) applyTeamGuardDamageLocked(guard teamGuardRef, guardDmg int32) []BattleEffect {
+	if guard.fighter != nil {
+		return tb.applyTeamFighterDamageLocked(guard.fighter, guardDmg, true, true)
+	}
+	if guard.hp == nil {
+		return nil
+	}
+	return []BattleEffect{applyBattleDamageToHP(guard.unitID, guard.hp, guardDmg)}
+}
+
 // findActiveGuardForTargetLocked 查找正在护卫目标且存活未冰冻的己方单位（队友或宠物）
-func (tb *TeamBattle) findActiveGuardForTargetLocked(targetID int32, hitIndex int, breakGuardAfterFirst bool) (int32, *int32, bool) {
+func (tb *TeamBattle) findActiveGuardForTargetLocked(targetID int32, hitIndex int, breakGuardAfterFirst bool) (teamGuardRef, bool) {
 	return tb.findActiveGuardForTargetWithExclusionsLocked(targetID, hitIndex, breakGuardAfterFirst, false, nil)
 }
 
@@ -1148,21 +1233,21 @@ func (tb *TeamBattle) findActiveGuardForTargetWithExclusionsLocked(
 	breakGuardAfterFirst bool,
 	isGroupAttack bool,
 	hitTargets map[int32]bool,
-) (int32, *int32, bool) {
+) (teamGuardRef, bool) {
 	if targetID <= 0 || (hitIndex > 0 && breakGuardAfterFirst) {
-		return 0, nil, false
+		return teamGuardRef{}, false
 	}
 	for _, f := range tb.activeFightersLocked() {
 		if f.hp > 0 && f.guardTargetID == targetID && f.charID != targetID && !isFrozenBuffs(f.buffs) &&
 			canGuardApplyToHit(isGroupAttack, hitTargets, f.charID) {
-			return f.charID, &f.hp, true
+			return teamGuardRef{unitID: f.charID, hp: &f.hp, fighter: f}, true
 		}
 		if f.pet != nil && f.pet.HP > 0 && f.pet.guardTargetID == targetID && f.pet.ID != targetID && !isFrozenBuffs(f.pet.Buffs) && !isCharmedActionActive(f.pet.Buffs) &&
 			canGuardApplyToHit(isGroupAttack, hitTargets, f.pet.ID) {
-			return f.pet.ID, &f.pet.HP, true
+			return teamGuardRef{unitID: f.pet.ID, hp: &f.pet.HP}, true
 		}
 	}
-	return 0, nil, false
+	return teamGuardRef{}, false
 }
 
 // emitGuardInterceptLocked 在组队战受击瞬间下发护卫者冲到目标身前格挡的同步动作
@@ -1193,7 +1278,7 @@ func (tb *TeamBattle) ApplyGuardedMultiHitSkillLocked(
 		if target.hp <= 0 {
 			break
 		}
-		guardID, guardHP, guarded := tb.findActiveGuardForTargetLocked(target.charID, hitIdx, logic.BreakGuardAfterFirstHit)
+		guard, guarded := tb.findActiveGuardForTargetLocked(target.charID, hitIdx, logic.BreakGuardAfterFirstHit)
 		defenderStats := target.toCombatStats(isMagical)
 		hit, stepTargetEffect := calcMultiHitStepDamage(logic, hitIdx, caster, defenderStats, skillLevel)
 		var stepEffects []BattleEffect
@@ -1201,11 +1286,11 @@ func (tb *TeamBattle) ApplyGuardedMultiHitSkillLocked(
 			stepEffects = append(stepEffects, textBattleEffect(target.charID, "闪避"))
 		} else {
 			ignoreDef := hitIdx > 0 && logic.BreakGuardAfterFirstHit
-			targetDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, target.defending, guarded, ignoreDef)
-			stepEffects = append(stepEffects, applyBattleDamageToHP(target.charID, &target.hp, targetDmg))
-			if !ignoreDef && guarded && guardHP != nil {
-				tb.emitGuardInterceptLocked(out, guardID, target.charID)
-				stepEffects = append(stepEffects, applyBattleDamageToHP(guardID, guardHP, guardDmg))
+			targetDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, target.defending, guarded && guard.hp != nil, ignoreDef)
+			stepEffects = append(stepEffects, tb.applyTeamFighterDamageLocked(target, targetDmg, false, true)...)
+			if !ignoreDef && guarded && guard.hp != nil {
+				tb.emitGuardInterceptLocked(out, guard.unitID, target.charID)
+				stepEffects = append(stepEffects, tb.applyTeamGuardDamageLocked(guard, guardDmg)...)
 			}
 		}
 		tb.emitActionWithEffectsLocked(
@@ -1285,20 +1370,20 @@ func (tb *TeamBattle) applyEnemyGroupOrSingleSkillLocked(
 			continue
 		}
 		if ht != nil {
-			guardID, guardHP, guarded := tb.findActiveGuardForTargetWithExclusionsLocked(ht.charID, 0, false, isGroupAttack, hitTargets)
-			defendedDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, ht.defending, guarded && guardHP != nil, false)
-			effects = append(effects, applyBattleDamageToHP(ht.charID, &ht.hp, defendedDmg))
-			if guarded && guardHP != nil {
-				recordGuardBlock(guardID, ht.charID)
-				effects = append(effects, applyBattleDamageToHP(guardID, guardHP, guardDmg))
+			guard, guarded := tb.findActiveGuardForTargetWithExclusionsLocked(ht.charID, 0, false, isGroupAttack, hitTargets)
+			defendedDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, ht.defending, guarded && guard.hp != nil, false)
+			effects = append(effects, tb.applyTeamFighterDamageLocked(ht, defendedDmg, false, true)...)
+			if guarded && guard.hp != nil {
+				recordGuardBlock(guard.unitID, ht.charID)
+				effects = append(effects, tb.applyTeamGuardDamageLocked(guard, guardDmg)...)
 			}
 		} else if hpPet != nil {
-			guardID, guardHP, guarded := tb.findActiveGuardForTargetWithExclusionsLocked(hpPet.ID, 0, false, isGroupAttack, hitTargets)
-			defendedDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, hpPet.defending, guarded && guardHP != nil, false)
+			guard, guarded := tb.findActiveGuardForTargetWithExclusionsLocked(hpPet.ID, 0, false, isGroupAttack, hitTargets)
+			defendedDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, hpPet.defending, guarded && guard.hp != nil, false)
 			effects = append(effects, applyBattleDamageToHP(hpPet.ID, &hpPet.HP, defendedDmg))
-			if guarded && guardHP != nil {
-				recordGuardBlock(guardID, hpPet.ID)
-				effects = append(effects, applyBattleDamageToHP(guardID, guardHP, guardDmg))
+			if guarded && guard.hp != nil {
+				recordGuardBlock(guard.unitID, hpPet.ID)
+				effects = append(effects, tb.applyTeamGuardDamageLocked(guard, guardDmg)...)
 			}
 		}
 	}
@@ -1316,7 +1401,7 @@ func (tb *TeamBattle) applyEnemyGroupOrSingleSkillLocked(
 }
 
 // applyTeamItemConsumableLocked 组队战中对指定己方角色或宠物执行回血、回蓝或复活丹结算
-func (tb *TeamBattle) applyTeamItemConsumableLocked(out *[]battleOutboundPacket, actorID, requestedTargetID int32, fallbackFighter *teamFighter, sub *battleSubmittedCommand) {
+func (tb *TeamBattle) applyTeamItemConsumableLocked(out *[]battleOutboundPacket, actorID, requestedTargetID int32, actorHealRate float64, fallbackFighter *teamFighter, sub *battleSubmittedCommand) {
 	if sub == nil || sub.itemName == "" {
 		return
 	}
@@ -1378,8 +1463,12 @@ func (tb *TeamBattle) applyTeamItemConsumableLocked(out *[]battleOutboundPacket,
 	if hpPtr == nil {
 		return
 	}
+	targetHealRate := 0.0
+	if targetFighter != nil {
+		targetHealRate = targetFighter.baseStats.EquipEffects.healBonusRate()
+	}
 	wasDead := *hpPtr <= 0
-	effects := applyConsumableReviveOrRestoreEffects(resolvedID, hpPtr, maxHP, mpPtr, maxMP, targetBuffs, sub.itemHeal, sub.itemMana, sub.itemIsRevive)
+	effects := applyConsumableReviveOrRestoreEffects(resolvedID, hpPtr, maxHP, mpPtr, maxMP, targetBuffs, sub.itemHeal, sub.itemMana, sub.itemIsRevive, actorHealRate, targetHealRate)
 	if sub.itemIsRevive && wasDead && *hpPtr > 0 {
 		if targetFighter != nil {
 			targetFighter.defending = false
@@ -1438,12 +1527,12 @@ func (tb *TeamBattle) executePetCommandLocked(out *[]battleOutboundPacket, owner
 		if hit.IsDodged {
 			effects = append(effects, textBattleEffect(target.charID, "闪避"))
 		} else {
-			guardID, guardHP, guarded := tb.findActiveGuardForTargetLocked(target.charID, 0, false)
-			targetDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, target.defending, guarded && guardHP != nil, false)
-			effects = append(effects, applyBattleDamageToHP(target.charID, &target.hp, targetDmg))
-			if guarded && guardHP != nil {
-				tb.emitGuardInterceptLocked(out, guardID, target.charID)
-				effects = append(effects, applyBattleDamageToHP(guardID, guardHP, guardDmg))
+			guard, guarded := tb.findActiveGuardForTargetLocked(target.charID, 0, false)
+			targetDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, target.defending, guarded && guard.hp != nil, false)
+			effects = append(effects, tb.applyTeamFighterDamageLocked(target, targetDmg, false, true)...)
+			if guarded && guard.hp != nil {
+				tb.emitGuardInterceptLocked(out, guard.unitID, target.charID)
+				effects = append(effects, tb.applyTeamGuardDamageLocked(guard, guardDmg)...)
 				actType, attEff = resolveGuardedAttackVisuals(actType, attEff)
 			}
 		}
@@ -1457,7 +1546,7 @@ func (tb *TeamBattle) executePetCommandLocked(out *[]battleOutboundPacket, owner
 	case battleActionDefend, battleActionGuard:
 		return
 	case battleActionUseItem:
-		tb.applyTeamItemConsumableLocked(out, pet.ID, sub.cmd.TargetID, owner, sub)
+		tb.applyTeamItemConsumableLocked(out, pet.ID, sub.cmd.TargetID, 0, owner, sub)
 		return
 	default:
 		enemy := tb.findEnemyLocked(sub.cmd.TargetID)
@@ -1500,8 +1589,20 @@ func (tb *TeamBattle) executeFighterCommandLocked(out *[]battleOutboundPacket, f
 			defendBattleEffect(f.charID, defaultBattleDefendSPGain),
 		)
 
+	case battleActionClientFlee, battleActionFlee:
+		if f.session != nil {
+			*out = append(*out, battleOutboundPacket{
+				dst: f.session,
+				pkt: newSystemNoticePacket("逃跑失败！"),
+			})
+		}
+		tb.emitActionWithEffectsLocked(
+			out, f.charID, battleActionClientFloat, 0, 0, 0, "逃跑失败",
+			fleeFailedBattleEffect(f.charID),
+		)
+
 	case battleActionUseItem:
-		tb.applyTeamItemConsumableLocked(out, f.charID, cmd.TargetID, f, sub)
+		tb.applyTeamItemConsumableLocked(out, f.charID, cmd.TargetID, f.baseStats.EquipEffects.healBonusRate(), f, sub)
 
 	case battleActionSkill:
 		logic := sub.logic
@@ -1551,14 +1652,7 @@ func (tb *TeamBattle) executeFighterCommandLocked(out *[]battleOutboundPacket, f
 				targetValid := false
 				for _, ally := range tb.activeFightersLocked() {
 					if ally.hp > 0 && ally.charID != f.charID {
-						candidates = append(candidates, config.BattleStats{
-							ID:    ally.charID,
-							Level: int32(ally.level),
-							HP:    ally.hp,
-							MaxHP: ally.maxHP,
-							MP:    ally.mp,
-							MaxMP: ally.maxMP,
-						})
+						candidates = append(candidates, ally.toCombatStats(isMagical))
 					}
 					if ally.hp > 0 && ally.charID == primaryTargetID {
 						targetValid = true
@@ -1788,12 +1882,12 @@ func (tb *TeamBattle) executeEnemiesTurnLocked(out *[]battleOutboundPacket) {
 			if hit.IsDodged {
 				effects = append(effects, textBattleEffect(pet.ID, "闪避"))
 			} else {
-				guardID, guardHP, guarded := tb.findActiveGuardForTargetLocked(pet.ID, 0, false)
-				petDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, pet.defending, guarded && guardHP != nil, false)
+				guard, guarded := tb.findActiveGuardForTargetLocked(pet.ID, 0, false)
+				petDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, pet.defending, guarded && guard.hp != nil, false)
 				effects = append(effects, applyBattleDamageToHP(pet.ID, &pet.HP, petDmg))
-				if guarded && guardHP != nil {
-					tb.emitGuardInterceptLocked(out, guardID, pet.ID)
-					effects = append(effects, applyBattleDamageToHP(guardID, guardHP, guardDmg))
+				if guarded && guard.hp != nil {
+					tb.emitGuardInterceptLocked(out, guard.unitID, pet.ID)
+					effects = append(effects, tb.applyTeamGuardDamageLocked(guard, guardDmg)...)
 					actType, attEff = resolveGuardedAttackVisuals(actType, attEff)
 				}
 			}
@@ -1825,12 +1919,12 @@ func (tb *TeamBattle) executeEnemiesTurnLocked(out *[]battleOutboundPacket) {
 		if hit.IsDodged {
 			effects = append(effects, textBattleEffect(rawTarget.charID, "闪避"))
 		} else {
-			guardID, guardHP, guarded := tb.findActiveGuardForTargetLocked(rawTarget.charID, 0, false)
-			playerDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, rawTarget.defending, guarded && guardHP != nil, false)
-			effects = append(effects, applyBattleDamageToHP(rawTarget.charID, &rawTarget.hp, playerDmg))
-			if guarded && guardHP != nil {
-				tb.emitGuardInterceptLocked(out, guardID, rawTarget.charID)
-				effects = append(effects, applyBattleDamageToHP(guardID, guardHP, guardDmg))
+			guard, guarded := tb.findActiveGuardForTargetLocked(rawTarget.charID, 0, false)
+			playerDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, rawTarget.defending, guarded && guard.hp != nil, false)
+			effects = append(effects, tb.applyTeamFighterDamageLocked(rawTarget, playerDmg, false, true)...)
+			if guarded && guard.hp != nil {
+				tb.emitGuardInterceptLocked(out, guard.unitID, rawTarget.charID)
+				effects = append(effects, tb.applyTeamGuardDamageLocked(guard, guardDmg)...)
 				actType, attEff = resolveGuardedAttackVisuals(actType, attEff)
 			}
 		}
@@ -1898,11 +1992,13 @@ func (tb *TeamBattle) tickFightersEndOfTurnBuffsLocked(effects *[]BattleEffect) 
 	for _, f := range tb.activeFightersLocked() {
 		if f.hp > 0 {
 			*effects = append(*effects, tickBuffsEndOfRound(&f.buffs, buffTickOptions{
-				UnitID: f.charID,
-				HP:     &f.hp,
-				MaxHP:  f.maxHP,
-				MP:     &f.mp,
-				MaxMP:  f.maxMP,
+				UnitID:       f.charID,
+				HP:           &f.hp,
+				MaxHP:        f.maxHP,
+				MP:           &f.mp,
+				MaxMP:        f.maxMP,
+				EquipEffects: f.baseStats.EquipEffects,
+				GodBlessUsed: &f.godBlessUsed,
 			})...)
 		}
 		if f.pet != nil && f.pet.HP > 0 && len(f.pet.Buffs) > 0 {

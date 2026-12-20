@@ -42,6 +42,7 @@ type BattleSession struct {
 	autoPetCmd       *BattleCommand
 	playerGuardPet   bool
 	playerDefending  bool
+	godBlessUsed     bool
 	autoTurnTimer    *time.Timer
 	turnOpenedAt     time.Time
 	awaitingAck      bool
@@ -385,7 +386,13 @@ func (s *GameSession) StartTrialBattle(npcDef *npc.Definition) bool {
 		s.mu.Unlock()
 		return true
 	}
+	charID := s.player.CharID
 	s.mu.Unlock()
+
+	if GlobalTeamHub.IsFollowingMember(charID) {
+		s.SendNotice("组队状态下只有队长才能打怪。")
+		return false
+	}
 
 	enemyName := npcDef.Name
 	if enemyName == "" {
@@ -468,6 +475,11 @@ func (s *GameSession) StartBattleWithEnemies(npcDef *npc.Definition, enemies []B
 	}
 	charID := s.player.CharID
 	s.mu.Unlock()
+
+	if GlobalTeamHub.IsFollowingMember(charID) {
+		s.SendNotice("组队状态下只有队长才能打怪。")
+		return false
+	}
 
 	if GlobalTeamHub.Leader(charID) == charID {
 		if followers := GlobalTeamHub.Followers(charID); len(followers) > 0 {
@@ -705,6 +717,44 @@ func (s *GameSession) resolveBattleSkill(cmd BattleCommand) (*config.SkillLogic,
 	return logic, "御剑诀", lvl
 }
 
+func (s *GameSession) applySoloPlayerDamageLocked(dmg int32, equipEffects battleEquipEffects, applyLowHP bool) []BattleEffect {
+	if s == nil || s.battle == nil || s.player == nil {
+		return nil
+	}
+	p := s.player
+	b := s.battle
+	return applyBattleDamageToPlayer(dmg, playerDamageOptions{
+		TargetID:     b.playerUnitID,
+		HP:           &p.HP,
+		MaxHP:        p.TotalStats.MaxHP,
+		SP:           &p.SP,
+		MaxSP:        resolvePlayerMaxSP(p),
+		EquipEffects: equipEffects,
+		GodBlessUsed: &b.godBlessUsed,
+		ApplyLowHP:   applyLowHP,
+		GrantHitSP:   true,
+	})
+}
+
+func (s *GameSession) handleSoloFleeFailureLocked(cmd BattleCommand) {
+	if s == nil || s.battle == nil || s.player == nil {
+		return
+	}
+	b := s.battle
+	b.autoBattle = false
+	b.autoPlayerCmd = nil
+	b.autoPetCmd = nil
+	if b.awaitingAck || b.pendingEnd {
+		s.SendSystemNotice("逃跑失败！")
+		return
+	}
+	fleeCmd := cmd
+	fleeCmd.Action = battleActionClientFlee
+	fleeCmd.ActorID = b.playerUnitID
+	fleeCmd.ActorPosition = 1
+	s.completeBattleRound(fleeCmd, b.pendingPetCmd)
+}
+
 func (s *GameSession) executePlayerBattleCommand(cmd BattleCommand) (bool, int8) {
 	p := s.player
 	b := s.battle
@@ -724,7 +774,7 @@ func (s *GameSession) executePlayerBattleCommand(cmd BattleCommand) (bool, int8)
 
 	switch cmd.Action {
 	case battleActionDefend:
-		p.SP = clampInt16(int32(p.SP)+int32(defaultBattleDefendSPGain), 0, int32(p.TotalStats.MaxSP))
+		p.SP = clampInt16(int32(p.SP)+int32(defaultBattleDefendSPGain), 0, int32(resolvePlayerMaxSP(p)))
 		s.sendBattleActionWithEffects(
 			b.playerUnitID,
 			battleActionClientFloat,
@@ -735,6 +785,19 @@ func (s *GameSession) executePlayerBattleCommand(cmd BattleCommand) (bool, int8)
 			defendBattleEffect(b.playerUnitID, defaultBattleDefendSPGain),
 		)
 		return true, BattleOutcomeContinue
+
+	case battleActionClientFlee, battleActionFlee:
+		s.SendSystemNotice("逃跑失败！")
+		s.sendBattleActionWithEffects(
+			b.playerUnitID,
+			battleActionClientFloat,
+			0,
+			0,
+			0,
+			"逃跑失败",
+			fleeFailedBattleEffect(b.playerUnitID),
+		)
+		return false, BattleOutcomeContinue
 
 	case battleActionGuard:
 		return false, BattleOutcomeContinue
@@ -756,19 +819,20 @@ func (s *GameSession) executePlayerBattleCommand(cmd BattleCommand) (bool, int8)
 		s.syncConsumedBagItem(item, remaining, gridSlot)
 		healAmount, manaAmount := resolveBattleConsumableEffects(item)
 		isRevive := isReviveConsumable(item)
+		casterHealRate := collectPlayerEquipEffects(p).healBonusRate()
 		targetID := b.playerUnitID
 		var effects []BattleEffect
 		if b.pet != nil && cmd.TargetID == b.pet.ID {
 			targetID = b.pet.ID
 			wasDead := b.pet.HP <= 0
-			effects = applyConsumableReviveOrRestoreEffects(targetID, &b.pet.HP, b.pet.MaxHP, &b.pet.MP, b.pet.MaxMP, &b.pet.Buffs, healAmount, manaAmount, isRevive)
+			effects = applyConsumableReviveOrRestoreEffects(targetID, &b.pet.HP, b.pet.MaxHP, &b.pet.MP, b.pet.MaxMP, &b.pet.Buffs, healAmount, manaAmount, isRevive, casterHealRate, 0)
 			if isRevive && wasDead && b.pet.HP > 0 {
 				b.pet.defending = false
 				b.pet.guardTargetID = 0
 			}
 		} else {
 			wasDead := p.HP <= 0
-			effects = applyConsumableReviveOrRestoreEffects(targetID, &p.HP, p.TotalStats.MaxHP, &p.MP, p.TotalStats.MaxMP, &b.playerBuffs, healAmount, manaAmount, isRevive)
+			effects = applyConsumableReviveOrRestoreEffects(targetID, &p.HP, p.TotalStats.MaxHP, &p.MP, p.TotalStats.MaxMP, &b.playerBuffs, healAmount, manaAmount, isRevive, casterHealRate, casterHealRate)
 			if isRevive && wasDead && p.HP > 0 {
 				b.playerDefending = false
 				b.playerGuardPet = false
@@ -808,7 +872,7 @@ func (s *GameSession) executePlayerBattleCommand(cmd BattleCommand) (bool, int8)
 		}
 		if cooldownRemaining == 0 && !missingOwnPet && !missingEnemyPet && p.MP >= costMP && logic != nil && !logic.ShouldFallbackToNormalAttack() {
 			p.MP -= costMP
-			p.SP = clampInt16(int32(p.SP)+int32(defaultBattleSkillSPGain), 0, int32(p.TotalStats.MaxSP))
+			p.SP = clampInt16(int32(p.SP)+int32(defaultBattleSkillSPGain), 0, int32(resolvePlayerMaxSP(p)))
 
 			isMagical := logic.Formula.EffectType != config.EffectTypePhysicalDamage
 			casterSnap := capturePlayerCombatantStats(p, b.playerUnitID)
@@ -1047,15 +1111,15 @@ func (s *GameSession) executePetBattleCommand(petCmd *BattleCommand) int8 {
 		ownerSnap := capturePlayerCombatantStats(p, b.playerUnitID)
 		ownerStats := buildConfigBattleStats(ownerSnap, b.playerBuffs, false)
 		hit := config.ResolveDamageHit(petStats, ownerStats, config.NormalAttackSpec())
-		var dmgEff BattleEffect
+		var dmgEffects []BattleEffect
 		if hit.IsDodged {
-			dmgEff = textBattleEffect(b.playerUnitID, "闪避")
+			dmgEffects = append(dmgEffects, textBattleEffect(b.playerUnitID, "闪避"))
 		} else {
 			dmgAmt := hit.Amount
 			if b.playerDefending {
 				dmgAmt = config.ApplyDefendReduction(dmgAmt)
 			}
-			dmgEff = applyBattleDamageToHP(b.playerUnitID, &p.HP, dmgAmt)
+			dmgEffects = append(dmgEffects, s.applySoloPlayerDamageLocked(dmgAmt, ownerSnap.EquipEffects, false)...)
 		}
 		s.sendBattleActionWithEffects(
 			pet.ID,
@@ -1064,7 +1128,7 @@ func (s *GameSession) executePetBattleCommand(petCmd *BattleCommand) int8 {
 			b.playerUnitID,
 			0,
 			trialNormalAttackName,
-			dmgEff,
+			dmgEffects...,
 		)
 		if s.soloSideAllDead() {
 			return BattleOutcomeDefeat
@@ -1120,14 +1184,15 @@ func (s *GameSession) executePetBattleCommand(petCmd *BattleCommand) int8 {
 		if targetID == pet.ID {
 			resolvedTarget = pet.ID
 			wasDead := pet.HP <= 0
-			effects = applyConsumableReviveOrRestoreEffects(resolvedTarget, &pet.HP, pet.MaxHP, &pet.MP, pet.MaxMP, &pet.Buffs, healAmount, manaAmount, isRevive)
+			effects = applyConsumableReviveOrRestoreEffects(resolvedTarget, &pet.HP, pet.MaxHP, &pet.MP, pet.MaxMP, &pet.Buffs, healAmount, manaAmount, isRevive, 0, 0)
 			if isRevive && wasDead && pet.HP > 0 {
 				pet.defending = false
 				pet.guardTargetID = 0
 			}
 		} else {
 			wasDead := p.HP <= 0
-			effects = applyConsumableReviveOrRestoreEffects(resolvedTarget, &p.HP, p.TotalStats.MaxHP, &p.MP, p.TotalStats.MaxMP, &b.playerBuffs, healAmount, manaAmount, isRevive)
+			targetHealRate := collectPlayerEquipEffects(p).healBonusRate()
+			effects = applyConsumableReviveOrRestoreEffects(resolvedTarget, &p.HP, p.TotalStats.MaxHP, &p.MP, p.TotalStats.MaxMP, &b.playerBuffs, healAmount, manaAmount, isRevive, 0, targetHealRate)
 			if isRevive && wasDead && p.HP > 0 {
 				b.playerDefending = false
 				b.playerGuardPet = false
@@ -1190,8 +1255,10 @@ func (s *GameSession) executeEnemySkillInSoloBattle(enemy *BattleEnemyCombatant,
 
 	var candidates []config.BattleStats
 	primaryTargetID := b.playerUnitID
+	playerEquipEffects := collectPlayerEquipEffects(p)
 	if p.HP > 0 {
 		playerSnap := capturePlayerCombatantStats(p, b.playerUnitID)
+		playerEquipEffects = playerSnap.EquipEffects
 		buffedPlayer := buildConfigBattleStats(playerSnap, b.playerBuffs, isMagical)
 		candidates = append(candidates, buffedPlayer)
 	} else if b.pet != nil && b.pet.HP > 0 {
@@ -1229,10 +1296,8 @@ func (s *GameSession) executeEnemySkillInSoloBattle(enemy *BattleEnemyCombatant,
 			petDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, b.pet.defending, guardedByPlayer, false)
 			if guardedByPlayer {
 				guardBlocks = append(guardBlocks, guardBlockPair{guardID: b.playerUnitID, targetID: b.pet.ID})
-				effects = append(effects,
-					applyBattleDamageToHP(b.pet.ID, &b.pet.HP, petDmg),
-					applyBattleDamageToHP(b.playerUnitID, &p.HP, guardDmg),
-				)
+				effects = append(effects, applyBattleDamageToHP(b.pet.ID, &b.pet.HP, petDmg))
+				effects = append(effects, s.applySoloPlayerDamageLocked(guardDmg, playerEquipEffects, true)...)
 			} else {
 				effects = append(effects, applyBattleDamageToHP(b.pet.ID, &b.pet.HP, petDmg))
 			}
@@ -1244,12 +1309,10 @@ func (s *GameSession) executeEnemySkillInSoloBattle(enemy *BattleEnemyCombatant,
 		playerDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, playerDefending, guardedByPet, false)
 		if guardedByPet {
 			guardBlocks = append(guardBlocks, guardBlockPair{guardID: b.pet.ID, targetID: b.playerUnitID})
-			effects = append(effects,
-				applyBattleDamageToHP(b.playerUnitID, &p.HP, playerDmg),
-				applyBattleDamageToHP(b.pet.ID, &b.pet.HP, guardDmg),
-			)
+			effects = append(effects, s.applySoloPlayerDamageLocked(playerDmg, playerEquipEffects, false)...)
+			effects = append(effects, applyBattleDamageToHP(b.pet.ID, &b.pet.HP, guardDmg))
 		} else {
-			effects = append(effects, applyBattleDamageToHP(b.playerUnitID, &p.HP, playerDmg))
+			effects = append(effects, s.applySoloPlayerDamageLocked(playerDmg, playerEquipEffects, false)...)
 		}
 	}
 
@@ -1292,18 +1355,17 @@ func (s *GameSession) executeEnemyBattleTurn(playerDefending bool) int8 {
 		return BattleOutcomeVictory
 	}
 
-	playerSnap := capturePlayerCombatantStats(p, b.playerUnitID)
-	buffedPlayer := buildConfigBattleStats(playerSnap, b.playerBuffs, false)
-
 	collectEndOfTurnTickEffects := func() []BattleEffect {
 		var tickEffects []BattleEffect
 		if p.HP > 0 {
 			tickEffects = append(tickEffects, tickBuffsEndOfRound(&b.playerBuffs, buffTickOptions{
-				UnitID: b.playerUnitID,
-				HP:     &p.HP,
-				MaxHP:  p.TotalStats.MaxHP,
-				MP:     &p.MP,
-				MaxMP:  p.TotalStats.MaxMP,
+				UnitID:       b.playerUnitID,
+				HP:           &p.HP,
+				MaxHP:        p.TotalStats.MaxHP,
+				MP:           &p.MP,
+				MaxMP:        p.TotalStats.MaxMP,
+				EquipEffects: collectPlayerEquipEffects(p),
+				GodBlessUsed: &b.godBlessUsed,
 			})...)
 			tickEffects = append(tickEffects, tickSkillCooldownsEndOfRound(b.cooldowns, b.playerUnitID)...)
 		}
@@ -1361,10 +1423,8 @@ func (s *GameSession) executeEnemyBattleTurn(playerDefending bool) int8 {
 				petDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, pet.defending, guardedByPlayer, false)
 				if guardedByPlayer {
 					s.sendBattleGuardIntercept(b.playerUnitID, pet.ID)
-					effects = append(effects,
-						applyBattleDamageToHP(pet.ID, &pet.HP, petDmg),
-						applyBattleDamageToHP(b.playerUnitID, &p.HP, guardDmg),
-					)
+					effects = append(effects, applyBattleDamageToHP(pet.ID, &pet.HP, petDmg))
+					effects = append(effects, s.applySoloPlayerDamageLocked(guardDmg, collectPlayerEquipEffects(p), true)...)
 					actType, attEff = resolveGuardedAttackVisuals(actType, attEff)
 				} else {
 					effects = append(effects, applyBattleDamageToHP(pet.ID, &pet.HP, petDmg))
@@ -1385,6 +1445,8 @@ func (s *GameSession) executeEnemyBattleTurn(playerDefending bool) int8 {
 			continue
 		}
 
+		playerSnap := capturePlayerCombatantStats(p, b.playerUnitID)
+		buffedPlayer := buildConfigBattleStats(playerSnap, b.playerBuffs, false)
 		hit := config.ResolveDamageHit(enemyStats, buffedPlayer, config.NormalAttackSpec())
 		var effects []BattleEffect
 		actType, attEff := battleActionNormal, int32(0)
@@ -1395,13 +1457,11 @@ func (s *GameSession) executeEnemyBattleTurn(playerDefending bool) int8 {
 			playerDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, playerDefending, guardedByPet, false)
 			if guardedByPet {
 				s.sendBattleGuardIntercept(b.pet.ID, b.playerUnitID)
-				effects = append(effects,
-					applyBattleDamageToHP(b.playerUnitID, &p.HP, playerDmg),
-					applyBattleDamageToHP(b.pet.ID, &b.pet.HP, guardDmg),
-				)
+				effects = append(effects, s.applySoloPlayerDamageLocked(playerDmg, playerSnap.EquipEffects, false)...)
+				effects = append(effects, applyBattleDamageToHP(b.pet.ID, &b.pet.HP, guardDmg))
 				actType, attEff = resolveGuardedAttackVisuals(actType, attEff)
 			} else {
-				effects = append(effects, applyBattleDamageToHP(b.playerUnitID, &p.HP, playerDmg))
+				effects = append(effects, s.applySoloPlayerDamageLocked(playerDmg, playerSnap.EquipEffects, false)...)
 			}
 		}
 
@@ -1798,15 +1858,23 @@ func (s *GameSession) handleBattleCommandPacket(pkt *protocol.Packet) {
 
 	if cmd.Action == battleActionClientFlee {
 		b.stopAutoTurnTimer()
-		drainedSpectators = s.finishBattle(BattleOutcomeFled)
+		if rollBattleFleeSuccess(s.player) {
+			drainedSpectators = s.finishBattle(BattleOutcomeFled)
+			return
+		}
+		s.handleSoloFleeFailureLocked(cmd)
 		return
 	}
 
 	if cmd.Action == battleActionFlee {
 		b.stopAutoTurnTimer()
-		// 手动 10 字段逃跑指令、旧版单字段逃跑或 TargetID < 0 撤退指令直接结束战斗
+		// 手动 10 字段逃跑指令、旧版单字段逃跑或 TargetID < 0 撤退指令执行逃跑判定
 		if cmd.Manual || cmd.Legacy || cmd.TargetID < 0 {
-			drainedSpectators = s.finishBattle(BattleOutcomeFled)
+			if rollBattleFleeSuccess(s.player) {
+				drainedSpectators = s.finishBattle(BattleOutcomeFled)
+				return
+			}
+			s.handleSoloFleeFailureLocked(cmd)
 			return
 		}
 		// 3 字段 [201, side, actorID] 为取消自动战斗或回合超时通知

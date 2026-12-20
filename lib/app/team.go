@@ -176,6 +176,17 @@ func (h *TeamHub) IsAway(charID int32) bool {
 	return team.away[charID]
 }
 
+// IsFollowingMember 判断角色是否处于组队跟随状态（在队内、非队长且未暂离）
+func (h *TeamHub) IsFollowingMember(charID int32) bool {
+	if h == nil || charID <= 0 {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	team := h.teamOfLocked(charID)
+	return team != nil && team.leaderID != charID && !team.away[charID]
+}
+
 // Followers 返回指定队长下当前处于跟随状态的队员 ID 列表
 func (h *TeamHub) Followers(leaderID int32) []int32 {
 	if h == nil || leaderID <= 0 {
