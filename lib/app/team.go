@@ -1192,7 +1192,7 @@ func snapTeamFollower(member *GameSession, memberID, mapID int32, x, y int16, sn
 	}
 	member.mu.Lock()
 	if member.closed.Load() || member.stage != StageInWorld || member.player == nil ||
-		(member.battle != nil && member.battle.active) || member.player.MapID != mapID {
+		(member.battle != nil && member.battle.active) || member.spectating != nil || member.player.MapID != mapID {
 		member.mu.Unlock()
 		return 0, 0, false
 	}
@@ -1207,13 +1207,18 @@ func snapTeamFollower(member *GameSession, memberID, mapID int32, x, y int16, sn
 		mode = 3
 	}
 	movePkt := newPlayerPlacementPacket(memberID, x, y, mapID, mode)
-	for _, peer := range GlobalSceneHub.ListOtherSessions(mapID, memberID) {
-		if !peer.isClosed() {
-			_ = peer.SendPacket(movePkt)
+	if frame, err := protocol.EncodeFrame(movePkt); err == nil {
+		for _, peer := range GlobalSceneHub.ListOtherPlayers(mapID, memberID) {
+			if peer.CharID == memberID || (!withinSceneAOI(x, y, peer.X, peer.Y) && !withinSceneAOI(prevX, prevY, peer.X, peer.Y)) {
+				continue
+			}
+			if sess, ok := GlobalSceneHub.GetSession(peer.CharID); ok && sess != nil && !sess.isClosed() {
+				_ = sess.sendEncodedFrame(frame)
+			}
 		}
-	}
-	if snapSelf {
-		_ = member.SendPacket(movePkt)
+		if snapSelf {
+			_ = member.sendEncodedFrame(frame)
+		}
 	}
 	return prevX, prevY, true
 }
@@ -1240,7 +1245,7 @@ func (s *GameSession) leadTeamFollow(leaderID, mapID int32, oldX, oldY, newX, ne
 		}
 		sess.mu.Lock()
 		eligible := !sess.closed.Load() && sess.stage == StageInWorld && sess.player != nil &&
-			(sess.battle == nil || !sess.battle.active) && sess.player.MapID == mapID
+			(sess.battle == nil || !sess.battle.active) && sess.spectating == nil && sess.player.MapID == mapID
 		sess.mu.Unlock()
 		if !eligible {
 			continue
@@ -1276,7 +1281,7 @@ func (s *GameSession) leadTeamThroughPortal(leaderID, targetMapID int32, targetX
 		member.mu.Lock()
 		switched := false
 		if !member.closed.Load() && member.stage == StageInWorld && member.player != nil &&
-			(member.battle == nil || !member.battle.active) {
+			(member.battle == nil || !member.battle.active) && member.spectating == nil {
 			switched = member.switchMap(targetMapID, targetX, targetY)
 		}
 		member.mu.Unlock()
@@ -1335,7 +1340,7 @@ func appendTeamMember(pkt *protocol.Packet, charID int32) {
 		AddInt(maxMP)
 }
 
-func newTeamInvitePacket(from scenePlayerSnapshot, gender int8) *protocol.Packet {
+func newTeamRequestPacket(subCmd int16, from scenePlayerSnapshot, gender int8, trailingZero bool) *protocol.Packet {
 	level := int16(from.Level)
 	if level < 1 {
 		level = 1
@@ -1344,32 +1349,25 @@ func newTeamInvitePacket(from scenePlayerSnapshot, gender int8) *protocol.Packet
 	if sectCode <= 0 || sectCode > 8 {
 		sectCode = 1
 	}
-	return protocol.NewPacket(protocol.OpTeamControl).
-		AddShort(int16(teamPushInvite)).
+	pkt := protocol.NewPacket(protocol.OpTeamControl).
+		AddShort(subCmd).
 		AddInt(from.CharID).
 		AddString(from.Name).
 		AddShort(level).
 		AddByte(gender).
 		AddByte(sectCode)
+	if trailingZero {
+		pkt.AddInt(0)
+	}
+	return pkt
+}
+
+func newTeamInvitePacket(from scenePlayerSnapshot, gender int8) *protocol.Packet {
+	return newTeamRequestPacket(int16(teamPushInvite), from, gender, false)
 }
 
 func newTeamApplyPacket(from scenePlayerSnapshot, gender int8) *protocol.Packet {
-	level := int16(from.Level)
-	if level < 1 {
-		level = 1
-	}
-	sectCode := from.SectCode
-	if sectCode <= 0 || sectCode > 8 {
-		sectCode = 1
-	}
-	return protocol.NewPacket(protocol.OpTeamControl).
-		AddShort(int16(teamPushApply)).
-		AddInt(from.CharID).
-		AddString(from.Name).
-		AddShort(level).
-		AddByte(gender).
-		AddByte(sectCode).
-		AddInt(0)
+	return newTeamRequestPacket(int16(teamPushApply), from, gender, true)
 }
 
 func newTeamControlPacket(subCmd, charID int32) *protocol.Packet {

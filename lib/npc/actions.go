@@ -429,7 +429,7 @@ func (h *ShopActionHandler) OnPurchase(ctx *ActionContext, prototypeID int32, qu
 	} else {
 		if err := ctx.Player.AddBagConsumable(targetGoods.PrototypeID, targetGoods.Name, quantity, targetGoods.Description); err != nil {
 			refundSpentCoins(ctx.Player, usedReserve, usedSilver)
-			ctx.Session.SendNotice("购买失败：随身背包已满，未能容纳购买的道具！")
+			ctx.Session.SendNotice(fmt.Sprintf("购买失败：%s已满，未能容纳购买的道具！", bagLabel))
 			return nil
 		}
 	}
@@ -437,8 +437,8 @@ func (h *ShopActionHandler) OnPurchase(ctx *ActionContext, prototypeID int32, qu
 	costDesc := formatCoinSpendDesc(usedReserve, usedSilver)
 	ctx.Session.SyncWealth()
 	_ = ctx.Session.SavePlayer()
-	ctx.Session.SendNotice(fmt.Sprintf("购买成功：获得【%s】x%d，%s，已放入随身背包。", targetGoods.Name, purchasedQty, costDesc))
-	ctx.Session.SendSysMsg(fmt.Sprintf("你在 %s 处购得【%s】x%d（%s），已放入随身背包。", ctx.NPC.Name, targetGoods.Name, purchasedQty, costDesc))
+	ctx.Session.SendNotice(fmt.Sprintf("购买成功：获得【%s】x%d，%s，已放入%s。", targetGoods.Name, purchasedQty, costDesc, bagLabel))
+	ctx.Session.SendSysMsg(fmt.Sprintf("你在 %s 处购得【%s】x%d（%s），已放入%s。", ctx.NPC.Name, targetGoods.Name, purchasedQty, costDesc, bagLabel))
 	return nil
 }
 
@@ -787,6 +787,24 @@ func (h *CraftMasterActionHandler) OnConfirm(ctx *ActionContext) error {
 	return nil
 }
 
+func openMenuOrGreet(ctx *ActionContext, fallbackGreeting string, tryOpen func(SessionBridge, int32) bool) error {
+	if err := sendInteractionReceipt(ctx.Session); err != nil {
+		return err
+	}
+	if ctx.NPC != nil && tryOpen(ctx.Session, ctx.NPC.ID) {
+		return nil
+	}
+	prompt := ""
+	if ctx.NPC != nil {
+		prompt = ctx.NPC.Greeting
+	}
+	if prompt == "" {
+		prompt = fallbackGreeting
+	}
+	ctx.Session.SendNotice(prompt)
+	return nil
+}
+
 // MaterialSynthActionHandler 材料合成宗师处理器，打开合成与分解菜单
 type MaterialSynthActionHandler struct {
 	BaseHandler
@@ -802,24 +820,13 @@ func (h *MaterialSynthActionHandler) Category() Category {
 
 // OnClick 发送交互确认并打开材料合成菜单
 func (h *MaterialSynthActionHandler) OnClick(ctx *ActionContext) error {
-	if err := sendInteractionReceipt(ctx.Session); err != nil {
-		return err
-	}
-
-	if bridge, ok := ctx.Session.(MaterialSynthBridge); ok {
-		bridge.OpenMaterialSynthMenu(ctx.NPC.ID)
-		return nil
-	}
-
-	prompt := ""
-	if ctx.NPC != nil {
-		prompt = ctx.NPC.Greeting
-	}
-	if prompt == "" {
-		prompt = "所谓一生二，二生三，三生万物。理解这个道理，就可逆而行之，令万物化一。"
-	}
-	ctx.Session.SendNotice(prompt)
-	return nil
+	return openMenuOrGreet(ctx, "所谓一生二，二生三，三生万物。理解这个道理，就可逆而行之，令万物化一。", func(sess SessionBridge, npcID int32) bool {
+		if bridge, ok := sess.(MaterialSynthBridge); ok {
+			bridge.OpenMaterialSynthMenu(npcID)
+			return true
+		}
+		return false
+	})
 }
 
 // WarehouseActionHandler 仓库管家处理器，打开仓库菜单
@@ -837,24 +844,13 @@ func (h *WarehouseActionHandler) Category() Category {
 
 // OnClick 发送交互确认并打开仓库菜单
 func (h *WarehouseActionHandler) OnClick(ctx *ActionContext) error {
-	if err := sendInteractionReceipt(ctx.Session); err != nil {
-		return err
-	}
-
-	if bridge, ok := ctx.Session.(WarehouseBridge); ok {
-		bridge.OpenWarehouseMenu(ctx.NPC.ID)
-		return nil
-	}
-
-	prompt := ""
-	if ctx.NPC != nil {
-		prompt = ctx.NPC.Greeting
-	}
-	if prompt == "" {
-		prompt = "在我这里存放东西是最安全的！"
-	}
-	ctx.Session.SendNotice(prompt)
-	return nil
+	return openMenuOrGreet(ctx, "在我这里存放东西是最安全的！", func(sess SessionBridge, npcID int32) bool {
+		if bridge, ok := sess.(WarehouseBridge); ok {
+			bridge.OpenWarehouseMenu(npcID)
+			return true
+		}
+		return false
+	})
 }
 
 // EquipCraftActionHandler 装备锻造大师处理器，打开装备锻造目录菜单
@@ -872,24 +868,13 @@ func (h *EquipCraftActionHandler) Category() Category {
 
 // OnClick 发送交互确认并打开装备锻造大师菜单
 func (h *EquipCraftActionHandler) OnClick(ctx *ActionContext) error {
-	if err := sendInteractionReceipt(ctx.Session); err != nil {
-		return err
-	}
-
-	if bridge, ok := ctx.Session.(EquipCraftBridge); ok {
-		bridge.OpenEquipCraftMenu(ctx.NPC.ID)
-		return nil
-	}
-
-	prompt := ""
-	if ctx.NPC != nil {
-		prompt = ctx.NPC.Greeting
-	}
-	if prompt == "" {
-		prompt = "炉火燃千载，青铜铸神兵！少侠可在此消耗青铜亲手锻造各部位神装！"
-	}
-	ctx.Session.SendNotice(prompt)
-	return nil
+	return openMenuOrGreet(ctx, "炉火燃千载，青铜铸神兵！少侠可在此消耗青铜亲手锻造各部位神装！", func(sess SessionBridge, npcID int32) bool {
+		if bridge, ok := sess.(EquipCraftBridge); ok {
+			bridge.OpenEquipCraftMenu(npcID)
+			return true
+		}
+		return false
+	})
 }
 
 // YunyouActionHandler 云游真人处理器，打开经验兑换潜能点菜单
@@ -907,22 +892,11 @@ func (h *YunyouActionHandler) Category() Category {
 
 // OnClick 发送交互确认并打开云游真人潜能兑换菜单
 func (h *YunyouActionHandler) OnClick(ctx *ActionContext) error {
-	if err := sendInteractionReceipt(ctx.Session); err != nil {
-		return err
-	}
-
-	if bridge, ok := ctx.Session.(YunyouPotentialBridge); ok {
-		bridge.OpenYunyouPotentialMenu(ctx.NPC.ID)
-		return nil
-	}
-
-	prompt := ""
-	if ctx.NPC != nil {
-		prompt = ctx.NPC.Greeting
-	}
-	if prompt == "" {
-		prompt = "闲看庭前花开花落，漫随天外云卷云舒。"
-	}
-	ctx.Session.SendNotice(prompt)
-	return nil
+	return openMenuOrGreet(ctx, "闲看庭前花开花落，漫随天外云卷云舒。", func(sess SessionBridge, npcID int32) bool {
+		if bridge, ok := sess.(YunyouPotentialBridge); ok {
+			bridge.OpenYunyouPotentialMenu(npcID)
+			return true
+		}
+		return false
+	})
 }

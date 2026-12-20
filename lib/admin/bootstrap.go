@@ -110,11 +110,12 @@ func ParseBootstrapINI(raw []byte) (BootstrapINIConfig, error) {
 
 func parseINIBool(raw string) (bool, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", "0", "false", "no", "off":
+	case "":
 		return false, true
-	case "1", "true", "yes", "on":
-		return true, true
 	default:
+		if v, ok := parseBoolValue(raw); ok {
+			return v, true
+		}
 		return false, false
 	}
 }

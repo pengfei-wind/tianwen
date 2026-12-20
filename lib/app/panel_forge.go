@@ -35,6 +35,7 @@ func (s *GameSession) OpenForgeMenu(npcID int32) {
 	s.wingExpertUI.pendingDialog = wingExpertDialogNone
 	s.equipCraftUI.pendingDialog = equipCraftDialogNone
 	s.equipAppendUI.clearPendingDialog()
+	s.vipUI.pendingDialog = vipDialogNone
 	s.clearSilverFallbackConfirm()
 
 	s.forgeUI.pendingDialog = forgeDialogMain
@@ -260,11 +261,6 @@ func (s *GameSession) refreshForgeStateInPlace() {
 	s.sendUIText(ui.ForgeBagGridTable, strings.Join(cells, "_@"))
 }
 
-func (s *GameSession) sendForgeNotice(msg string) {
-	s.SendSystemNotice(msg)
-	s.SendFloatingNotice(msg)
-}
-
 // sendForgeItemDetail 复用物品详情逻辑下发 Form 9（OpCode 1032）
 func (s *GameSession) sendForgeItemDetail(item *Item) {
 	if s.player == nil || item == nil {
@@ -279,11 +275,7 @@ func (s *GameSession) sendForgeItemDetail(item *Item) {
 		protoID, desc = formatItemDetailSnapshot(item, s.player.effectiveSectCode())
 	}
 
-	resPkt := protocol.NewPacket(protocol.OpItemDetail)
-	resPkt.AddByte(1)
-	resPkt.AddInt(protoID)
-	resPkt.AddString(desc)
-	_ = s.SendPacket(resPkt)
+	s.sendItemDetailPacket(protoID, desc)
 }
 
 func (s *GameSession) forgeInspectTarget() {
@@ -292,7 +284,7 @@ func (s *GameSession) forgeInspectTarget() {
 		targetID = s.forgeUI.gemID
 	}
 	if targetID <= 0 {
-		s.sendForgeNotice("请先放入装备，或点击下方背包物品选择查看")
+		s.SendNotice("请先放入装备，或点击下方背包物品选择查看")
 		s.refreshForgeStateInPlace()
 		return
 	}
@@ -304,7 +296,7 @@ func (s *GameSession) forgeInspectTarget() {
 		if targetID == s.forgeUI.gemID {
 			s.forgeUI.gemID = 0
 		}
-		s.sendForgeNotice("未在背包中找到该装备，请重新放入")
+		s.SendNotice("未在背包中找到该装备，请重新放入")
 		s.refreshForgeStateInPlace()
 		return
 	}
@@ -374,7 +366,7 @@ func (s *GameSession) handleForgeUIForm(pkt *protocol.Packet, subCmd, resourceID
 
 	if resourceID == ui.ForgeSoftLeft {
 		if s.forgeUI.targetID <= 0 {
-			s.sendForgeNotice("请先选择背包装备")
+			s.SendNotice("请先选择背包装备")
 			s.refreshForgeStateInPlace()
 		} else {
 			s.forgeUpgradeLevelTier(s.forgeUI.targetID)
@@ -440,7 +432,7 @@ func (s *GameSession) handleForgeBagCellClick(pkt *protocol.Packet, extra int32)
 	}
 
 	if selected == nil {
-		s.sendForgeNotice("该格子为空")
+		s.SendNotice("该格子为空")
 		s.refreshForgeStateInPlace()
 		return
 	}
@@ -471,13 +463,13 @@ func (s *GameSession) handleForgeBagCellClick(pkt *protocol.Packet, extra int32)
 		return
 	}
 
-	s.sendForgeNotice("只能放入装备或镶嵌灵石")
+	s.SendNotice("只能放入装备或镶嵌灵石")
 	s.refreshForgeStateInPlace()
 }
 
 func (s *GameSession) handleForgeUpperBoxClick(pkt *protocol.Packet, extra int32) {
 	if s.forgeUI.targetID <= 0 {
-		s.sendForgeNotice("请先选择背包装备")
+		s.SendNotice("请先选择背包装备")
 		s.refreshForgeStateInPlace()
 		return
 	}
@@ -519,7 +511,7 @@ func (s *GameSession) handleForgeUpperBoxClick(pkt *protocol.Packet, extra int32
 
 func (s *GameSession) handleForgeGemBoxClick(pkt *protocol.Packet, extra int32) {
 	if s.forgeUI.gemID <= 0 {
-		s.sendForgeNotice("请先在下方背包选择要镶嵌的灵石")
+		s.SendNotice("请先在下方背包选择要镶嵌的灵石")
 		s.refreshForgeStateInPlace()
 		return
 	}
@@ -558,18 +550,18 @@ func (s *GameSession) handleForgeGemBoxClick(pkt *protocol.Packet, extra int32) 
 
 func (s *GameSession) forgeUpgradeQuality(instanceID int64) {
 	if instanceID <= 0 {
-		s.sendForgeNotice("请先选择背包装备")
+		s.SendNotice("请先选择背包装备")
 		s.refreshForgeStateInPlace()
 		return
 	}
 	if _, _, inEquip := s.player.FindEquippedItem(instanceID); inEquip {
-		s.sendForgeNotice("仅限背包中的装备可提升品质，请先卸下")
+		s.SendNotice("仅限背包中的装备可提升品质，请先卸下")
 		s.refreshForgeStateInPlace()
 		return
 	}
 	item, _, ok := s.player.FindBagItem(instanceID)
 	if !ok || item == nil {
-		s.sendForgeNotice("未在背包中找到该装备，请重新放入")
+		s.SendNotice("未在背包中找到该装备，请重新放入")
 		s.forgeUI.targetID = 0
 		s.refreshForgeStateInPlace()
 		return
@@ -577,12 +569,12 @@ func (s *GameSession) forgeUpgradeQuality(instanceID int64) {
 
 	item.SyncMetaFromTemplate()
 	if item.HasSpecialEffect(config.EquipEffectWuJiBie) {
-		s.sendForgeNotice("无级别装备不可提升品质")
+		s.SendNotice("无级别装备不可提升品质")
 		s.refreshForgeStateInPlace()
 		return
 	}
 	if item.Quality >= config.QualityImmortal {
-		s.sendForgeNotice(fmt.Sprintf("%s 已达仙品最高品质", item.Name))
+		s.SendNotice(fmt.Sprintf("%s 已达仙品最高品质", item.Name))
 		s.refreshForgeStateInPlace()
 		return
 	}
@@ -598,7 +590,7 @@ func (s *GameSession) forgeUpgradeQuality(instanceID int64) {
 	upgraded, _, newQ, err := s.player.UpgradeItemQuality(instanceID)
 	if err != nil {
 		s.player.RefundCoins(usedReserve, usedSilver)
-		s.sendForgeNotice(err.Error())
+		s.SendNotice(err.Error())
 		s.refreshForgeStateInPlace()
 		return
 	}
@@ -606,24 +598,24 @@ func (s *GameSession) forgeUpgradeQuality(instanceID int64) {
 	s.SyncWealth()
 	s.SyncVitals()
 	_ = s.SavePlayer()
-	s.sendForgeNotice(fmt.Sprintf("%s 品质提升为 %s（%s）", upgraded.Name, config.QualityTierName(newQ), formatCoinSpendDesc(usedReserve, usedSilver)))
+	s.SendNotice(fmt.Sprintf("%s 品质提升为 %s（%s）", upgraded.Name, config.QualityTierName(newQ), formatCoinSpendDesc(usedReserve, usedSilver)))
 	s.refreshForgeStateInPlace()
 }
 
 func (s *GameSession) forgeUpgradeLevelTier(instanceID int64) {
 	if instanceID <= 0 {
-		s.sendForgeNotice("请先选择背包装备")
+		s.SendNotice("请先选择背包装备")
 		s.refreshForgeStateInPlace()
 		return
 	}
 	if _, _, inEquip := s.player.FindEquippedItem(instanceID); inEquip {
-		s.sendForgeNotice("仅限背包中的装备可升级，请先卸下")
+		s.SendNotice("仅限背包中的装备可升级，请先卸下")
 		s.refreshForgeStateInPlace()
 		return
 	}
 	item, _, ok := s.player.FindBagItem(instanceID)
 	if !ok || item == nil {
-		s.sendForgeNotice("未在背包中找到该装备，请重新放入")
+		s.SendNotice("未在背包中找到该装备，请重新放入")
 		s.forgeUI.targetID = 0
 		s.refreshForgeStateInPlace()
 		return
@@ -631,13 +623,13 @@ func (s *GameSession) forgeUpgradeLevelTier(instanceID int64) {
 
 	item.SyncMetaFromTemplate()
 	if item.HasSpecialEffect(config.EquipEffectWuJiBie) {
-		s.sendForgeNotice("无级别装备不可升级")
+		s.SendNotice("无级别装备不可升级")
 		s.refreshForgeStateInPlace()
 		return
 	}
 	tpl, hasTpl := config.GetEquipmentTemplate(item.TemplateID)
 	if !hasTpl || tpl == nil {
-		s.sendForgeNotice(fmt.Sprintf("%s 暂不支持升级", item.Name))
+		s.SendNotice(fmt.Sprintf("%s 暂不支持升级", item.Name))
 		s.refreshForgeStateInPlace()
 		return
 	}
@@ -655,20 +647,20 @@ func (s *GameSession) forgeUpgradeLevelTier(instanceID int64) {
 			upgraded, oldName, newReqLvl, err := s.player.UpgradeItemLevelTier(instanceID)
 			if err != nil {
 				s.player.RefundCoins(usedReserve, usedSilver)
-				s.sendForgeNotice(err.Error())
+				s.SendNotice(err.Error())
 				s.refreshForgeStateInPlace()
 				return
 			}
 			s.SyncWealth()
 			s.SyncVitals()
 			_ = s.SavePlayer()
-			s.sendForgeNotice(fmt.Sprintf("升级成功！%s 升至 %d级 %s(%s)（%s）", oldName, newReqLvl, upgraded.Name, config.WingRealmLayerText(newReqLvl, upgraded.WingLayer), formatCoinSpendDesc(usedReserve, usedSilver)))
+			s.SendNotice(fmt.Sprintf("升级成功！%s 升至 %d级 %s(%s)（%s）", oldName, newReqLvl, upgraded.Name, config.WingRealmLayerText(newReqLvl, upgraded.WingLayer), formatCoinSpendDesc(usedReserve, usedSilver)))
 			s.refreshForgeStateInPlace()
 			return
 		}
 		nextTpl, hasNext := config.FindNextLevelTemplate(tpl, s.player.SectCode)
 		if !hasNext || nextTpl == nil {
-			s.sendForgeNotice(fmt.Sprintf("%s 已是最高等级装备", item.Name))
+			s.SendNotice(fmt.Sprintf("%s 已是最高等级装备", item.Name))
 			s.refreshForgeStateInPlace()
 			return
 		}
@@ -682,21 +674,21 @@ func (s *GameSession) forgeUpgradeLevelTier(instanceID int64) {
 		upgraded, oldName, newReqLvl, err := s.player.UpgradeItemLevelTier(instanceID)
 		if err != nil {
 			s.player.RefundCoins(usedReserve, usedSilver)
-			s.sendForgeNotice(err.Error())
+			s.SendNotice(err.Error())
 			s.refreshForgeStateInPlace()
 			return
 		}
 		s.SyncWealth()
 		s.SyncVitals()
 		_ = s.SavePlayer()
-		s.sendForgeNotice(fmt.Sprintf("升级成功！%s 突破至 %d级 %s(%s)（%s）", oldName, newReqLvl, upgraded.Name, config.WingRealmLayerText(newReqLvl, upgraded.WingLayer), formatCoinSpendDesc(usedReserve, usedSilver)))
+		s.SendNotice(fmt.Sprintf("升级成功！%s 突破至 %d级 %s(%s)（%s）", oldName, newReqLvl, upgraded.Name, config.WingRealmLayerText(newReqLvl, upgraded.WingLayer), formatCoinSpendDesc(usedReserve, usedSilver)))
 		s.refreshForgeStateInPlace()
 		return
 	}
 
 	nextTpl, hasNext := config.FindNextLevelTemplate(tpl, s.player.SectCode)
 	if !hasNext || nextTpl == nil {
-		s.sendForgeNotice(fmt.Sprintf("%s 已是最高等级装备", item.Name))
+		s.SendNotice(fmt.Sprintf("%s 已是最高等级装备", item.Name))
 		s.refreshForgeStateInPlace()
 		return
 	}
@@ -712,7 +704,7 @@ func (s *GameSession) forgeUpgradeLevelTier(instanceID int64) {
 	upgraded, oldName, newReqLvl, err := s.player.UpgradeItemLevelTier(instanceID)
 	if err != nil {
 		s.player.RefundCoins(usedReserve, usedSilver)
-		s.sendForgeNotice(err.Error())
+		s.SendNotice(err.Error())
 		s.refreshForgeStateInPlace()
 		return
 	}
@@ -720,24 +712,24 @@ func (s *GameSession) forgeUpgradeLevelTier(instanceID int64) {
 	s.SyncWealth()
 	s.SyncVitals()
 	_ = s.SavePlayer()
-	s.sendForgeNotice(fmt.Sprintf("升级成功！%s 升至 %d级 %s（%s）", oldName, newReqLvl, upgraded.Name, formatCoinSpendDesc(usedReserve, usedSilver)))
+	s.SendNotice(fmt.Sprintf("升级成功！%s 升至 %d级 %s（%s）", oldName, newReqLvl, upgraded.Name, formatCoinSpendDesc(usedReserve, usedSilver)))
 	s.refreshForgeStateInPlace()
 }
 
 func (s *GameSession) forgeDowngradeLevelTier(instanceID int64) {
 	if instanceID <= 0 {
-		s.sendForgeNotice("请先选择背包装备")
+		s.SendNotice("请先选择背包装备")
 		s.refreshForgeStateInPlace()
 		return
 	}
 	if _, _, inEquip := s.player.FindEquippedItem(instanceID); inEquip {
-		s.sendForgeNotice("仅限背包中的装备可降级，请先卸下")
+		s.SendNotice("仅限背包中的装备可降级，请先卸下")
 		s.refreshForgeStateInPlace()
 		return
 	}
 	item, _, ok := s.player.FindBagItem(instanceID)
 	if !ok || item == nil {
-		s.sendForgeNotice("未在背包中找到该装备，请重新放入")
+		s.SendNotice("未在背包中找到该装备，请重新放入")
 		s.forgeUI.targetID = 0
 		s.refreshForgeStateInPlace()
 		return
@@ -745,13 +737,13 @@ func (s *GameSession) forgeDowngradeLevelTier(instanceID int64) {
 
 	item.SyncMetaFromTemplate()
 	if item.HasSpecialEffect(config.EquipEffectWuJiBie) {
-		s.sendForgeNotice("无级别装备不可降级")
+		s.SendNotice("无级别装备不可降级")
 		s.refreshForgeStateInPlace()
 		return
 	}
 	tpl, hasTpl := config.GetEquipmentTemplate(item.TemplateID)
 	if !hasTpl || tpl == nil {
-		s.sendForgeNotice(fmt.Sprintf("%s 暂不支持降级", item.Name))
+		s.SendNotice(fmt.Sprintf("%s 暂不支持降级", item.Name))
 		s.refreshForgeStateInPlace()
 		return
 	}
@@ -769,20 +761,20 @@ func (s *GameSession) forgeDowngradeLevelTier(instanceID int64) {
 			downgraded, oldName, newReqLvl, err := s.player.DowngradeItemLevelTier(instanceID)
 			if err != nil {
 				s.player.RefundCoins(usedReserve, usedSilver)
-				s.sendForgeNotice(err.Error())
+				s.SendNotice(err.Error())
 				s.refreshForgeStateInPlace()
 				return
 			}
 			s.SyncWealth()
 			s.SyncVitals()
 			_ = s.SavePlayer()
-			s.sendForgeNotice(fmt.Sprintf("降级成功！%s 降至 %d级 %s(%s)（%s）", oldName, newReqLvl, downgraded.Name, config.WingRealmLayerText(newReqLvl, downgraded.WingLayer), formatCoinSpendDesc(usedReserve, usedSilver)))
+			s.SendNotice(fmt.Sprintf("降级成功！%s 降至 %d级 %s(%s)（%s）", oldName, newReqLvl, downgraded.Name, config.WingRealmLayerText(newReqLvl, downgraded.WingLayer), formatCoinSpendDesc(usedReserve, usedSilver)))
 			s.refreshForgeStateInPlace()
 			return
 		}
 		prevTpl, hasPrev := config.FindPrevLevelTemplate(tpl, s.player.SectCode)
 		if !hasPrev || prevTpl == nil {
-			s.sendForgeNotice(fmt.Sprintf("%s 已是最低境界装备", item.Name))
+			s.SendNotice(fmt.Sprintf("%s 已是最低境界装备", item.Name))
 			s.refreshForgeStateInPlace()
 			return
 		}
@@ -796,21 +788,21 @@ func (s *GameSession) forgeDowngradeLevelTier(instanceID int64) {
 		downgraded, oldName, newReqLvl, err := s.player.DowngradeItemLevelTier(instanceID)
 		if err != nil {
 			s.player.RefundCoins(usedReserve, usedSilver)
-			s.sendForgeNotice(err.Error())
+			s.SendNotice(err.Error())
 			s.refreshForgeStateInPlace()
 			return
 		}
 		s.SyncWealth()
 		s.SyncVitals()
 		_ = s.SavePlayer()
-		s.sendForgeNotice(fmt.Sprintf("降级成功！%s 降至 %d级 %s(%s)（%s）", oldName, newReqLvl, downgraded.Name, config.WingRealmLayerText(newReqLvl, downgraded.WingLayer), formatCoinSpendDesc(usedReserve, usedSilver)))
+		s.SendNotice(fmt.Sprintf("降级成功！%s 降至 %d级 %s(%s)（%s）", oldName, newReqLvl, downgraded.Name, config.WingRealmLayerText(newReqLvl, downgraded.WingLayer), formatCoinSpendDesc(usedReserve, usedSilver)))
 		s.refreshForgeStateInPlace()
 		return
 	}
 
 	prevTpl, hasPrev := config.FindPrevLevelTemplate(tpl, s.player.SectCode)
 	if !hasPrev || prevTpl == nil {
-		s.sendForgeNotice(fmt.Sprintf("%s 已是最低等级装备", item.Name))
+		s.SendNotice(fmt.Sprintf("%s 已是最低等级装备", item.Name))
 		s.refreshForgeStateInPlace()
 		return
 	}
@@ -826,7 +818,7 @@ func (s *GameSession) forgeDowngradeLevelTier(instanceID int64) {
 	downgraded, oldName, newReqLvl, err := s.player.DowngradeItemLevelTier(instanceID)
 	if err != nil {
 		s.player.RefundCoins(usedReserve, usedSilver)
-		s.sendForgeNotice(err.Error())
+		s.SendNotice(err.Error())
 		s.refreshForgeStateInPlace()
 		return
 	}
@@ -834,24 +826,24 @@ func (s *GameSession) forgeDowngradeLevelTier(instanceID int64) {
 	s.SyncWealth()
 	s.SyncVitals()
 	_ = s.SavePlayer()
-	s.sendForgeNotice(fmt.Sprintf("降级成功！%s 降至 %d级 %s（%s）", oldName, newReqLvl, downgraded.Name, formatCoinSpendDesc(usedReserve, usedSilver)))
+	s.SendNotice(fmt.Sprintf("降级成功！%s 降至 %d级 %s（%s）", oldName, newReqLvl, downgraded.Name, formatCoinSpendDesc(usedReserve, usedSilver)))
 	s.refreshForgeStateInPlace()
 }
 
 func (s *GameSession) forgeAppraiseItem(instanceID int64) {
 	if instanceID <= 0 {
-		s.sendForgeNotice("请先选择背包装备")
+		s.SendNotice("请先选择背包装备")
 		s.refreshForgeStateInPlace()
 		return
 	}
 	if _, _, inEquip := s.player.FindEquippedItem(instanceID); inEquip {
-		s.sendForgeNotice("仅限背包中的装备可鉴定，请先卸下")
+		s.SendNotice("仅限背包中的装备可鉴定，请先卸下")
 		s.refreshForgeStateInPlace()
 		return
 	}
 	item, _, ok := s.player.FindBagItem(instanceID)
 	if !ok || item == nil {
-		s.sendForgeNotice("未在背包中找到该装备，请重新放入")
+		s.SendNotice("未在背包中找到该装备，请重新放入")
 		s.forgeUI.targetID = 0
 		s.refreshForgeStateInPlace()
 		return
@@ -859,12 +851,12 @@ func (s *GameSession) forgeAppraiseItem(instanceID int64) {
 
 	item.SyncMetaFromTemplate()
 	if !item.CanAppraise() {
-		s.sendForgeNotice("羽翼类装备无法鉴定")
+		s.SendNotice("羽翼类装备无法鉴定")
 		s.refreshForgeStateInPlace()
 		return
 	}
 	if item.IsIdentified {
-		s.sendForgeNotice(fmt.Sprintf("【%s】已经鉴定过，无法重复鉴定", item.Name))
+		s.SendNotice(fmt.Sprintf("【%s】已经鉴定过，无法重复鉴定", item.Name))
 		s.refreshForgeStateInPlace()
 		return
 	}
@@ -879,7 +871,7 @@ func (s *GameSession) forgeAppraiseItem(instanceID int64) {
 	appraised, quals, err := s.player.AppraiseBagItem(instanceID)
 	if err != nil {
 		s.player.RefundCoins(usedReserve, usedSilver)
-		s.sendForgeNotice(err.Error())
+		s.SendNotice(err.Error())
 		s.refreshForgeStateInPlace()
 		return
 	}
@@ -893,27 +885,27 @@ func (s *GameSession) forgeAppraiseItem(instanceID int64) {
 		for _, q := range quals {
 			parts = append(parts, fmt.Sprintf("%s %s +%d%%", q.StatName, q.TierName, q.Percent))
 		}
-		s.sendForgeNotice(fmt.Sprintf("鉴定成功！%s 资质：%s", appraised.Name, strings.Join(parts, "，")))
+		s.SendNotice(fmt.Sprintf("鉴定成功！%s 资质：%s", appraised.Name, strings.Join(parts, "，")))
 	} else {
-		s.sendForgeNotice(fmt.Sprintf("鉴定完成！%s 已激活属性资质", appraised.Name))
+		s.SendNotice(fmt.Sprintf("鉴定完成！%s 已激活属性资质", appraised.Name))
 	}
 	s.refreshForgeStateInPlace()
 }
 
 func (s *GameSession) forgeOpenSocket(instanceID int64) {
 	if instanceID <= 0 {
-		s.sendForgeNotice("请先选择背包装备")
+		s.SendNotice("请先选择背包装备")
 		s.refreshForgeStateInPlace()
 		return
 	}
 	if _, _, inEquip := s.player.FindEquippedItem(instanceID); inEquip {
-		s.sendForgeNotice("仅限背包中的装备可开启凹槽，请先卸下")
+		s.SendNotice("仅限背包中的装备可开启凹槽，请先卸下")
 		s.refreshForgeStateInPlace()
 		return
 	}
 	item, _, ok := s.player.FindBagItem(instanceID)
 	if !ok || item == nil {
-		s.sendForgeNotice("未在背包中找到该装备，请重新放入")
+		s.SendNotice("未在背包中找到该装备，请重新放入")
 		s.forgeUI.targetID = 0
 		s.refreshForgeStateInPlace()
 		return
@@ -921,17 +913,17 @@ func (s *GameSession) forgeOpenSocket(instanceID int64) {
 
 	item.SyncMetaFromTemplate()
 	if item.IsWing() {
-		s.sendForgeNotice(fmt.Sprintf("羽翼默认自带 %d 个羽毛凹槽，无需开孔", config.MaxEquipmentSockets))
+		s.SendNotice(fmt.Sprintf("羽翼默认自带 %d 个羽毛凹槽，无需开孔", config.MaxEquipmentSockets))
 		s.refreshForgeStateInPlace()
 		return
 	}
 	if item.Type != ItemTypeEquip && item.Slot == EquipSlotNone {
-		s.sendForgeNotice("只能为装备开启凹槽")
+		s.SendNotice("只能为装备开启凹槽")
 		s.refreshForgeStateInPlace()
 		return
 	}
 	if item.SocketCount >= config.MaxEquipmentSockets {
-		s.sendForgeNotice(fmt.Sprintf("【%s】已开启全部 %d 个凹槽", item.Name, config.MaxEquipmentSockets))
+		s.SendNotice(fmt.Sprintf("【%s】已开启全部 %d 个凹槽", item.Name, config.MaxEquipmentSockets))
 		s.refreshForgeStateInPlace()
 		return
 	}
@@ -947,7 +939,7 @@ func (s *GameSession) forgeOpenSocket(instanceID int64) {
 	opened, newCount, err := s.player.OpenBagItemSocket(instanceID)
 	if err != nil {
 		s.player.RefundCoins(usedReserve, usedSilver)
-		s.sendForgeNotice(err.Error())
+		s.SendNotice(err.Error())
 		s.refreshForgeStateInPlace()
 		return
 	}
@@ -955,35 +947,32 @@ func (s *GameSession) forgeOpenSocket(instanceID int64) {
 	s.SyncWealth()
 	s.SyncVitals()
 	_ = s.SavePlayer()
-	s.sendForgeNotice(fmt.Sprintf("开孔成功！%s 已开启第 %d/%d 个凹槽（%s）", opened.Name, newCount, config.MaxEquipmentSockets, formatCoinSpendDesc(usedReserve, usedSilver)))
+	s.SendNotice(fmt.Sprintf("开孔成功！%s 已开启第 %d/%d 个凹槽（%s）", opened.Name, newCount, config.MaxEquipmentSockets, formatCoinSpendDesc(usedReserve, usedSilver)))
 	s.refreshForgeStateInPlace()
 }
 
 func (s *GameSession) forgeInlayGem(equipID, gemID int64) {
 	if equipID <= 0 {
-		s.sendForgeNotice("请先选择背包装备")
+		s.SendNotice("请先选择背包装备")
 		s.refreshForgeStateInPlace()
 		return
 	}
 	if gemID <= 0 {
-		s.sendForgeNotice("请先在下方背包选择要镶嵌的灵石")
+		s.SendNotice("请先在下方背包选择要镶嵌的灵石")
 		s.refreshForgeStateInPlace()
 		return
 	}
 
 	equipped, slotIdx, gemTpl, gemRemoved, removedGemID, err := s.player.InlayBagGem(equipID, gemID)
 	if err != nil {
-		s.sendForgeNotice(err.Error())
+		s.SendNotice(err.Error())
 		s.refreshForgeStateInPlace()
 		return
 	}
 
 	if gemRemoved {
 		s.forgeUI.gemID = 0
-		ackPkt := protocol.NewPacket(protocol.OpInventoryAction)
-		ackPkt.AddShort(3)
-		ackPkt.AddInt(int32(removedGemID))
-		_ = s.SendPacket(ackPkt)
+		s.sendInventoryRemovePacket(removedGemID)
 	} else if remGem, remSlot, ok := s.player.FindBagItem(gemID); ok && remGem != nil {
 		gridSlot := remSlot - 1
 		if gridSlot < 0 {
@@ -995,7 +984,7 @@ func (s *GameSession) forgeInlayGem(equipID, gemID int64) {
 	s.SyncWealth()
 	s.SyncVitals()
 	_ = s.SavePlayer()
-	s.sendForgeNotice(fmt.Sprintf("镶嵌成功！%s 凹槽%d 已镶嵌 %s（%s +%d）", equipped.Name, slotIdx, gemTpl.Name, gemTpl.StatName, gemTpl.Value))
+	s.SendNotice(fmt.Sprintf("镶嵌成功！%s 凹槽%d 已镶嵌 %s（%s +%d）", equipped.Name, slotIdx, gemTpl.Name, gemTpl.StatName, gemTpl.Value))
 	s.refreshForgeStateInPlace()
 }
 
@@ -1164,7 +1153,7 @@ func (s *GameSession) handleForgeFuseUIForm(pkt *protocol.Packet, resourceID, ex
 			targetID = s.forgeUI.sacrificeID
 		}
 		if targetID <= 0 {
-			s.sendForgeNotice("请先放入装备再查看属性")
+			s.SendNotice("请先放入装备再查看属性")
 			s.refreshForgeFuseInPlace()
 			return
 		}
@@ -1206,7 +1195,7 @@ func (s *GameSession) handleForgeFuseBagCellClick(pkt *protocol.Packet, extra in
 		selected = grid[int(extra)]
 	}
 	if selected == nil {
-		s.sendForgeNotice("该格子为空")
+		s.SendNotice("该格子为空")
 		s.refreshForgeFuseInPlace()
 		return
 	}
@@ -1224,12 +1213,12 @@ func (s *GameSession) handleForgeFuseBagCellClick(pkt *protocol.Packet, extra in
 	}
 
 	if selected.Type != ItemTypeEquip && selected.Slot == EquipSlotNone {
-		s.sendForgeNotice("只能放入装备进行融合")
+		s.SendNotice("只能放入装备进行融合")
 		s.refreshForgeFuseInPlace()
 		return
 	}
 	if selected.IsWing() || selected.Slot == EquipSlotTalisman {
-		s.sendForgeNotice("羽翼与法宝暂不支持装备融合")
+		s.SendNotice("羽翼与法宝暂不支持装备融合")
 		s.refreshForgeFuseInPlace()
 		return
 	}
@@ -1268,9 +1257,9 @@ func (s *GameSession) handleForgeFuseSlotClick(pkt *protocol.Packet, extra int32
 	}
 	if itemID <= 0 {
 		if isMain {
-			s.sendForgeNotice("请先在下方背包选择要融合的主装备")
+			s.SendNotice("请先在下方背包选择要融合的主装备")
 		} else {
-			s.sendForgeNotice("请先在下方背包选择被融合的装备")
+			s.SendNotice("请先在下方背包选择被融合的装备")
 		}
 		s.refreshForgeFuseInPlace()
 		return
@@ -1315,17 +1304,17 @@ func (s *GameSession) handleForgeFuseSlotClick(pkt *protocol.Packet, extra int32
 
 func (s *GameSession) forgeFuseEquipment(mainID, sacID int64) {
 	if mainID <= 0 {
-		s.sendForgeNotice("请先放入要融合的主装备")
+		s.SendNotice("请先放入要融合的主装备")
 		s.refreshForgeFuseInPlace()
 		return
 	}
 	if sacID <= 0 {
-		s.sendForgeNotice("请先放入被融合的装备")
+		s.SendNotice("请先放入被融合的装备")
 		s.refreshForgeFuseInPlace()
 		return
 	}
 	if mainID == sacID || int32(mainID) == int32(sacID) {
-		s.sendForgeNotice("主装备与被融合装备不能为同一件装备")
+		s.SendNotice("主装备与被融合装备不能为同一件装备")
 		s.refreshForgeFuseInPlace()
 		return
 	}
@@ -1333,32 +1322,32 @@ func (s *GameSession) forgeFuseEquipment(mainID, sacID int64) {
 	mainItem, _, okMain := s.player.FindBagItem(mainID)
 	if !okMain || mainItem == nil {
 		s.forgeUI.targetID = 0
-		s.sendForgeNotice("未在背包中找到主装备，请重新放入")
+		s.SendNotice("未在背包中找到主装备，请重新放入")
 		s.refreshForgeFuseInPlace()
 		return
 	}
 	sacItem, _, okSac := s.player.FindBagItem(sacID)
 	if !okSac || sacItem == nil {
 		s.forgeUI.sacrificeID = 0
-		s.sendForgeNotice("未在背包中找到被融合装备，请重新放入")
+		s.SendNotice("未在背包中找到被融合装备，请重新放入")
 		s.refreshForgeFuseInPlace()
 		return
 	}
 	if mainItem.IsWing() || mainItem.Slot == EquipSlotTalisman || sacItem.IsWing() || sacItem.Slot == EquipSlotTalisman {
-		s.sendForgeNotice("羽翼与法宝暂不支持装备融合")
+		s.SendNotice("羽翼与法宝暂不支持装备融合")
 		s.refreshForgeFuseInPlace()
 		return
 	}
 	mainItem.SyncMetaFromTemplate()
 	sacItem.SyncMetaFromTemplate()
 	if mainItem.RequiredLevel != sacItem.RequiredLevel {
-		s.sendForgeNotice(fmt.Sprintf("装备融合要求两件装备等级相同（主装备 %d 级，被融合装备 %d 级）", mainItem.RequiredLevel, sacItem.RequiredLevel))
+		s.SendNotice(fmt.Sprintf("装备融合要求两件装备等级相同（主装备 %d 级，被融合装备 %d 级）", mainItem.RequiredLevel, sacItem.RequiredLevel))
 		s.refreshForgeFuseInPlace()
 		return
 	}
 	sacBonus := sacItem.GetTotalBonusPoints()
 	if sacBonus.Strength <= 0 && sacBonus.Defense <= 0 && sacBonus.Vitality <= 0 && sacBonus.Intellect <= 0 && sacBonus.Agility <= 0 {
-		s.sendForgeNotice(fmt.Sprintf("被融合装备【%s】没有附加属性，无法进行融合", sacItem.Name))
+		s.SendNotice(fmt.Sprintf("被融合装备【%s】没有附加属性，无法进行融合", sacItem.Name))
 		s.refreshForgeFuseInPlace()
 		return
 	}
@@ -1374,16 +1363,13 @@ func (s *GameSession) forgeFuseEquipment(mainID, sacID int64) {
 	fused, sacName, transferred, err := s.player.FuseEquipmentBonusPoints(mainID, sacID)
 	if err != nil {
 		s.player.RefundCoins(usedReserve, usedSilver)
-		s.sendForgeNotice(err.Error())
+		s.SendNotice(err.Error())
 		s.refreshForgeFuseInPlace()
 		return
 	}
 
 	s.forgeUI.sacrificeID = 0
-	rmPkt := protocol.NewPacket(protocol.OpInventoryAction)
-	rmPkt.AddShort(3)
-	rmPkt.AddInt(int32(sacID))
-	_ = s.SendPacket(rmPkt)
+	s.sendInventoryRemovePacket(sacID)
 
 	s.SyncWealth()
 	s.SyncVitals()
@@ -1396,7 +1382,7 @@ func (s *GameSession) forgeFuseEquipment(mainID, sacID int64) {
 		Intellect: transferred.Intellect,
 		Agility:   transferred.Agility,
 	}.FormatDetailLines(), " ")
-	s.sendForgeNotice(fmt.Sprintf("融合成功！已将被融合装备【%s】的附加属性（%s）融合至【%s】（%s）",
+	s.SendNotice(fmt.Sprintf("融合成功！已将被融合装备【%s】的附加属性（%s）融合至【%s】（%s）",
 		sacName, bonusDesc, fused.Name, formatCoinSpendDesc(usedReserve, usedSilver)))
 	s.refreshForgeFuseInPlace()
 }

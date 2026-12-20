@@ -51,7 +51,7 @@ func equipAppendRel(id int32) int8 {
 
 // IsEquipAppendFormResource 判断资源编号是否属于装备追加面板（Form 193）
 func IsEquipAppendFormResource(resourceID int32) bool {
-	return resourceID == EquipAppendFormID || (resourceID >= EquipAppendFormBase && resourceID < EquipAppendFormBase+1000)
+	return IsFormResource(resourceID, EquipAppendFormID, EquipAppendFormBase)
 }
 
 // BuildEquipAppendUI 构建 Form 193 装备追加界面布局（左槽装备，右槽火精）
@@ -127,7 +127,7 @@ func equipAppendSelectRel(id int32) int8 {
 
 // IsEquipAppendSelectFormResource 判断资源编号是否属于装备追加属性选择面板（Form 195）
 func IsEquipAppendSelectFormResource(resourceID int32) bool {
-	return resourceID == EquipAppendSelectFormID || (resourceID >= EquipAppendSelectFormBase && resourceID < EquipAppendSelectFormBase+1000)
+	return IsFormResource(resourceID, EquipAppendSelectFormID, EquipAppendSelectFormBase)
 }
 
 // BuildEquipAppendSelectUI 构建 Form 195 装备追加属性选择布局（固定 4 控件双列列表）

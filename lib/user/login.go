@@ -291,18 +291,16 @@ func (m *AccountManager) VerifyTicket(ticket int32) (*Account, bool) {
 
 	if store != nil {
 		stAcc, err := store.GetAccountByID(session.AccountID)
-		if err == nil && stAcc != nil {
-			if stAcc.Status == 2 {
-				return nil, false
-			}
-			return &Account{
-				AccountID: stAcc.AccountID,
-				Username:  stAcc.Username,
-				VipLevel:  stAcc.VipLevel,
-				Status:    stAcc.Status,
-				CreatedAt: stAcc.CreatedAt,
-			}, true
+		if err != nil || stAcc == nil || stAcc.Status == 2 {
+			return nil, false
 		}
+		return &Account{
+			AccountID: stAcc.AccountID,
+			Username:  stAcc.Username,
+			VipLevel:  stAcc.VipLevel,
+			Status:    stAcc.Status,
+			CreatedAt: stAcc.CreatedAt,
+		}, true
 	}
 
 	acc := memAcc

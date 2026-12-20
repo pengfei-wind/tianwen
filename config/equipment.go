@@ -260,19 +260,37 @@ func RollQualificationPercentForTier(tierName string) int16 {
 	return RollQualificationPercentForTierWithRand(tierName, nil)
 }
 
-func isValidQualificationPercentForTier(tierName string, pct int16) bool {
-	switch tierName {
-	case QualTierPerfect:
-		return pct >= 17 && pct <= 20
-	case QualTierExcellent:
-		return pct >= 13 && pct <= 16
-	case QualTierGood:
-		return pct >= 9 && pct <= 12
-	case QualTierFine:
-		return pct >= 5 && pct <= 8
-	default:
-		return false
+// QualTierRange 资质档位百分比区间定义
+type QualTierRange struct {
+	Name string
+	Min  int16
+	Max  int16
+}
+
+// QualificationTierRanges 返回精良至完美四档资质的百分比区间定义
+func QualificationTierRanges() []QualTierRange {
+	return []QualTierRange{
+		{Name: QualTierFine, Min: 5, Max: 8},
+		{Name: QualTierGood, Min: 9, Max: 12},
+		{Name: QualTierExcellent, Min: 13, Max: 16},
+		{Name: QualTierPerfect, Min: 17, Max: 20},
 	}
+}
+
+// LookupQualificationTierRange 按档位名称查询对应的百分比区间
+func LookupQualificationTierRange(tierName string) (QualTierRange, bool) {
+	target := strings.TrimSpace(tierName)
+	for _, r := range QualificationTierRanges() {
+		if r.Name == target {
+			return r, true
+		}
+	}
+	return QualTierRange{}, false
+}
+
+func isValidQualificationPercentForTier(tierName string, pct int16) bool {
+	r, ok := LookupQualificationTierRange(tierName)
+	return ok && pct >= r.Min && pct <= r.Max
 }
 
 // RollSingleQualification 根据品质抽取单条属性的资质档位与百分比
@@ -281,10 +299,31 @@ func RollSingleQualification(qualityTier int8) (string, int16) {
 	return tierName, RollQualificationPercentForTier(tierName)
 }
 
+// QualStatOption 可参与资质鉴定的属性键与展示名
+type QualStatOption struct {
+	Key  string
+	Name string
+}
+
 type qualStatDescriptor struct {
 	key  string
 	name string
 	val  int32
+}
+
+// CollectEquipmentQualStats 返回指定装备计算属性中所有大于零的可鉴定属性列表
+func CollectEquipmentQualStats(stats EquipmentComputedStats) []QualStatOption {
+	descs := collectQualBaseStats(stats)
+	out := make([]QualStatOption, 0, len(descs))
+	for _, d := range descs {
+		out = append(out, QualStatOption{Key: d.key, Name: d.name})
+	}
+	return out
+}
+
+// NormalizeItemTemplateID 依次归一化灵石与消耗品模板编号
+func NormalizeItemTemplateID(id int32) int32 {
+	return NormalizeConsumableTemplateID(NormalizeGemTemplateID(id))
 }
 
 func collectQualBaseStats(stats EquipmentComputedStats) []qualStatDescriptor {
@@ -516,6 +555,30 @@ func CanSectEquip(requiredSect int8, playerSect int8) bool {
 	return requiredSect == playerSect
 }
 
+// SectShortName 根据门派编码（1..8）返回两字门派简称
+func SectShortName(sectCode int8) string {
+	switch sectCode {
+	case 1:
+		return "无双"
+	case 2:
+		return "影舞"
+	case 3:
+		return "碧云"
+	case 4:
+		return "蜀山"
+	case 5:
+		return "昆仑"
+	case 6:
+		return "蓬莱"
+	case 7:
+		return "星魂"
+	case 8:
+		return "天玄"
+	default:
+		return ""
+	}
+}
+
 // SectDisplayName 根据门派或职业组编码返回规范展示名称
 func SectDisplayName(sectCode int8) string {
 	switch sectCode {
@@ -725,6 +788,24 @@ func (t *EquipmentTemplate) ComputeStats(qualityTier int8, enhanceLevel int16) E
 	}
 }
 
+// EquipmentDetailOptions 封装生成装备详情文本（OpCode 1032）时的全部可选展示参数
+type EquipmentDetailOptions struct {
+	QualityTier       int8
+	EnhanceLevel      int16
+	CurrentDurability int16
+	IsIdentified      bool
+	Qualifications    []QualificationEntry
+	SocketCount       int8
+	Sockets           []SocketEntry
+	ViewerSect        int8
+	WingLayer         int8
+	BonusPoints       EquipmentBonusPoints
+	CreatorName       string
+	AppendStatKey     string
+	AppendLevel       int8
+	SpecialEffects    []string // 为 nil 时回退读取模板默认 SpecialEffects
+}
+
 // FormatDetailDescription 生成默认品质与指定强化的详情文本（OpCode 1032）
 func (t *EquipmentTemplate) FormatDetailDescription(enhanceLevel int16, currentDurability int16) string {
 	return t.FormatDetailDescriptionForItem(ParseQualityTier(t.Quality), enhanceLevel, currentDurability)
@@ -732,42 +813,144 @@ func (t *EquipmentTemplate) FormatDetailDescription(enhanceLevel int16, currentD
 
 // FormatDetailDescriptionForItem 按品质与强化等级生成详情文本（OpCode 1032）
 func (t *EquipmentTemplate) FormatDetailDescriptionForItem(qualityTier int8, enhanceLevel int16, currentDurability int16) string {
-	return t.FormatDetailDescriptionFull(qualityTier, enhanceLevel, currentDurability, true, nil)
+	return t.FormatDetailDescriptionWithOptions(EquipmentDetailOptions{
+		QualityTier:       qualityTier,
+		EnhanceLevel:      enhanceLevel,
+		CurrentDurability: currentDurability,
+		IsIdentified:      true,
+		WingLayer:         WingMinLayer,
+	})
 }
 
 // FormatDetailDescriptionFull 生成包含基础属性与资质词条的详情文本（OpCode 1032）
 func (t *EquipmentTemplate) FormatDetailDescriptionFull(qualityTier int8, enhanceLevel int16, currentDurability int16, isIdentified bool, qualifications []QualificationEntry) string {
-	return t.FormatDetailDescriptionWithSockets(qualityTier, enhanceLevel, currentDurability, isIdentified, qualifications, 0, nil)
+	return t.FormatDetailDescriptionWithOptions(EquipmentDetailOptions{
+		QualityTier:       qualityTier,
+		EnhanceLevel:      enhanceLevel,
+		CurrentDurability: currentDurability,
+		IsIdentified:      isIdentified,
+		Qualifications:    qualifications,
+		WingLayer:         WingMinLayer,
+	})
 }
 
 // FormatDetailDescriptionWithSockets 生成包含基础属性、资质与凹槽宝石的详情文本（OpCode 1032）
 func (t *EquipmentTemplate) FormatDetailDescriptionWithSockets(qualityTier int8, enhanceLevel int16, currentDurability int16, isIdentified bool, qualifications []QualificationEntry, socketCount int8, sockets []SocketEntry) string {
-	return t.FormatDetailDescriptionForViewer(qualityTier, enhanceLevel, currentDurability, isIdentified, qualifications, socketCount, sockets, 0)
+	return t.FormatDetailDescriptionWithOptions(EquipmentDetailOptions{
+		QualityTier:       qualityTier,
+		EnhanceLevel:      enhanceLevel,
+		CurrentDurability: currentDurability,
+		IsIdentified:      isIdentified,
+		Qualifications:    qualifications,
+		SocketCount:       socketCount,
+		Sockets:           sockets,
+		WingLayer:         WingMinLayer,
+	})
 }
 
 // FormatDetailDescriptionForViewer 按查看者门派生成详情文本，匹配门派标白，其余标红
 func (t *EquipmentTemplate) FormatDetailDescriptionForViewer(qualityTier int8, enhanceLevel int16, currentDurability int16, isIdentified bool, qualifications []QualificationEntry, socketCount int8, sockets []SocketEntry, viewerSect int8) string {
-	return t.FormatDetailDescriptionForViewerWithWingLayer(qualityTier, enhanceLevel, currentDurability, isIdentified, qualifications, socketCount, sockets, viewerSect, WingMinLayer)
+	return t.FormatDetailDescriptionWithOptions(EquipmentDetailOptions{
+		QualityTier:       qualityTier,
+		EnhanceLevel:      enhanceLevel,
+		CurrentDurability: currentDurability,
+		IsIdentified:      isIdentified,
+		Qualifications:    qualifications,
+		SocketCount:       socketCount,
+		Sockets:           sockets,
+		ViewerSect:        viewerSect,
+		WingLayer:         WingMinLayer,
+	})
 }
 
 // FormatDetailDescriptionForViewerWithWingLayer 按查看者门派与羽翼层数生成详情文本
 func (t *EquipmentTemplate) FormatDetailDescriptionForViewerWithWingLayer(qualityTier int8, enhanceLevel int16, currentDurability int16, isIdentified bool, qualifications []QualificationEntry, socketCount int8, sockets []SocketEntry, viewerSect int8, wingLayer int8) string {
-	return t.FormatDetailDescriptionComplete(qualityTier, enhanceLevel, currentDurability, isIdentified, qualifications, socketCount, sockets, viewerSect, wingLayer, EquipmentBonusPoints{}, "")
+	return t.FormatDetailDescriptionWithOptions(EquipmentDetailOptions{
+		QualityTier:       qualityTier,
+		EnhanceLevel:      enhanceLevel,
+		CurrentDurability: currentDurability,
+		IsIdentified:      isIdentified,
+		Qualifications:    qualifications,
+		SocketCount:       socketCount,
+		Sockets:           sockets,
+		ViewerSect:        viewerSect,
+		WingLayer:         wingLayer,
+	})
 }
 
 // FormatDetailDescriptionComplete 按查看者门派、羽翼层数、附加五维属性与制造者生成完整详情文本
 func (t *EquipmentTemplate) FormatDetailDescriptionComplete(qualityTier int8, enhanceLevel int16, currentDurability int16, isIdentified bool, qualifications []QualificationEntry, socketCount int8, sockets []SocketEntry, viewerSect int8, wingLayer int8, bonusPoints EquipmentBonusPoints, creatorName string) string {
-	return t.FormatDetailDescriptionWithAppend(qualityTier, enhanceLevel, currentDurability, isIdentified, qualifications, socketCount, sockets, viewerSect, wingLayer, bonusPoints, creatorName, "", 0)
+	return t.FormatDetailDescriptionWithOptions(EquipmentDetailOptions{
+		QualityTier:       qualityTier,
+		EnhanceLevel:      enhanceLevel,
+		CurrentDurability: currentDurability,
+		IsIdentified:      isIdentified,
+		Qualifications:    qualifications,
+		SocketCount:       socketCount,
+		Sockets:           sockets,
+		ViewerSect:        viewerSect,
+		WingLayer:         wingLayer,
+		BonusPoints:       bonusPoints,
+		CreatorName:       creatorName,
+	})
 }
 
 // FormatDetailDescriptionWithAppend 在完整详情文本基础上包含装备追加属性行
 func (t *EquipmentTemplate) FormatDetailDescriptionWithAppend(qualityTier int8, enhanceLevel int16, currentDurability int16, isIdentified bool, qualifications []QualificationEntry, socketCount int8, sockets []SocketEntry, viewerSect int8, wingLayer int8, bonusPoints EquipmentBonusPoints, creatorName string, appendStatKey string, appendLevel int8) string {
-	return t.FormatDetailDescriptionWithEffects(qualityTier, enhanceLevel, currentDurability, isIdentified, qualifications, socketCount, sockets, viewerSect, wingLayer, bonusPoints, creatorName, appendStatKey, appendLevel, nil)
+	return t.FormatDetailDescriptionWithOptions(EquipmentDetailOptions{
+		QualityTier:       qualityTier,
+		EnhanceLevel:      enhanceLevel,
+		CurrentDurability: currentDurability,
+		IsIdentified:      isIdentified,
+		Qualifications:    qualifications,
+		SocketCount:       socketCount,
+		Sockets:           sockets,
+		ViewerSect:        viewerSect,
+		WingLayer:         wingLayer,
+		BonusPoints:       bonusPoints,
+		CreatorName:       creatorName,
+		AppendStatKey:     appendStatKey,
+		AppendLevel:       appendLevel,
+	})
 }
 
 // FormatDetailDescriptionWithEffects 在完整详情文本基础上支持实例级装备特效展示
 // specialEffects 为 nil 时回退读取模板配置的 SpecialEffects；非 nil 时以传入实例特效列表为准
 func (t *EquipmentTemplate) FormatDetailDescriptionWithEffects(qualityTier int8, enhanceLevel int16, currentDurability int16, isIdentified bool, qualifications []QualificationEntry, socketCount int8, sockets []SocketEntry, viewerSect int8, wingLayer int8, bonusPoints EquipmentBonusPoints, creatorName string, appendStatKey string, appendLevel int8, specialEffects []string) string {
+	return t.FormatDetailDescriptionWithOptions(EquipmentDetailOptions{
+		QualityTier:       qualityTier,
+		EnhanceLevel:      enhanceLevel,
+		CurrentDurability: currentDurability,
+		IsIdentified:      isIdentified,
+		Qualifications:    qualifications,
+		SocketCount:       socketCount,
+		Sockets:           sockets,
+		ViewerSect:        viewerSect,
+		WingLayer:         wingLayer,
+		BonusPoints:       bonusPoints,
+		CreatorName:       creatorName,
+		AppendStatKey:     appendStatKey,
+		AppendLevel:       appendLevel,
+		SpecialEffects:    specialEffects,
+	})
+}
+
+// FormatDetailDescriptionWithOptions 使用选项结构生成完整装备详情文本（OpCode 1032）
+func (t *EquipmentTemplate) FormatDetailDescriptionWithOptions(opts EquipmentDetailOptions) string {
+	qualityTier := opts.QualityTier
+	enhanceLevel := opts.EnhanceLevel
+	currentDurability := opts.CurrentDurability
+	isIdentified := opts.IsIdentified
+	qualifications := opts.Qualifications
+	socketCount := opts.SocketCount
+	sockets := opts.Sockets
+	viewerSect := opts.ViewerSect
+	wingLayer := opts.WingLayer
+	bonusPoints := opts.BonusPoints
+	creatorName := opts.CreatorName
+	appendStatKey := opts.AppendStatKey
+	appendLevel := opts.AppendLevel
+	specialEffects := opts.SpecialEffects
 	if qualityTier < QualityCommon {
 		qualityTier = ParseQualityTier(t.Quality)
 	}
@@ -968,15 +1151,18 @@ func (t *EquipmentTemplate) FormatDetailDescriptionWithEffects(qualityTier int8,
 
 // RegisterEquipmentTemplate 注册或覆盖单个装备配置模板
 func RegisterEquipmentTemplate(tpl *EquipmentTemplate) {
+	equipMu.Lock()
+	defer equipMu.Unlock()
+	registerEquipmentTemplateLocked(tpl)
+}
+
+func registerEquipmentTemplateLocked(tpl *EquipmentTemplate) {
 	if tpl == nil || tpl.TemplateID <= 0 {
 		return
 	}
 	if tpl.Quality == "" {
 		tpl.Quality = "凡品"
 	}
-
-	equipMu.Lock()
-	defer equipMu.Unlock()
 
 	if _, exists := equipmentTemplates[tpl.TemplateID]; !exists {
 		equipmentTemplateList = append(equipmentTemplateList, tpl)
@@ -1361,19 +1547,15 @@ func LoadEquipmentFromCSV(filePath string) (int, error) {
 		return 0, fmt.Errorf("equipment csv has no valid templates: %s", filePath)
 	}
 
-	equipMu.RLock()
-	prevCount := lastLoadedEquipCount
-	prevPath := lastLoadedEquipCSV
-	equipMu.RUnlock()
-	if prevPath != "" && filepath.Clean(prevPath) == filepath.Clean(filePath) && prevCount >= 50 && len(loadedTemplates) < 10 {
+	equipMu.Lock()
+	if lastLoadedEquipCSV != "" && filepath.Clean(lastLoadedEquipCSV) == filepath.Clean(filePath) && lastLoadedEquipCount >= 50 && len(loadedTemplates) < 10 {
+		prevCount := lastLoadedEquipCount
+		equipMu.Unlock()
 		return 0, fmt.Errorf("equipment csv count dropped abnormally (%d -> %d), keep existing data", prevCount, len(loadedTemplates))
 	}
-
 	for _, tpl := range loadedTemplates {
-		RegisterEquipmentTemplate(tpl)
+		registerEquipmentTemplateLocked(tpl)
 	}
-
-	equipMu.Lock()
 	lastLoadedEquipCSV = filePath
 	lastLoadedEquipCount = len(loadedTemplates)
 	if fi, err := os.Stat(filePath); err == nil {

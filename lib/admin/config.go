@@ -238,16 +238,22 @@ func buildConfigFromLookup(getenv func(string) string) Config {
 	return cfg
 }
 
-func parseBoolWithLookup(getenv func(string) string, key string, fallback bool) bool {
-	v := strings.ToLower(strings.TrimSpace(getenv(key)))
-	switch v {
+func parseBoolValue(raw string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "1", "true", "yes", "on":
-		return true
+		return true, true
 	case "0", "false", "no", "off":
-		return false
+		return false, true
 	default:
-		return fallback
+		return false, false
 	}
+}
+
+func parseBoolWithLookup(getenv func(string) string, key string, fallback bool) bool {
+	if v, ok := parseBoolValue(getenv(key)); ok {
+		return v
+	}
+	return fallback
 }
 
 func splitCSV(raw string) []string {

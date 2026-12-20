@@ -108,50 +108,19 @@ func init() {
 
 // SectName 返回门派编码对应的中文门派名称
 func SectName(sect int8) string {
-	switch sect {
-	case SectWushuang:
-		return "无双"
-	case SectYingwu:
-		return "影舞"
-	case SectBiyun:
-		return "碧云"
-	case SectShushan:
-		return "蜀山"
-	case SectKunlun:
-		return "昆仑"
-	case SectPenglai:
-		return "蓬莱"
-	case SectXinghun:
-		return "星魂"
-	case SectTianxuan:
-		return "天玄"
-	default:
-		return "未知门派"
+	if name := config.SectShortName(sect); name != "" {
+		return name
 	}
+	return "未知门派"
 }
 
 // SectStringToCode 将中文门派名映射为门派编码
 func SectStringToCode(sect string) int {
-	switch sect {
-	case "无双":
-		return int(SectWushuang)
-	case "影舞":
-		return int(SectYingwu)
-	case "碧云":
-		return int(SectBiyun)
-	case "蜀山":
-		return int(SectShushan)
-	case "昆仑":
-		return int(SectKunlun)
-	case "蓬莱":
-		return int(SectPenglai)
-	case "星魂":
-		return int(SectXinghun)
-	case "天玄":
-		return int(SectTianxuan)
-	default:
-		return 0
+	code := config.ParseSectCode(sect)
+	if code >= 1 && code <= 8 {
+		return int(code)
 	}
+	return 0
 }
 
 // TabStringToCode 将中文页签名映射为标签页编码
@@ -583,8 +552,21 @@ func ListRows(sectCode, tab, page int) []CatalogEntry {
 func IsToggleable(name string) bool {
 	catalogMu.RLock()
 	defer catalogMu.RUnlock()
-	for _, rows := range catalogPages {
-		for _, row := range rows {
+	keys := make([]listKey, 0, len(catalogPages))
+	for k := range catalogPages {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].sect != keys[j].sect {
+			return keys[i].sect < keys[j].sect
+		}
+		if keys[i].tab != keys[j].tab {
+			return keys[i].tab < keys[j].tab
+		}
+		return keys[i].page < keys[j].page
+	})
+	for _, k := range keys {
+		for _, row := range catalogPages[k] {
 			if row.Name == name || (row.DisplayName != "" && row.DisplayName == name) {
 				return row.CanToggle
 			}
@@ -604,20 +586,18 @@ func ResolveClientID(sectCode, tab, page, idx int, name string) int32 {
 	return int32(110000 + sectCode*1000 + tab*100 + page*10 + idx + 1)
 }
 
-// BindCatalogClientIDs 将门派技能目录 ClientID 绑定到 config.SkillLogic 注册表
+var bindCatalogOnce sync.Once
+
+// BindCatalogClientIDs 将门派技能目录 ClientID 线程安全地绑定到 config.SkillLogic 注册表
 func BindCatalogClientIDs() {
 	for sect := int(SectWushuang); sect <= int(SectTianxuan); sect++ {
+		sectLabel := SectName(int8(sect))
 		pageCount := PageCount(sect, TabMenJi)
 		for page := 0; page < pageCount; page++ {
 			rows := ListRows(sect, TabMenJi, page)
 			for idx, row := range rows {
 				clientID := ResolveClientID(sect, TabMenJi, page, idx, row.Name)
-				if logic := config.GetSkillLogic(row.Name); logic != nil {
-					if logic.ClientID == 0 || logic.Sect == SectName(int8(sect)) {
-						logic.ClientID = clientID
-					}
-					config.RegisterSkillLogic(logic)
-				}
+				config.SetSkillClientID(row.Name, sectLabel, clientID)
 			}
 		}
 	}
@@ -628,7 +608,7 @@ func DefaultTemplatesForSect(sectCode int) []DefaultTemplate {
 	if sectCode < 1 || sectCode > 8 {
 		sectCode = int(SectShushan)
 	}
-	BindCatalogClientIDs()
+	bindCatalogOnce.Do(BindCatalogClientIDs)
 	pageCount := PageCount(sectCode, TabMenJi)
 	out := make([]DefaultTemplate, 0, pageCount*RowsPerPage)
 	for page := 0; page < pageCount; page++ {

@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-//go:embed web/*
+//go:embed web
 var webAssetsFS embed.FS
 
 // 显式指定前端常见静态资源 MIME 类型，避免 Windows 注册表缺失导致 nosniff 拦截
@@ -31,7 +31,10 @@ func WebStaticHandler(pathPrefix string) http.Handler {
 		panic("admin web assets missing: " + err.Error())
 	}
 
-	prefix := normalizeWebPathPrefix(pathPrefix)
+	prefix, err := NormalizePathPrefix(pathPrefix)
+	if err != nil {
+		prefix = ""
+	}
 	bootTime := time.Now().UTC()
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -89,21 +92,6 @@ func WebStaticHandler(pathPrefix string) http.Handler {
 		}
 		serveEmbeddedFile(w, r, subFS, "index.html", bootTime)
 	})
-}
-
-func normalizeWebPathPrefix(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || trimmed == "/" {
-		return ""
-	}
-	if !strings.HasPrefix(trimmed, "/") {
-		trimmed = "/" + trimmed
-	}
-	trimmed = strings.TrimRight(trimmed, "/")
-	if trimmed == "" {
-		return ""
-	}
-	return trimmed
 }
 
 func serveEmbeddedFile(w http.ResponseWriter, r *http.Request, root fs.FS, name string, modTime time.Time) bool {

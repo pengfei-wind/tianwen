@@ -47,7 +47,7 @@ const (
 	OpMailBadge                    = 1500 // 邮件未读信封图标状态同步
 	OpMapAssets                    = 1407 // 地图图元矩阵与网格数据下发
 	OpMallPacket                   = 1508 // 仙晶商城与贵宾商店
-	OpMaterialSynth         uint16 = 1520 // 材料合成与分解
+	OpMaterialSynth         = 1520 // 材料合成与分解
 	OpShortcut                     = 1523 // 快捷栏同步与自定义设置
 	OpAnnouncementResp             = 1527 // 系统公告与传音响应
 	OpAnnouncementQuery            = 1528 // 公告与信道查询请求
@@ -342,6 +342,28 @@ func EncodeFrame(pkt *Packet) ([]byte, error) {
 	binary.BigEndian.PutUint16(frame[:2], frameLen)
 	copy(frame[2:], data)
 	return frame, nil
+}
+
+// OpPlayerWealth (1017) 常用角色属性与货币字段编号
+const (
+	WealthAttrLevel      int32 = 5
+	WealthAttrHP         int32 = 10
+	WealthAttrMaxHP      int32 = 11
+	WealthAttrMP         int32 = 12
+	WealthAttrMaxMP      int32 = 13
+	WealthAttrSP         int32 = 14
+	WealthAttrSilver     int32 = 15
+	WealthAttrCrystal    int32 = 17
+	WealthAttrRealmBadge int32 = 39
+	WealthAttrReserve    int32 = 40
+	WealthAttrExp        int32 = 45
+)
+
+// ReadHandshake 读取客户端建立 TCP 连接后的 2 字节握手头
+func ReadHandshake(reader io.Reader) ([2]byte, error) {
+	var handshake [2]byte
+	_, err := io.ReadFull(reader, handshake[:])
+	return handshake, err
 }
 
 // WriteFrame 为封包加上 2 字节大端总长度前缀（含前缀自身 2 字节）后单次写入输出流

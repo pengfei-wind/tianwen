@@ -69,17 +69,7 @@ func (h *SparInviteHub) ConsumePending(targetID, inviterID int32) bool {
 }
 
 func (h *SparInviteHub) ClearMatching(targetID, inviterID int32) bool {
-	if targetID <= 0 || inviterID <= 0 {
-		return false
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	recorded, ok := h.pending[targetID]
-	if !ok || recorded != inviterID {
-		return false
-	}
-	delete(h.pending, targetID)
-	return true
+	return h.ConsumePending(targetID, inviterID)
 }
 
 // ClearCharacter 清理某角色作为邀请方或受邀方的未决切磋邀请
@@ -155,7 +145,7 @@ type SparBattle struct {
 	nextEffectKey int16
 	turnOpenedAt  time.Time
 	awaitingAck   bool
-	ackTimer      *time.Timer
+	ackCtrl       battleAckController
 	pendingEnd    bool
 	winnerCamp    int16
 	fledUnitID    int32
@@ -426,33 +416,21 @@ func buildSparFighter(s *GameSession, camp, position int16) *sparFighter {
 	p := s.player
 	p.RecalculateStats()
 
-	modelID := p.SpriteID
-	if modelID <= 0 {
-		rawModelID := int32(trialPlayerModelID)
-		modelID = rawModelID
-	}
-	weaponClass, _, _ := resolvePlayerWeaponAppearance(p)
-	modelID = resolveBattleSpriteID(modelID, weaponClass, p.SectCode)
-	name := p.Name
-	if name == "" {
-		name = "玩家"
-	}
-
+	snap := captureBattleFighterSnapshot(p, camp, position, true)
 	savedHP, savedMP, savedSP := p.HP, p.MP, p.SP
-	maxHP := p.TotalStats.MaxHP
+	maxHP := snap.maxHP
 	if maxHP <= 0 {
 		maxHP = 100
 	}
 	battleHP := maxHP
 
-	maxMP := p.TotalStats.MaxMP
+	maxMP := snap.maxMP
 	if maxMP < 0 {
 		maxMP = 0
 	}
 	battleMP := maxMP
 
-	maxSP := resolvePlayerMaxSP(p)
-	initialSP := maxSP / 2
+	initialSP := snap.maxSP / 2
 
 	toggleSkill := s.resolveToggleSkillNameLocked()
 
@@ -464,7 +442,7 @@ func buildSparFighter(s *GameSession, camp, position int16) *sparFighter {
 		}
 	}
 
-	baseStats := capturePlayerCombatantStats(p, p.CharID)
+	baseStats := snap.baseStats
 	baseStats.HP = battleHP
 	baseStats.MaxHP = maxHP
 	baseStats.MP = battleMP
@@ -476,27 +454,27 @@ func buildSparFighter(s *GameSession, camp, position int16) *sparFighter {
 		unitID:      p.CharID,
 		camp:        camp,
 		position:    position,
-		name:        name,
-		modelID:     modelID,
-		sectID:      p.SectID,
-		avatarID:    ResolvePlayerAvatarID(p.SpriteID, p.RaceCode, p.Gender),
-		level:       int16(p.Level),
+		name:        snap.name,
+		modelID:     snap.modelID,
+		sectID:      snap.sectID,
+		avatarID:    snap.avatarID,
+		level:       snap.level,
 		hp:          battleHP,
 		maxHP:       maxHP,
 		mp:          battleMP,
 		maxMP:       maxMP,
 		sp:          initialSP,
-		maxSP:       maxSP,
+		maxSP:       snap.maxSP,
 		baseStats:   baseStats,
-		speed:       p.TotalStats.Speed,
-		curseResist: p.TotalStats.CurseResist,
+		speed:       snap.speed,
+		curseResist: snap.curseResist,
 		savedHP:     savedHP,
 		savedMP:     savedMP,
 		savedSP:     savedSP,
 		toggleSkill: toggleSkill,
 		skills:      skillsCopy,
 		cooldowns:   make(map[int32]*skillCooldownState),
-		pet:         newBattlePetCombatantFromPlayer(p, camp, position, true),
+		pet:         snap.pet,
 	}
 }
 
@@ -1666,6 +1644,16 @@ func (sb *SparBattle) findActiveGuardForTargetLocked(camp int16, targetID int32,
 	return sb.findActiveGuardForTargetWithExclusionsLocked(camp, targetID, hitIdx, breakGuardAfterFirst, false, nil)
 }
 
+func (sb *SparBattle) currentRound() int32 {
+	if sb == nil {
+		return 0
+	}
+	sb.mu.Lock()
+	r := sb.round
+	sb.mu.Unlock()
+	return r
+}
+
 func (sb *SparBattle) findActiveGuardForTargetWithExclusionsLocked(
 	camp int16,
 	targetID int32,
@@ -1674,29 +1662,26 @@ func (sb *SparBattle) findActiveGuardForTargetWithExclusionsLocked(
 	isGroupAttack bool,
 	hitTargets map[int32]bool,
 ) (sparGuardRef, bool) {
-	if hitIdx > 0 && breakGuardAfterFirst {
-		return sparGuardRef{}, false
-	}
+	candidates := make([]battleGuardCandidate, 0, len(sb.fighters))
 	for _, f := range sb.fighters {
 		if f == nil || f.camp != camp || f.fled || f.disconnected {
 			continue
 		}
-		if f.hp > 0 && f.guardTargetID == targetID && f.unitID != targetID && !isFrozenBuffs(f.buffs) &&
-			canGuardApplyToHit(isGroupAttack, hitTargets, f.unitID) {
-			if breakGuardAfterFirst && hitIdx == 0 {
-				f.guardTargetID = 0
-			}
-			return sparGuardRef{unitID: f.unitID, hp: &f.hp, fighter: f}, true
-		}
-		if f.pet != nil && f.pet.HP > 0 && f.pet.guardTargetID == targetID && f.pet.ID != targetID && !isFrozenBuffs(f.pet.Buffs) && !isCharmedActionActive(f.pet.Buffs) &&
-			canGuardApplyToHit(isGroupAttack, hitTargets, f.pet.ID) {
-			if breakGuardAfterFirst && hitIdx == 0 {
-				f.pet.guardTargetID = 0
-			}
-			return sparGuardRef{unitID: f.pet.ID, hp: &f.pet.HP}, true
-		}
+		candidates = append(candidates, battleGuardCandidate{
+			unitID:        f.unitID,
+			hp:            &f.hp,
+			guardTargetID: &f.guardTargetID,
+			buffs:         f.buffs,
+			pet:           f.pet,
+			ref:           f,
+		})
 	}
-	return sparGuardRef{}, false
+	gid, ghp, ownerRef, found := findActiveBattleGuard(candidates, targetID, hitIdx, breakGuardAfterFirst, isGroupAttack, hitTargets)
+	if !found {
+		return sparGuardRef{}, false
+	}
+	owner, _ := ownerRef.(*sparFighter)
+	return sparGuardRef{unitID: gid, hp: ghp, fighter: owner}, true
 }
 
 func (sb *SparBattle) applySparConsumableLocked(
@@ -1998,25 +1983,14 @@ func (sb *SparBattle) completeRoundLocked() []battleOutboundPacket {
 		actor.pendingCmd = nil
 
 		oppCamp := oppositeSparCamp(actor.camp)
+		var target *sparFighter
+		var targetPet *battlePetCombatant
 		oppDead := sb.pendingEnd || sb.campAliveCountLocked(oppCamp) == 0
-		if oppDead {
-			if !sb.pendingEnd {
-				sb.pendingEnd = true
-				sb.winnerCamp = actor.camp
-			}
-			if !shouldExecuteActionAfterAllEnemiesDead(sub.cmd, sub.logic) || isFrozenBuffs(actor.buffs) {
-				refundSubmittedBattleConsumable(actor.session, sub, &out)
-				continue
-			}
-			if sub.cmd.Action == battleActionSkill && !canCastAllySkillPostVictory(sub.logic, actor.mp, actor.cooldowns, actor.pet) {
-				continue
-			}
-			sb.executeFighterActionLocked(&out, actor, nil, nil, sub)
-			continue
+		if !oppDead {
+			target, targetPet = sb.resolveEnemyTargetLocked(actor.camp, sub.cmd.TargetID)
+			oppDead = target == nil && targetPet == nil
 		}
-
-		target, targetPet := sb.resolveEnemyTargetLocked(actor.camp, sub.cmd.TargetID)
-		if target == nil && targetPet == nil {
+		if oppDead {
 			if !sb.pendingEnd {
 				sb.pendingEnd = true
 				sb.winnerCamp = actor.camp
@@ -2829,22 +2803,16 @@ func (sb *SparBattle) tickFighterEndOfRoundLocked(out *[]battleOutboundPacket, f
 }
 
 func (sb *SparBattle) stopAckTimerLocked() {
-	if sb != nil && sb.ackTimer != nil {
-		sb.ackTimer.Stop()
-		sb.ackTimer = nil
+	if sb != nil {
+		sb.ackCtrl.stopLocked()
 	}
 }
 
 func (sb *SparBattle) scheduleAckTimeoutLocked(expectedRound int32) {
-	if sb == nil || sb.finished || !sb.awaitingAck {
+	if sb == nil {
 		return
 	}
-	sb.stopAckTimerLocked()
-	timeout := battleAckTimeout
-	if timeout <= 0 {
-		timeout = 10 * time.Second
-	}
-	sb.ackTimer = time.AfterFunc(timeout, func() {
+	sb.ackCtrl.scheduleLocked(!sb.finished && sb.awaitingAck, func() {
 		sb.handleAckTimeout(expectedRound)
 	})
 }

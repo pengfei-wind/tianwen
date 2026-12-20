@@ -28,9 +28,9 @@ const (
 	mailInboxSubViewList   int8 = 0
 	mailInboxSubViewDetail int8 = 1
 
-	mailAttachNone     int8 = 0
-	mailAttachBag      int8 = 1
-	mailAttachMaterial int8 = 2
+	mailAttachNone     = storage.MailAttachNone
+	mailAttachBag      = storage.MailAttachBag
+	mailAttachMaterial = storage.MailAttachMaterial
 
 	mailAttachTabBag      int8 = 0
 	mailAttachTabMaterial int8 = 1
@@ -128,7 +128,7 @@ func resolveMailAttachmentClientProto(m *storage.MailRecord) (int32, bool) {
 		item.SyncMetaFromTemplate()
 		cProto = config.ClientPrototypeID(item.TemplateID, item.Quality)
 	} else if !config.IsCraftedFeatherTemplateID(item.TemplateID) && !config.IsFeatherTemplateID(item.TemplateID) {
-		cProto = config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(item.TemplateID))
+		cProto = config.NormalizeItemTemplateID(item.TemplateID)
 	}
 	return cProto, cProto != 0
 }
@@ -290,7 +290,7 @@ func canFitMailRegularBagItem(p *Player, item *Item) bool {
 	if addCount <= 0 {
 		addCount = 1
 	}
-	targetNorm := config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(item.TemplateID))
+	targetNorm := config.NormalizeItemTemplateID(item.TemplateID)
 
 	for slot := int16(1); slot <= capacity; slot++ {
 		existing := p.Bag.Slots[slot]
@@ -303,7 +303,7 @@ func canFitMailRegularBagItem(p *Player, item *Item) bool {
 		if existing.Type != item.Type || existing.Slot != EquipSlotNone || existing.IsBind != item.IsBind {
 			continue
 		}
-		if config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(existing.TemplateID)) != targetNorm {
+		if config.NormalizeItemTemplateID(existing.TemplateID) != targetNorm {
 			continue
 		}
 		maxStack := existing.MaxStack
@@ -536,7 +536,7 @@ func (s *GameSession) refreshMailAttachBagInPlace() {
 			it.SyncMetaFromTemplate()
 			cProto = config.ClientPrototypeID(it.TemplateID, it.Quality)
 		} else if !config.IsCraftedFeatherTemplateID(it.TemplateID) && !config.IsFeatherTemplateID(it.TemplateID) {
-			cProto = config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(it.TemplateID))
+			cProto = config.NormalizeItemTemplateID(it.TemplateID)
 		}
 		badge := int32(0)
 		if it.Count > 1 {
@@ -908,10 +908,7 @@ func (s *GameSession) submitMailSend() {
 
 	if removedItem != nil {
 		s.clearRemovedBagSelectionRefs(oldInstanceID)
-		ackPkt := protocol.NewPacket(protocol.OpInventoryAction)
-		ackPkt.AddShort(3)
-		ackPkt.AddInt(int32(oldInstanceID))
-		_ = s.SendPacket(ackPkt)
+		s.sendInventoryRemovePacket(oldInstanceID)
 	}
 	if silver > 0 {
 		s.SyncWealth()

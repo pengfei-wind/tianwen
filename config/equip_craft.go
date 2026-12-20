@@ -214,9 +214,7 @@ func RollBronzeCraftBonusPointsWithRand(reqLevel int16, r *rand.Rand) EquipmentB
 	}
 
 	attenuateRoll := intNWithRand(r, 100)
-	if attenuateRoll < 30 {
-		scaleBonusPointsQuarter(&bp)
-	} else if attenuateRoll < 60 {
+	if attenuateRoll < 60 {
 		scaleBonusPointsQuarter(&bp)
 	}
 	return bp
@@ -309,23 +307,10 @@ func ShortSectLabel(requiredSect string) string {
 		return "物理"
 	case SectGroupMagic:
 		return "法术"
-	case 1:
-		return "无双"
-	case 2:
-		return "影舞"
-	case 3:
-		return "碧云"
-	case 4:
-		return "蜀山"
-	case 5:
-		return "昆仑"
-	case 6:
-		return "蓬莱"
-	case 7:
-		return "星魂"
-	case 8:
-		return "天玄"
 	default:
+		if name := SectShortName(code); name != "" {
+			return name
+		}
 		return "通用"
 	}
 }

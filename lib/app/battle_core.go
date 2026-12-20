@@ -77,8 +77,6 @@ const (
 )
 
 var (
-	battleAckTimeout     = 10 * time.Second
-	autoBattleTurnDelay  = 500 * time.Millisecond
 	battleGodBlessRandMu sync.RWMutex
 	battleGodBlessRand   = rand.Float64
 	battleFleeRandMu     sync.RWMutex
@@ -139,17 +137,6 @@ func rollBattleFleeFloat() float64 {
 	return fn()
 }
 
-// SetAutoBattleTurnDelayForTest 调整自动战斗回合延迟并返回恢复函数（测试用）
-func SetAutoBattleTurnDelayForTest(d time.Duration) func() {
-	prev := autoBattleTurnDelay
-	if d > 0 {
-		autoBattleTurnDelay = d
-	}
-	return func() {
-		autoBattleTurnDelay = prev
-	}
-}
-
 // ActiveBuff 参战单位身上的持续状态效果
 type ActiveBuff struct {
 	SkillID        int32
@@ -166,34 +153,6 @@ type ActiveBuff struct {
 	DisplayVisual  int32
 	SkillLevel     int32
 	Effects        []config.BuffEffectStat
-}
-
-// BattleAllyCombatant 我方参战角色或组队盟友
-type BattleAllyCombatant struct {
-	ID            int32 // 战场单位编号（与 CharID 一致）
-	CharacterID   int32
-	Position      int16 // 我方阵位（1至5为角色，6至10为宠物）
-	Name          string
-	Title         string
-	Level         int16
-	Sect          int16 // 门派与种族复合码
-	Gender        int8
-	ModelID       int32
-	HairID        int32
-	WeaponImageID int32
-	HP            int32
-	MaxHP         int32
-	MP            int32
-	MaxMP         int32
-	SP            int16
-	MaxSP         int16
-	PhysAtk       int32
-	MagAtk        int32
-	PhysDef       int32
-	MagDef        int32
-	PhysCrit      int16 // 物理暴击（万分比）
-	MagCrit       int16 // 法术暴击（万分比）
-	Buffs         []ActiveBuff
 }
 
 // BattleEnemyCombatant 敌方参战单位
@@ -2267,21 +2226,38 @@ func (s *GameSession) grantTrialFireEssenceDrop(npcDef *npc.Definition) {
 	s.sendTrialFireEssenceDropResult(res)
 }
 
-var battleRandFloat = rand.Float64
+var (
+	battleRandFloatMu sync.RWMutex
+	battleRandFloat   = rand.Float64
+)
 
 // SetBattleRandFloatForTest 替换战斗随机源并返回恢复函数（测试用）
 func SetBattleRandFloatForTest(fn func() float64) func() {
+	battleRandFloatMu.Lock()
 	prev := battleRandFloat
 	if fn != nil {
 		battleRandFloat = fn
 	} else {
 		battleRandFloat = rand.Float64
 	}
+	battleRandFloatMu.Unlock()
 	restoreConfig := config.SetSkillRandFloatForTest(fn)
 	return func() {
+		battleRandFloatMu.Lock()
 		battleRandFloat = prev
+		battleRandFloatMu.Unlock()
 		restoreConfig()
 	}
+}
+
+func rollBattleRandFloat() float64 {
+	battleRandFloatMu.RLock()
+	fn := battleRandFloat
+	battleRandFloatMu.RUnlock()
+	if fn == nil {
+		return rand.Float64()
+	}
+	return fn()
 }
 
 func resolveCurseResist(val int16) int16 {
@@ -2294,15 +2270,6 @@ func resolveCurseResist(val int16) int16 {
 func isFrozenBuffs(buffs []ActiveBuff) bool {
 	for _, bf := range buffs {
 		if bf.BuffType == config.BuffTypeFreeze && bf.RemainingTurns > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-func isCharmedBuffs(buffs []ActiveBuff) bool {
-	for _, bf := range buffs {
-		if bf.BuffType == config.BuffTypeCharm && bf.RemainingTurns > 0 {
 			return true
 		}
 	}

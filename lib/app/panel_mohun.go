@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math/rand"
 	"strings"
-	"sync"
 
 	"tw_wind/config"
 	"tw_wind/lib/pet"
@@ -58,45 +57,25 @@ type mohunInspectSessionState struct {
 	subTab     int
 }
 
-var (
-	mohunInspectStateMu sync.Mutex
-	mohunInspectStates  = make(map[*GameSession]mohunInspectSessionState)
-)
-
 func (s *GameSession) setMohunInspectState(state mohunInspectSessionState) {
 	if s == nil {
 		return
 	}
-	mohunInspectStateMu.Lock()
-	mohunInspectStates[s] = state
-	mohunInspectStateMu.Unlock()
+	s.mohunInspectUI = state
 }
 
 func (s *GameSession) getMohunInspectState() (mohunInspectSessionState, bool) {
-	if s == nil {
+	if s == nil || !s.mohunInspectUI.active {
 		return mohunInspectSessionState{}, false
 	}
-	mohunInspectStateMu.Lock()
-	state, ok := mohunInspectStates[s]
-	mohunInspectStateMu.Unlock()
-	if !ok || !state.active {
-		return mohunInspectSessionState{}, false
-	}
-	return state, true
+	return s.mohunInspectUI, true
 }
 
 func (s *GameSession) clearMohunInspectState() {
 	if s == nil {
 		return
 	}
-	mohunInspectStateMu.Lock()
-	delete(mohunInspectStates, s)
-	mohunInspectStateMu.Unlock()
-}
-
-func (s *GameSession) sendMohunNotice(msg string) {
-	s.SendSystemNotice(msg)
-	s.SendFloatingNotice(msg)
+	s.mohunInspectUI = mohunInspectSessionState{}
 }
 
 func formatMohunCellSpec(protoID int32, badge int32, tag int, token int64) string {
@@ -507,25 +486,21 @@ func (s *GameSession) openMohunExchangeDetailPage(catalogIdx int) {
 		return
 	}
 	protoID, desc := FormatMohunExchangeItemDetail(catalog[catalogIdx])
-	resPkt := protocol.NewPacket(protocol.OpItemDetail)
-	resPkt.AddByte(1)
-	resPkt.AddInt(protoID)
-	resPkt.AddString(desc)
-	_ = s.SendPacket(resPkt)
+	s.sendItemDetailPacket(protoID, desc)
 }
 
 func (s *GameSession) performMohunCatalogExchange(catalogIdx int) bool {
 	orb, cost, err := s.player.ExchangeMohunByCatalogIndex(catalogIdx)
 	if err != nil {
-		s.sendMohunNotice(err.Error())
+		s.SendNotice(err.Error())
 		return false
 	}
 	ms := s.player.EnsureMohun()
 	_ = s.SavePlayer()
 	if orb.IsExpPill() {
-		s.sendMohunNotice(fmt.Sprintf("消耗 %d 魔魂碎片买入【%s】成功（剩余碎片 %d）", cost, orb.Name, ms.Fragments))
+		s.SendNotice(fmt.Sprintf("消耗 %d 魔魂碎片买入【%s】成功（剩余碎片 %d）", cost, orb.Name, ms.Fragments))
 	} else {
-		s.sendMohunNotice(fmt.Sprintf("消耗 %d 魔魂碎片买入%s【%s】成功（剩余碎片 %d）", cost, config.QualityTierName(orb.Quality), orb.Name, ms.Fragments))
+		s.SendNotice(fmt.Sprintf("消耗 %d 魔魂碎片买入%s【%s】成功（剩余碎片 %d）", cost, config.QualityTierName(orb.Quality), orb.Name, ms.Fragments))
 	}
 	return true
 }
@@ -642,11 +617,7 @@ func (s *GameSession) openMohunDetailPageFrom(orb *MohunOrb, equipped bool, slot
 		return
 	}
 	protoID, desc := FormatMohunItemDetail(orb)
-	resPkt := protocol.NewPacket(protocol.OpItemDetail)
-	resPkt.AddByte(1)
-	resPkt.AddInt(protoID)
-	resPkt.AddString(desc)
-	_ = s.SendPacket(resPkt)
+	s.sendItemDetailPacket(protoID, desc)
 }
 
 func (s *GameSession) closeMohunPanel() {
@@ -770,11 +741,7 @@ func formatMohunHuntCost(tbCost, crystalCost int32) string {
 }
 
 func (s *GameSession) sendMohunHuntCrystalConfirmDialog(prompt string) {
-	pkt := protocol.NewPacket(protocol.OpNPCDialog)
-	pkt.AddByte(4)
-	pkt.AddInt(ui.MohunHuntConfirmDialogID)
-	pkt.AddString(prompt)
-	_ = s.SendPacket(pkt)
+	s.sendConfirmDialogPacket(ui.MohunHuntConfirmDialogID, prompt)
 }
 
 func (s *GameSession) handleMohunHuntRequest(tier int, count int) {
@@ -786,7 +753,7 @@ func (s *GameSession) handleMohunHuntRequest(tier int, count int) {
 	}
 	s.mohunUI.pendingHuntConfirm = false
 	if s.player.MohunHuntBagUsedSlots() >= MohunHuntBagCapacity {
-		s.sendMohunNotice(fmt.Sprintf("猎魔临时背包已满（%d格），请先提取到主背包或全部卖出", MohunHuntBagCapacity))
+		s.SendNotice(fmt.Sprintf("猎魔临时背包已满（%d格），请先提取到主背包或全部卖出", MohunHuntBagCapacity))
 		return
 	}
 
@@ -799,7 +766,7 @@ func (s *GameSession) handleMohunHuntRequest(tier int, count int) {
 		return
 	}
 	if tb+crystals < unitCost {
-		s.sendMohunNotice(fmt.Sprintf("通宝与仙晶均不足，本次猎魔需要 %d 通宝或仙晶", unitCost))
+		s.SendNotice(fmt.Sprintf("通宝与仙晶均不足，本次猎魔需要 %d 通宝或仙晶", unitCost))
 		return
 	}
 
@@ -852,7 +819,7 @@ func (s *GameSession) executeMohunHunt(tier int, count int, allowCrystal bool) {
 	if count <= 1 {
 		orb, frags, tbCost, crystalCost, err := s.player.HuntMohunTierWithPayment(tier, rand.Intn(MohunHuntRollBase), rand.Intn(100), allowCrystal)
 		if err != nil {
-			s.sendMohunNotice(err.Error())
+			s.SendNotice(err.Error())
 			return
 		}
 		var gainDesc string
@@ -867,14 +834,14 @@ func (s *GameSession) executeMohunHunt(tier int, count int, allowCrystal bool) {
 		}
 		s.SyncWealth()
 		_ = s.SavePlayer()
-		s.sendMohunNotice(fmt.Sprintf("猎魔成功！消耗 %s，获得：%s", formatMohunHuntCost(tbCost, crystalCost), gainDesc))
+		s.SendNotice(fmt.Sprintf("猎魔成功！消耗 %s，获得：%s", formatMohunHuntCost(tbCost, crystalCost), gainDesc))
 		s.refreshMohunHuntInPlace()
 		return
 	}
 
 	res, err := s.player.HuntMohunTierBatchPayment(tier, count, allowCrystal)
 	if err != nil {
-		s.sendMohunNotice(err.Error())
+		s.SendNotice(err.Error())
 		return
 	}
 	var immCnt, exqCnt, otherCnt int
@@ -912,9 +879,9 @@ func (s *GameSession) executeMohunHunt(tier int, count int, allowCrystal bool) {
 	s.SyncWealth()
 	_ = s.SavePlayer()
 	if res.StoppedNote != "" {
-		s.sendMohunNotice(fmt.Sprintf("连续猎魔 %d 次（消耗 %s），获得：%s（%s）", res.RollsDone, costDesc, gainDesc, res.StoppedNote))
+		s.SendNotice(fmt.Sprintf("连续猎魔 %d 次（消耗 %s），获得：%s（%s）", res.RollsDone, costDesc, gainDesc, res.StoppedNote))
 	} else {
-		s.sendMohunNotice(fmt.Sprintf("连续猎魔 %d 次成功！消耗 %s，获得：%s", res.RollsDone, costDesc, gainDesc))
+		s.SendNotice(fmt.Sprintf("连续猎魔 %d 次成功！消耗 %s，获得：%s", res.RollsDone, costDesc, gainDesc))
 	}
 	s.refreshMohunHuntInPlace()
 }
@@ -1018,43 +985,43 @@ func (s *GameSession) handleMohunUIForm(pkt *protocol.Packet, subCmd, resourceID
 	case ui.MohunBtnExpand:
 		newCap, cost, err := s.player.ExpandMohunBag()
 		if err != nil {
-			s.sendMohunNotice(err.Error())
+			s.SendNotice(err.Error())
 			return
 		}
 		s.SyncWealth()
 		_ = s.SavePlayer()
-		s.sendMohunNotice(fmt.Sprintf("魔魂背包扩容成功！消耗 %d 仙晶，当前容量 %d 格", cost, newCap))
+		s.SendNotice(fmt.Sprintf("魔魂背包扩容成功！消耗 %d 仙晶，当前容量 %d 格", cost, newCap))
 		s.OpenMohunPanelOnTab(s.mohunUI.tab)
 		return
 	case ui.MohunBtnSellAll:
 		count, earned := s.player.SellAllLowQualityMohun()
 		if count == 0 {
-			s.sendMohunNotice("魔魂主背包中没有可卖出的凡品、良品、上品魔魂或魔魂经验丹")
+			s.SendNotice("魔魂主背包中没有可卖出的凡品、良品、上品魔魂或魔魂经验丹")
 			return
 		}
 		_ = s.SavePlayer()
-		s.sendMohunNotice(fmt.Sprintf("已全部卖出 %d 份低阶魔魂/经验丹，获得魔魂经验 +%d（当前魔魂经验 %d）", count, earned, s.player.EnsureMohun().ExpPool))
+		s.SendNotice(fmt.Sprintf("已全部卖出 %d 份低阶魔魂/经验丹，获得魔魂经验 +%d（当前魔魂经验 %d）", count, earned, s.player.EnsureMohun().ExpPool))
 		s.refreshActiveMohunView()
 		return
 	case ui.MohunHuntBtnSellAll:
 		count, earned, frags, soldExq := s.player.SellAllHuntBag()
 		if count == 0 {
-			s.sendMohunNotice("猎魔临时背包中没有可卖出的低阶或精品魔魂（仙品魔魂需手动单独卖出）")
+			s.SendNotice("猎魔临时背包中没有可卖出的低阶或精品魔魂（仙品魔魂需手动单独卖出）")
 			return
 		}
 		_ = s.SavePlayer()
 		ms := s.player.EnsureMohun()
 		if soldExq {
-			s.sendMohunNotice(fmt.Sprintf("已将临时背包 %d 颗精品魔魂全部卖出，获得魔魂经验 +%d、魔魂碎片 +%d（暂存猎魔背包 %d）", count, earned, frags, ms.HuntFragments))
+			s.SendNotice(fmt.Sprintf("已将临时背包 %d 颗精品魔魂全部卖出，获得魔魂经验 +%d、魔魂碎片 +%d（暂存猎魔背包 %d）", count, earned, frags, ms.HuntFragments))
 		} else {
-			s.sendMohunNotice(fmt.Sprintf("已将临时背包 %d 份低阶魔魂/经验丹全部卖出，获得魔魂经验 +%d（当前魔魂经验 %d）", count, earned, ms.ExpPool))
+			s.SendNotice(fmt.Sprintf("已将临时背包 %d 份低阶魔魂/经验丹全部卖出，获得魔魂经验 +%d（当前魔魂经验 %d）", count, earned, ms.ExpPool))
 		}
 		s.refreshMohunHuntInPlace()
 		return
 	case ui.MohunHuntBtnExtract:
 		extractedOrbs, extractedFrags, remainingOrbs, err := s.player.ExtractAllFromHuntBag()
 		if err != nil {
-			s.sendMohunNotice(err.Error())
+			s.SendNotice(err.Error())
 			return
 		}
 		_ = s.SavePlayer()
@@ -1067,9 +1034,9 @@ func (s *GameSession) handleMohunUIForm(pkt *protocol.Packet, subCmd, resourceID
 		}
 		ms := s.player.EnsureMohun()
 		if remainingOrbs > 0 || ms.HuntFragments > 0 {
-			s.sendMohunNotice(fmt.Sprintf("已提取%s到主背包，主背包已满，临时背包还剩 %d 颗魔魂、%d 碎片", strings.Join(msgParts, "和"), remainingOrbs, ms.HuntFragments))
+			s.SendNotice(fmt.Sprintf("已提取%s到主背包，主背包已满，临时背包还剩 %d 颗魔魂、%d 碎片", strings.Join(msgParts, "和"), remainingOrbs, ms.HuntFragments))
 		} else {
-			s.sendMohunNotice(fmt.Sprintf("已将%s全部提取到魔魂主背包", strings.Join(msgParts, "和")))
+			s.SendNotice(fmt.Sprintf("已将%s全部提取到魔魂主背包", strings.Join(msgParts, "和")))
 		}
 		s.refreshMohunHuntInPlace()
 		return
@@ -1081,7 +1048,7 @@ func (s *GameSession) handleMohunUIForm(pkt *protocol.Packet, subCmd, resourceID
 		catalog := MohunExchangeCatalog()
 		catalogIdx := s.mohunUI.exchangePage*MohunExPageSize + cellIdx
 		if cellIdx < 0 || cellIdx >= MohunExPageSize || catalogIdx < 0 || catalogIdx >= len(catalog) {
-			s.sendMohunNotice("该位置暂无可兑换魔魂")
+			s.SendNotice("该位置暂无可兑换魔魂")
 			return
 		}
 		s.mohunUI.exchangeSelectedIdx = catalogIdx
@@ -1145,14 +1112,14 @@ func (s *GameSession) handleMohunUIForm(pkt *protocol.Packet, subCmd, resourceID
 	case ui.MohunBtnSort:
 		s.player.SortMohunBag()
 		_ = s.SavePlayer()
-		s.sendMohunNotice("魔魂背包整理完毕")
+		s.SendNotice("魔魂背包整理完毕")
 		s.refreshMohunMainInPlace()
 		return
 	case ui.MohunEquipTable:
 		cellIdx, actionCode := s.resolveClickedMohunCell(pkt, ui.MohunEquipTable, extra)
 		arr := s.player.EnsureMohun().activeEquipArray(s.mohunUI.tab)
 		if cellIdx < 0 || cellIdx >= MohunEquipSlotCount || arr[cellIdx] == nil {
-			s.sendMohunNotice("该魔魂佩戴槽位为空")
+			s.SendNotice("该魔魂佩戴槽位为空")
 			return
 		}
 		orb := arr[cellIdx]
@@ -1160,7 +1127,7 @@ func (s *GameSession) handleMohunUIForm(pkt *protocol.Packet, subCmd, resourceID
 		case 1:
 			unequipped, err := s.player.UnequipMohunSlot(s.mohunUI.tab, cellIdx)
 			if err != nil {
-				s.sendMohunNotice(err.Error())
+				s.SendNotice(err.Error())
 				return
 			}
 			s.SyncVitals()
@@ -1169,12 +1136,12 @@ func (s *GameSession) handleMohunUIForm(pkt *protocol.Packet, subCmd, resourceID
 			}
 			s.sendCharacterAttributesPanel()
 			_ = s.SavePlayer()
-			s.sendMohunNotice(fmt.Sprintf("已卸下【%s】至魔魂背包", unequipped.Name))
+			s.SendNotice(fmt.Sprintf("已卸下【%s】至魔魂背包", unequipped.Name))
 			s.refreshMohunMainInPlace()
 		case 2:
 			upgraded, spentExp, err := s.player.UpgradeMohun(s.mohunUI.tab, true, int64(cellIdx))
 			if err != nil {
-				s.sendMohunNotice(err.Error())
+				s.SendNotice(err.Error())
 				return
 			}
 			s.SyncVitals()
@@ -1183,12 +1150,12 @@ func (s *GameSession) handleMohunUIForm(pkt *protocol.Packet, subCmd, resourceID
 			}
 			s.sendCharacterAttributesPanel()
 			_ = s.SavePlayer()
-			s.sendMohunNotice(formatMohunUpgradeNotice(upgraded, spentExp, s.player.EnsureMohun().ExpPool))
+			s.SendNotice(formatMohunUpgradeNotice(upgraded, spentExp, s.player.EnsureMohun().ExpPool))
 			s.refreshMohunMainInPlace()
 		case 3:
 			s.openMohunDetailPage(orb, true, cellIdx)
 		case 4:
-			s.sendMohunNotice("已佩戴中的魔魂无法直接卖出，请先卸下")
+			s.SendNotice("已佩戴中的魔魂无法直接卖出，请先卸下")
 		default:
 			s.openMohunDetailPage(orb, true, cellIdx)
 		}
@@ -1198,24 +1165,24 @@ func (s *GameSession) handleMohunUIForm(pkt *protocol.Packet, subCmd, resourceID
 		_, orbs, fragCount := s.buildMohunBagCells()
 		capSlots := s.player.MohunBagCapacity()
 		if cellIdx < 0 || cellIdx >= capSlots {
-			s.sendMohunNotice("该魔魂背包格为空")
+			s.SendNotice("该魔魂背包格为空")
 			return
 		}
 		if cellIdx < fragCount {
 			ms := s.player.EnsureMohun()
-			s.sendMohunNotice(fmt.Sprintf("魔魂精粹 x%d：可用于【碎片兑换】买入精品（%d）或仙品（%d）魔魂", ms.Fragments, MohunExCostExquisite, MohunExCostImmortal))
+			s.SendNotice(fmt.Sprintf("魔魂精粹 x%d：可用于【碎片兑换】买入精品（%d）或仙品（%d）魔魂", ms.Fragments, MohunExCostExquisite, MohunExCostImmortal))
 			return
 		}
 		orb := orbs[cellIdx]
 		if orb == nil {
-			s.sendMohunNotice("该魔魂背包格为空")
+			s.SendNotice("该魔魂背包格为空")
 			return
 		}
 		switch actionCode {
 		case 1:
 			eq, slotPos, err := s.player.EquipMohunOrb(s.mohunUI.tab, orb.InstanceID)
 			if err != nil {
-				s.sendMohunNotice(err.Error())
+				s.SendNotice(err.Error())
 				return
 			}
 			s.SyncVitals()
@@ -1224,27 +1191,27 @@ func (s *GameSession) handleMohunUIForm(pkt *protocol.Packet, subCmd, resourceID
 			}
 			s.sendCharacterAttributesPanel()
 			_ = s.SavePlayer()
-			s.sendMohunNotice(fmt.Sprintf("已将【%s】佩戴至槽位 %d", eq.Name, slotPos+1))
+			s.SendNotice(fmt.Sprintf("已将【%s】佩戴至槽位 %d", eq.Name, slotPos+1))
 			s.refreshActiveMohunView()
 		case 2:
 			upgraded, spentExp, err := s.player.UpgradeMohun(s.mohunUI.tab, false, orb.InstanceID)
 			if err != nil {
-				s.sendMohunNotice(err.Error())
+				s.SendNotice(err.Error())
 				return
 			}
 			_ = s.SavePlayer()
-			s.sendMohunNotice(formatMohunUpgradeNotice(upgraded, spentExp, s.player.EnsureMohun().ExpPool))
+			s.SendNotice(formatMohunUpgradeNotice(upgraded, spentExp, s.player.EnsureMohun().ExpPool))
 			s.refreshActiveMohunView()
 		case 3:
 			s.openMohunDetailPage(orb, false, -1)
 		case 4:
 			sold, expGain, fragGain, err := s.player.SellMohunOrb(orb.InstanceID)
 			if err != nil {
-				s.sendMohunNotice(err.Error())
+				s.SendNotice(err.Error())
 				return
 			}
 			_ = s.SavePlayer()
-			s.sendMohunNotice(formatMohunSellNotice(sold, expGain, fragGain, s.player.EnsureMohun()))
+			s.SendNotice(formatMohunSellNotice(sold, expGain, fragGain, s.player.EnsureMohun()))
 			s.refreshActiveMohunView()
 		default:
 			s.openMohunDetailPage(orb, false, -1)
@@ -1254,7 +1221,7 @@ func (s *GameSession) handleMohunUIForm(pkt *protocol.Packet, subCmd, resourceID
 		cellIdx, actionCode := s.resolveClickedMohunCell(pkt, ui.MohunHuntTable, extra)
 		_, orbs, fragCount, fragAmounts := s.buildMohunHuntBagCells()
 		if cellIdx < 0 || cellIdx >= MohunHuntBagCapacity {
-			s.sendMohunNotice("该临时背包格为空")
+			s.SendNotice("该临时背包格为空")
 			return
 		}
 		if cellIdx < fragCount {
@@ -1263,42 +1230,42 @@ func (s *GameSession) handleMohunUIForm(pkt *protocol.Packet, subCmd, resourceID
 			case 1:
 				taken, err := s.player.ExtractHuntFragments(fragAmounts[cellIdx])
 				if err != nil {
-					s.sendMohunNotice(err.Error())
+					s.SendNotice(err.Error())
 					return
 				}
 				_ = s.SavePlayer()
-				s.sendMohunNotice(fmt.Sprintf("已提取 %d 魔魂碎片到魔魂主背包（主背包精粹 %d）", taken, ms.Fragments))
+				s.SendNotice(fmt.Sprintf("已提取 %d 魔魂碎片到魔魂主背包（主背包精粹 %d）", taken, ms.Fragments))
 				s.refreshMohunHuntInPlace()
 			case 4:
-				s.sendMohunNotice("魔魂碎片无法卖出，请提取到主背包用于碎片兑换")
+				s.SendNotice("魔魂碎片无法卖出，请提取到主背包用于碎片兑换")
 			default:
-				s.sendMohunNotice(fmt.Sprintf("猎魔暂存魔魂碎片 x%d：提取到主背包后可用于碎片兑换", ms.HuntFragments))
+				s.SendNotice(fmt.Sprintf("猎魔暂存魔魂碎片 x%d：提取到主背包后可用于碎片兑换", ms.HuntFragments))
 			}
 			return
 		}
 		orb := orbs[cellIdx]
 		if orb == nil {
-			s.sendMohunNotice("该临时背包格为空")
+			s.SendNotice("该临时背包格为空")
 			return
 		}
 		switch actionCode {
 		case 1:
 			extracted, err := s.player.ExtractMohunFromHuntBag(orb.InstanceID)
 			if err != nil {
-				s.sendMohunNotice(err.Error())
+				s.SendNotice(err.Error())
 				return
 			}
 			_ = s.SavePlayer()
-			s.sendMohunNotice(fmt.Sprintf("已将【%s】提取到魔魂主背包", extracted.Name))
+			s.SendNotice(fmt.Sprintf("已将【%s】提取到魔魂主背包", extracted.Name))
 			s.refreshMohunHuntInPlace()
 		case 4:
 			sold, expGain, fragGain, err := s.player.SellMohunFromHuntBag(orb.InstanceID)
 			if err != nil {
-				s.sendMohunNotice(err.Error())
+				s.SendNotice(err.Error())
 				return
 			}
 			_ = s.SavePlayer()
-			s.sendMohunNotice(formatMohunHuntSellNotice(sold, expGain, fragGain, s.player.EnsureMohun()))
+			s.SendNotice(formatMohunHuntSellNotice(sold, expGain, fragGain, s.player.EnsureMohun()))
 			s.refreshMohunHuntInPlace()
 		default:
 			s.openMohunDetailPageFrom(orb, false, -1, true)

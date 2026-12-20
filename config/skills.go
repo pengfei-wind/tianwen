@@ -1308,6 +1308,10 @@ func GetSkillLogicByID(clientID int32) *SkillLogic {
 func RegisterSkillRow(row SkillConfigRow) {
 	skillMu.Lock()
 	defer skillMu.Unlock()
+	registerSkillRowLocked(row)
+}
+
+func registerSkillRowLocked(row SkillConfigRow) {
 
 	if IsNormalAttackRow(row) {
 		rCopy := row
@@ -1456,6 +1460,28 @@ func GetSkill(name string) (*SkillConfigRow, bool) {
 	defer skillMu.RUnlock()
 	row, ok := registeredSkillsByName[name]
 	return row, ok
+}
+
+// SetSkillClientID 在写锁保护下安全更新指定技能的 ClientID 映射
+func SetSkillClientID(name string, sectName string, clientID int32) {
+	if clientID == 0 || name == "" {
+		return
+	}
+	skillMu.Lock()
+	defer skillMu.Unlock()
+	logic := registeredSkillLogics[name]
+	if logic == nil {
+		return
+	}
+	if logic.ClientID == 0 || logic.Sect == sectName {
+		if logic.ClientID != 0 && logic.ClientID != clientID && registeredSkillLogicsByID[logic.ClientID] == logic {
+			delete(registeredSkillLogicsByID, logic.ClientID)
+		}
+		updated := *logic
+		updated.ClientID = clientID
+		registeredSkillLogics[name] = &updated
+		registeredSkillLogicsByID[clientID] = &updated
+	}
 }
 
 // GetSkillLogic 按技能名称查询战斗逻辑
@@ -1967,7 +1993,9 @@ func FindSkillsCSVPath() string {
 	return filepath.Join("config", "skills.csv")
 }
 
-// LoadSkillsFromCSV 从 CSV 加载技能并更新注册表，包含行数骤降保护与非标准格式自动写回
+var skillReloadMu sync.Mutex
+
+// LoadSkillsFromCSV 从 CSV 加载技能并原子更新注册表，包含行数骤降保护与非标准格式自动写回
 func LoadSkillsFromCSV(filePath string) (int, error) {
 	rows, isCanonical, err := readSkillRowsWithMeta(filePath)
 	if err != nil {
@@ -1975,18 +2003,6 @@ func LoadSkillsFromCSV(filePath string) (int, error) {
 	}
 	if len(rows) == 0 {
 		return 0, fmt.Errorf("skills csv has no valid skill rows: %s", filePath)
-	}
-
-	skillMu.RLock()
-	prevCount := lastLoadedCSVRowCount
-	prevPath := lastLoadedCSVPath
-	skillMu.RUnlock()
-	if prevPath != "" && filepath.Clean(prevPath) == filepath.Clean(filePath) && prevCount >= 50 && len(rows) < 10 {
-		return 0, fmt.Errorf("skills csv row count dropped abnormally (%d -> %d), keep existing data", prevCount, len(rows))
-	}
-
-	for _, row := range rows {
-		RegisterSkillRow(row)
 	}
 
 	if !isCanonical {
@@ -1998,6 +2014,14 @@ func LoadSkillsFromCSV(filePath string) (int, error) {
 	}
 
 	skillMu.Lock()
+	if lastLoadedCSVPath != "" && filepath.Clean(lastLoadedCSVPath) == filepath.Clean(filePath) && lastLoadedCSVRowCount >= 50 && len(rows) < 10 {
+		prevCount := lastLoadedCSVRowCount
+		skillMu.Unlock()
+		return 0, fmt.Errorf("skills csv row count dropped abnormally (%d -> %d), keep existing data", prevCount, len(rows))
+	}
+	for _, row := range rows {
+		registerSkillRowLocked(row)
+	}
 	lastLoadedCSVPath = filePath
 	lastLoadedCSVRowCount = len(rows)
 	if fi, err := os.Stat(filePath); err == nil {
@@ -2010,6 +2034,8 @@ func LoadSkillsFromCSV(filePath string) (int, error) {
 
 // ReloadSkills 重载技能配置表
 func ReloadSkills() (int, error) {
+	skillReloadMu.Lock()
+	defer skillReloadMu.Unlock()
 	skillMu.RLock()
 	path := lastLoadedCSVPath
 	skillMu.RUnlock()
@@ -2021,6 +2047,9 @@ func ReloadSkills() (int, error) {
 
 // CheckAndReloadIfModified 检查技能 CSV 修改时间并在变更时自动重载
 func CheckAndReloadIfModified() bool {
+	skillReloadMu.Lock()
+	defer skillReloadMu.Unlock()
+
 	skillMu.RLock()
 	path := lastLoadedCSVPath
 	prevMod := lastLoadedModTime

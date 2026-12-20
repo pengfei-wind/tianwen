@@ -32,7 +32,6 @@ type BattleSession struct {
 	enemyMaxHP       int32
 	enemyMP          int32
 	enemyMaxMP       int32
-	allies           []BattleAllyCombatant
 	enemies          []BattleEnemyCombatant
 	playerBuffs      []ActiveBuff
 	pet              *battlePetCombatant
@@ -44,6 +43,7 @@ type BattleSession struct {
 	playerDefending  bool
 	godBlessUsed     bool
 	autoTurnTimer    *time.Timer
+	ackCtrl          battleAckController
 	turnOpenedAt     time.Time
 	awaitingAck      bool
 	pendingEnd       bool
@@ -134,12 +134,6 @@ func (b *BattleSession) addOrRefreshBuff(isAlly bool, targetID int32, buff Activ
 		if targetID == b.playerUnitID {
 			addOrRefreshBuffInSlice(&b.playerBuffs, buff)
 		}
-		for i := range b.allies {
-			if b.allies[i].ID == targetID {
-				addOrRefreshBuffInSlice(&b.allies[i].Buffs, buff)
-				return
-			}
-		}
 		return
 	}
 
@@ -157,10 +151,7 @@ func (s *GameSession) syncConsumedBagItem(item *Item, remaining, gridSlot int16)
 		return
 	}
 	if remaining == 0 {
-		ackPkt := protocol.NewPacket(protocol.OpInventoryAction)
-		ackPkt.AddShort(3)
-		ackPkt.AddInt(int32(item.InstanceID))
-		_ = s.SendPacket(ackPkt)
+		s.sendInventoryRemovePacket(item.InstanceID)
 		return
 	}
 	s.sendItemSyncPacket(item, 0, gridSlot)
@@ -1304,7 +1295,7 @@ func (s *GameSession) executeEnemySkillInSoloBattle(enemy *BattleEnemyCombatant,
 			continue
 		}
 
-		guardedByPet := b.pet != nil && b.pet.HP > 0 && b.pet.guardTargetID == b.playerUnitID && !isFrozenBuffs(b.pet.Buffs) &&
+		guardedByPet := b.pet != nil && b.pet.HP > 0 && b.pet.guardTargetID == b.playerUnitID && !isFrozenBuffs(b.pet.Buffs) && !isCharmedActionActive(b.pet.Buffs) &&
 			canGuardApplyToHit(isGroupAttack, hitTargets, b.pet.ID)
 		playerDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, playerDefending, guardedByPet, false)
 		if guardedByPet {
@@ -1579,6 +1570,28 @@ func (s *GameSession) completeBattleRound(playerCmd BattleCommand, petCmd *Battl
 	_ = s.SendPacket(playPkt)
 	b.deliverToSpectators(playPkt)
 	b.awaitingAck = true
+	targetBattle := b
+	expectedRound := b.round
+	b.ackCtrl.scheduleLocked(b.active, func() {
+		s.handleSoloAckTimeout(targetBattle, expectedRound)
+	})
+}
+
+func (s *GameSession) handleSoloAckTimeout(targetBattle *BattleSession, expectedRound int32) {
+	if s == nil || targetBattle == nil {
+		return
+	}
+	s.mu.Lock()
+	b := s.battle
+	if b != targetBattle || !b.active || !b.awaitingAck || b.round != expectedRound {
+		s.mu.Unlock()
+		return
+	}
+	drainedSpectators := s.handleBattleTurnAck()
+	s.mu.Unlock()
+	if len(drainedSpectators) > 0 {
+		finishSpectators(drainedSpectators, "观战的战斗已结束。")
+	}
 }
 
 func (s *GameSession) scheduleAutoBattleTurnLocked(expectedRound int32) {
@@ -1587,10 +1600,7 @@ func (s *GameSession) scheduleAutoBattleTurnLocked(expectedRound int32) {
 		return
 	}
 	b.stopAutoTurnTimer()
-	delay := autoBattleTurnDelay
-	if delay <= 0 {
-		delay = 500 * time.Millisecond
-	}
+	delay := getAutoBattleTurnDelay()
 	targetBattle := b
 	b.autoTurnTimer = time.AfterFunc(delay, func() {
 		s.executeScheduledAutoTurn(targetBattle, expectedRound)
@@ -1710,9 +1720,13 @@ func (s *GameSession) dispatchSparCommandLocked(pkt *protocol.Packet, b *BattleS
 		}
 		if spar.IsTurnTimedOut() {
 			b.autoBattle = true
+			round := spar.currentRound()
+			if round <= 0 {
+				round = b.round
+			}
 			autoCmd := BattleCommand{
 				Action:         battleActionNormal,
-				Side:           int8(b.round),
+				Side:           int8(round),
 				ActorID:        b.playerUnitID,
 				ActorPosition:  1,
 				TargetID:       b.enemyUnitID,
@@ -2089,6 +2103,7 @@ func (s *GameSession) handleBattleTurnAck() []*spectateSession {
 	if b == nil || !b.active {
 		return nil
 	}
+	b.ackCtrl.stopLocked()
 	b.awaitingAck = false
 	if b.pendingEnd {
 		return s.finishBattle(b.outcome)
@@ -2207,6 +2222,8 @@ func (s *GameSession) finishBattle(outcome int8) []*spectateSession {
 	b.autoPlayerCmd = nil
 	b.autoPetCmd = nil
 	b.autoBattle = false
+	b.stopAutoTurnTimer()
+	b.ackCtrl.stopLocked()
 	petUnit := b.pet
 	b.pet = nil
 	drainedSpectators := b.drainSpectators()

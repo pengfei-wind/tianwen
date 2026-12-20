@@ -26,7 +26,7 @@ func giftRel(id int32) int8 {
 
 // IsGiftFormResource 判断资源编号是否属于赠送背包界面（Form 191）
 func IsGiftFormResource(resourceID int32) bool {
-	return resourceID == GiftFormID || (resourceID >= GiftFormBase && resourceID < GiftFormBase+1000)
+	return IsFormResource(resourceID, GiftFormID, GiftFormBase)
 }
 
 // BuildGiftBagUI 构建 Form 191 赠送背包布局

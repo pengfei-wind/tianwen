@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"time"
 	tw_map "tw_wind/lib/map"
 	"tw_wind/lib/protocol"
 	"tw_wind/lib/storage"
@@ -48,14 +49,14 @@ func (s *GameSession) handleSectDescription(pkt *protocol.Packet) {
 // handleTicketAuth 校验登录服颁发的 Ticket
 func (s *GameSession) handleTicketAuth(pkt *protocol.Packet) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	if s.stage != StageAuthWait {
+		s.mu.Unlock()
 		return
 	}
 
 	if len(pkt.Elements) < 2 {
 		s.SendSystemNotice("登录凭据格式不完整。")
+		s.mu.Unlock()
 		return
 	}
 
@@ -66,12 +67,15 @@ func (s *GameSession) handleTicketAuth(pkt *protocol.Packet) {
 	ticket, ok := pkt.GetInt(1)
 	if !ok || ticket <= 0 {
 		s.SendSystemNotice("登录门票无效。")
+		s.mu.Unlock()
 		return
 	}
 
 	acc, verified := user.VerifyTicket(ticket)
 	if !verified || acc == nil || (accountID > 0 && acc.AccountID != accountID) {
 		s.SendSystemNotice("门票验证未通过或已过期，请重新登录。")
+		s.mu.Unlock()
+		// 在锁外排空响应并关闭连接，避免慢连接阻塞 s.mu
 		s.flushAndCloseConn()
 		return
 	}
@@ -84,6 +88,7 @@ func (s *GameSession) handleTicketAuth(pkt *protocol.Packet) {
 
 	log.Printf("[auth] 账号 %s (ID:%d) 进入选角", s.username, s.accountID)
 	s.sendCharacterList()
+	s.mu.Unlock()
 }
 
 // sendCharacterList 下发账号角色列表（最多 3 个槽位）
@@ -340,9 +345,9 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 		s.vipLevel = vipLevel
 	}
 	player.VipLevel = vipLevel
+	player.AccrueOfflineMinutes(time.Now())
 	player.Username = s.username
 	player.Conn = s.conn
-	OnlinePlayers.RegisterSession(s.accountID, s, player)
 
 	targetMapID := player.MapID
 	if targetMapID <= 0 {
@@ -358,6 +363,7 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 	s.sceneReady = false
 	s.loginNoticeSent = false
 	s.stage = StageInWorld
+	OnlinePlayers.RegisterSession(s.accountID, s, player)
 
 	// 进图前清理历史装备强化等级并重算属性
 	if player.ClearAllEquipmentEnhancements() {

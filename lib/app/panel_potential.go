@@ -147,6 +147,7 @@ func (s *GameSession) OpenYunyouPotentialMenu(npcID int32) {
 	s.equipCraftUI.pendingDialog = equipCraftDialogNone
 	s.equipAppendUI.clearPendingDialog()
 	s.forgeUI.pendingDialog = forgeDialogNone
+	s.vipUI.pendingDialog = vipDialogNone
 	s.clearSilverFallbackConfirm()
 
 	s.yunyouUI.pendingDialog = yunyouDialogExchange

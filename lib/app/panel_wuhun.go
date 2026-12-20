@@ -96,11 +96,6 @@ func wuhunExplanationContent(subView int, p *Player) (title string, body string)
 	}
 }
 
-func (s *GameSession) sendWuhunNotice(msg string) {
-	s.SendSystemNotice(msg)
-	s.SendFloatingNotice(msg)
-}
-
 // OpenWuhunPanel 打开人物武魂界面（Form 365，菜单 365099）
 func (s *GameSession) OpenWuhunPanel() bool {
 	return s.openWuhunPanel(true)
@@ -229,7 +224,7 @@ func (s *GameSession) closeWuhunPanel() {
 
 func (s *GameSession) performWuhunUpgrade(slotIdx int, reopenDetail bool) {
 	if slotIdx < 0 || slotIdx >= WuhunSlotCount {
-		s.sendWuhunNotice(fmt.Sprintf("无效的武魂槽位: %d", slotIdx))
+		s.SendNotice(fmt.Sprintf("无效的武魂槽位: %d", slotIdx))
 		return
 	}
 	allowFallback := s.wuhunUI.silverConfirmState != wuhunSilverUnconfirmed
@@ -251,14 +246,14 @@ func (s *GameSession) performWuhunUpgrade(slotIdx int, reopenDetail bool) {
 		} else {
 			msg = fmt.Sprintf("储备金不足（需 %d，当前储备金为 0），再次点击升级%s武魂将直接使用 %d 银两替代抵扣，退出武魂页面前不再重复提示！", res.CostSilver, res.Slot.StarName, needSilver)
 		}
-		s.sendWuhunNotice(msg)
+		s.SendNotice(msg)
 		if !reopenDetail {
 			s.refreshWuhunMainInPlace()
 		}
 		return
 	}
 	if err != nil {
-		s.sendWuhunNotice(err.Error())
+		s.SendNotice(err.Error())
 		if !reopenDetail {
 			s.refreshWuhunMainInPlace()
 		}
@@ -282,7 +277,7 @@ func (s *GameSession) performWuhunUpgrade(slotIdx int, reopenDetail bool) {
 	default:
 		msg = fmt.Sprintf("%s武魂(%s)升级失败，%s，武魂回落至 %d 星", res.Slot.StarName, res.Slot.PartName, costDesc, res.NewLevel)
 	}
-	s.sendWuhunNotice(msg)
+	s.SendNotice(msg)
 
 	if reopenDetail {
 		s.openWuhunSlotDetailSubPage(slotIdx)
@@ -293,7 +288,7 @@ func (s *GameSession) performWuhunUpgrade(slotIdx int, reopenDetail bool) {
 
 func (s *GameSession) performWuhunUpgradeBatch(slotIdx int, times int) {
 	if slotIdx < 0 || slotIdx >= WuhunSlotCount {
-		s.sendWuhunNotice(fmt.Sprintf("无效的武魂槽位: %d", slotIdx))
+		s.SendNotice(fmt.Sprintf("无效的武魂槽位: %d", slotIdx))
 		return
 	}
 	if times <= 0 {
@@ -335,7 +330,7 @@ func (s *GameSession) performWuhunUpgradeBatch(slotIdx int, times int) {
 				} else {
 					msg = fmt.Sprintf("储备金不足（需 %d，当前储备金为 0），再次点击连升10级%s武魂将直接使用 %d 银两替代抵扣，退出武魂页面前不再重复提示！", res.CostSilver, def.StarName, needSilver)
 				}
-				s.sendWuhunNotice(msg)
+				s.SendNotice(msg)
 				s.refreshWuhunMainInPlace()
 				return
 			}
@@ -344,7 +339,7 @@ func (s *GameSession) performWuhunUpgradeBatch(slotIdx int, times int) {
 		}
 		if err != nil {
 			if attemptsDone == 0 {
-				s.sendWuhunNotice(err.Error())
+				s.SendNotice(err.Error())
 				s.refreshWuhunMainInPlace()
 				return
 			}
@@ -398,7 +393,7 @@ func (s *GameSession) performWuhunUpgradeBatch(slotIdx int, times int) {
 	case stoppedByFunds:
 		msg += "，资金不足已中止剩余强化"
 	}
-	s.sendWuhunNotice(msg)
+	s.SendNotice(msg)
 }
 
 func (s *GameSession) handleWuhunUIForm(pkt *protocol.Packet, subCmd, resourceID, extra int32) {

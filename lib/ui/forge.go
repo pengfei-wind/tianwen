@@ -45,7 +45,7 @@ func forgeRel(id int32) int8 {
 
 // IsForgeFormResource 判断资源编号是否属于装备锻造面板（Form 188）
 func IsForgeFormResource(resourceID int32) bool {
-	return resourceID == ForgeFormID || (resourceID >= ForgeFormBase && resourceID < ForgeFormBase+1000)
+	return IsFormResource(resourceID, ForgeFormID, ForgeFormBase)
 }
 
 // BuildForgeWorkshopUI 构建 Form 188 锻造界面布局

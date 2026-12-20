@@ -15,6 +15,20 @@ import (
 // ShopSilverConfirmDialogID 商店储备金不足二次确认弹窗 ID
 const ShopSilverConfirmDialogID int32 = 360901
 
+func (s *GameSession) dispatchShopClick(npcID int32) error {
+	if s.effectiveVipLevel() > 0 && s.vipUI.remoteShopNPCID == npcID {
+		return npc.DispatchClickRemote(s, npcID, 1)
+	}
+	return npc.DispatchClick(s, npcID, 1)
+}
+
+func (s *GameSession) dispatchShopPurchase(npcID, prototypeID, quantity int32) error {
+	if s.effectiveVipLevel() > 0 && s.vipUI.remoteShopNPCID == npcID {
+		return npc.DispatchPurchaseRemote(s, npcID, prototypeID, quantity)
+	}
+	return npc.DispatchPurchase(s, npcID, prototypeID, quantity)
+}
+
 // handleMallPacket 处理仙晶商城请求（OpCode 1508）
 func (s *GameSession) handleMallPacket(pkt *protocol.Packet) {
 	s.mu.Lock()
@@ -29,7 +43,7 @@ func (s *GameSession) handleMallPacket(pkt *protocol.Packet) {
 	}
 	// SubCmd 5 请求仙晶商店货单
 	if subVal == 5 {
-		if err := npc.DispatchClick(s, 70026, 1); err != nil {
+		if err := s.dispatchShopClick(70026); err != nil {
 			log.Printf("[shop] 玩家 %s 查询商城失败: %v", s.player.Name, err)
 		}
 		return
@@ -49,10 +63,12 @@ func (s *GameSession) handleMallPacket(pkt *protocol.Packet) {
 		quantity := int32(qtyVal)
 
 		log.Printf("[shop] 玩家 %s 商城购买: npc=70026 proto=%d qty=%d", s.player.Name, prototypeID, quantity)
-		if err := npc.DispatchPurchase(s, 70026, prototypeID, quantity); err != nil {
+		if err := s.dispatchShopPurchase(70026, prototypeID, quantity); err != nil {
 			log.Printf("[shop] 玩家 %s 商城购买 %d 失败: %v", s.player.Name, prototypeID, err)
 		}
+		return
 	}
+	log.Printf("[shop] 未处理 1508 请求: subCmd=%d elems=%v", subVal, pkt.Elements)
 }
 
 // handleShopPacket 处理 NPC 商店请求（OpCode 1033）
@@ -111,7 +127,7 @@ func (s *GameSession) handleShopPacket(pkt *protocol.Packet) {
 
 	// action == 7 或参数不足时打开商店货架
 	if action == 7 || len(pkt.Elements) < 7 {
-		if err := npc.DispatchClick(s, npcID, 1); err != nil {
+		if err := s.dispatchShopClick(npcID); err != nil {
 			log.Printf("[shop] 玩家 %s 打开 NPC %d 商店失败: %v", s.player.Name, npcID, err)
 		}
 		return
@@ -130,7 +146,7 @@ func (s *GameSession) handleShopPacket(pkt *protocol.Packet) {
 	quantity := int32(qtyVal)
 
 	log.Printf("[shop] 玩家 %s 商店购买: npc=%d proto=%d qty=%d", s.player.Name, npcID, prototypeID, quantity)
-	if err := npc.DispatchPurchase(s, npcID, prototypeID, quantity); err != nil {
+	if err := s.dispatchShopPurchase(npcID, prototypeID, quantity); err != nil {
 		log.Printf("[shop] 玩家 %s 购买 NPC %d 物品 %d 失败: %v", s.player.Name, npcID, prototypeID, err)
 	}
 }
@@ -171,11 +187,7 @@ func (s *GameSession) PromptShopSilverFallback(npcID, prototypeID, quantity int3
 	s.shopConfirm.protoID = prototypeID
 	s.shopConfirm.qty = quantity
 
-	pkt := protocol.NewPacket(protocol.OpNPCDialog)
-	pkt.AddByte(4)
-	pkt.AddInt(ShopSilverConfirmDialogID)
-	pkt.AddString(prompt)
-	_ = s.SendPacket(pkt)
+	s.sendConfirmDialogPacket(ShopSilverConfirmDialogID, prompt)
 	s.SendSystemNotice(prompt)
 }
 
@@ -190,7 +202,7 @@ func (s *GameSession) handleShopSilverConfirm() {
 
 	confirmKey := fmt.Sprintf("shop:%d:%d:%d", npcID, protoID, qty)
 	s.ArmSilverFallbackConfirm(confirmKey)
-	if err := npc.DispatchPurchase(s, npcID, protoID, qty); err != nil {
+	if err := s.dispatchShopPurchase(npcID, protoID, qty); err != nil {
 		log.Printf("[shop] 玩家 %s 确认购买 NPC %d 物品 %d 失败: %v", s.player.Name, npcID, protoID, err)
 	}
 }
@@ -388,7 +400,7 @@ func CalculateItemSellPrice(item *Item, qty int32) int64 {
 		sellQty = 1
 	}
 	isStackable := !config.IsCraftedFeatherTemplateID(item.TemplateID) && (item.MaxStack <= 0 || item.MaxStack > 1)
-	protoID := config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(item.TemplateID))
+	protoID := config.NormalizeItemTemplateID(item.TemplateID)
 
 	var price int64
 	if item.IsBind && (protoID < 32768 || protoID > 1999999999 || isStackable) {
@@ -413,34 +425,7 @@ func CalculateItemSellPrice(item *Item, qty int32) int64 {
 }
 
 func cloneItemForBuyback(src *Item, newInstanceID int64, count int32) *Item {
-	if src == nil {
-		return nil
-	}
-	cp := *src
-	if newInstanceID > 0 {
-		cp.InstanceID = newInstanceID
-	}
-	if count > 0 {
-		cp.Count = count
-	}
-	if len(src.Qualifications) > 0 {
-		cp.Qualifications = append([]config.QualificationEntry(nil), src.Qualifications...)
-	}
-	if len(src.InlaidGems) > 0 {
-		cp.InlaidGems = append([]InlaidGem(nil), src.InlaidGems...)
-		for i := range cp.InlaidGems {
-			if len(src.InlaidGems[i].Qualifications) > 0 {
-				cp.InlaidGems[i].Qualifications = append([]config.QualificationEntry(nil), src.InlaidGems[i].Qualifications...)
-			}
-		}
-	}
-	if len(src.Ext) > 0 {
-		cp.Ext = make(map[string]any, len(src.Ext))
-		for k, v := range src.Ext {
-			cp.Ext[k] = v
-		}
-	}
-	return &cp
+	return CloneItem(src, newInstanceID, count)
 }
 
 // RecordShopBuyback 追加一条卖出回购记录，超出容量上限时淘汰最早一条
@@ -605,15 +590,7 @@ func (s *GameSession) syncShopBuybackOnce() {
 }
 
 func (s *GameSession) clearForgeRefsIfMatched(instanceID int64) {
-	if s.forgeUI.targetID == instanceID || int32(s.forgeUI.targetID) == int32(instanceID) {
-		s.forgeUI.targetID = 0
-	}
-	if s.forgeUI.gemID == instanceID || int32(s.forgeUI.gemID) == int32(instanceID) {
-		s.forgeUI.gemID = 0
-	}
-	if s.forgeUI.sacrificeID == instanceID || int32(s.forgeUI.sacrificeID) == int32(instanceID) {
-		s.forgeUI.sacrificeID = 0
-	}
+	s.clearRemovedItemRefs(instanceID)
 }
 
 // handleShopSellItem 处理商店物品出售（OpCode 1033 action=2）
@@ -691,10 +668,7 @@ func (s *GameSession) handleShopSellItem(npcID int32, instanceID int64, qty int3
 		}
 		s.sendItemSyncPacket(remainingItem, 0, gridSlot)
 	} else {
-		rmPkt := protocol.NewPacket(protocol.OpInventoryAction)
-		rmPkt.AddShort(3)
-		rmPkt.AddInt(int32(soldItem.InstanceID))
-		_ = s.SendPacket(rmPkt)
+		s.sendInventoryRemovePacket(soldItem.InstanceID)
 	}
 
 	s.sendBuybackItemSyncPacket(entry)

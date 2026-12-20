@@ -36,7 +36,7 @@ func wingReforgeRel(id int32) int8 {
 
 // IsWingReforgeFormResource 判断资源编号是否属于羽翼洗练面板（Form 194）
 func IsWingReforgeFormResource(resourceID int32) bool {
-	return resourceID == WingReforgeFormID || (resourceID >= WingReforgeFormBase && resourceID < WingReforgeFormBase+1000)
+	return IsFormResource(resourceID, WingReforgeFormID, WingReforgeFormBase)
 }
 
 // BuildWingReforgeUI 构建 Form 194 羽翼洗练界面布局（左槽羽翼，右槽仙级梧桐晶）

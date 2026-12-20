@@ -73,6 +73,13 @@ type TransferRecord struct {
 	Note          string
 }
 
+// 邮件附件来源背包类型
+const (
+	MailAttachNone     int8 = 0
+	MailAttachBag      int8 = 1
+	MailAttachMaterial int8 = 2
+)
+
 // MailRecord 玩家邮件记录
 type MailRecord struct {
 	MailID          int64

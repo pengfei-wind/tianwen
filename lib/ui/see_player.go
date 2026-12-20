@@ -157,12 +157,12 @@ func petMountRel(id int32) int8 {
 
 // IsSeePlayerFormResource 判断资源编号是否属于查询玩家界面（Form 18）
 func IsSeePlayerFormResource(resourceID int32) bool {
-	return resourceID == SeePlayerFormID || (resourceID >= SeePlayerFormBase && resourceID < SeePlayerFormBase+1000)
+	return IsFormResource(resourceID, SeePlayerFormID, SeePlayerFormBase)
 }
 
 // IsPetMountFormResource 判断资源编号是否属于宠物与坐骑面板（Form 190）
 func IsPetMountFormResource(resourceID int32) bool {
-	return resourceID == PetMountFormID || (resourceID >= PetMountFormBase && resourceID < PetMountFormBase+1000)
+	return IsFormResource(resourceID, PetMountFormID, PetMountFormBase)
 }
 
 func seePlayerTabResourceID(tab int) int32 {

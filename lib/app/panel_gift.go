@@ -107,7 +107,7 @@ func (s *GameSession) refreshGiftPanelInPlace() {
 			it.SyncMetaFromTemplate()
 			cProto = config.ClientPrototypeID(it.TemplateID, it.Quality)
 		} else if !config.IsCraftedFeatherTemplateID(it.TemplateID) && !config.IsFeatherTemplateID(it.TemplateID) {
-			cProto = config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(it.TemplateID))
+			cProto = config.NormalizeItemTemplateID(it.TemplateID)
 		}
 		badge := int32(0)
 		if it.Count > 1 {
@@ -239,22 +239,7 @@ func (s *GameSession) handleGiftBagCellClick(pkt *protocol.Packet, extra int32) 
 }
 
 func (s *GameSession) clearRemovedBagSelectionRefs(removedID int64) {
-	if s.forgeUI.targetID == removedID || int32(s.forgeUI.targetID) == int32(removedID) {
-		s.forgeUI.targetID = 0
-	}
-	if s.forgeUI.gemID == removedID || int32(s.forgeUI.gemID) == int32(removedID) {
-		s.forgeUI.gemID = 0
-	}
-	if s.wingExpertUI.leftID == removedID || int32(s.wingExpertUI.leftID) == int32(removedID) {
-		s.wingExpertUI.leftID = 0
-	}
-	if s.wingExpertUI.inspectID == removedID || int32(s.wingExpertUI.inspectID) == int32(removedID) {
-		s.wingExpertUI.inspectID = 0
-	}
-	if s.equipCraftUI.matItemID == removedID || int32(s.equipCraftUI.matItemID) == int32(removedID) {
-		s.equipCraftUI.matItemID = 0
-	}
-	s.clearRemovedMailAttachmentRef(removedID)
+	s.clearRemovedItemRefs(removedID)
 }
 
 func (s *GameSession) giftDropBagItem(selected *Item) {
@@ -270,10 +255,7 @@ func (s *GameSession) giftDropBagItem(selected *Item) {
 
 	s.clearRemovedBagSelectionRefs(droppedItem.InstanceID)
 
-	ackPkt := protocol.NewPacket(protocol.OpInventoryAction)
-	ackPkt.AddShort(3)
-	ackPkt.AddInt(int32(droppedItem.InstanceID))
-	_ = s.SendPacket(ackPkt)
+	s.sendInventoryRemovePacket(droppedItem.InstanceID)
 
 	_ = s.SavePlayer()
 	s.SendNotice(fmt.Sprintf("已丢弃【%s】", droppedItem.Name))
@@ -293,10 +275,7 @@ func (s *GameSession) giftDropMaterialItem(selected *Item) {
 
 	s.clearRemovedBagSelectionRefs(droppedItem.InstanceID)
 
-	ackPkt := protocol.NewPacket(protocol.OpInventoryAction)
-	ackPkt.AddShort(3)
-	ackPkt.AddInt(int32(droppedItem.InstanceID))
-	_ = s.SendPacket(ackPkt)
+	s.sendInventoryRemovePacket(droppedItem.InstanceID)
 
 	_ = s.SavePlayer()
 	s.SendNotice(fmt.Sprintf("已丢弃【%s】", droppedItem.Name))
@@ -316,7 +295,7 @@ func (p *Player) tryMergeStackToExistingBagSlot(item *Item) (int16, *Item, bool)
 	if addCount <= 0 {
 		addCount = 1
 	}
-	targetNormProto := config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(item.TemplateID))
+	targetNormProto := config.NormalizeItemTemplateID(item.TemplateID)
 
 	p.Bag.mu.Lock()
 	defer p.Bag.mu.Unlock()
@@ -331,7 +310,7 @@ func (p *Player) tryMergeStackToExistingBagSlot(item *Item) (int16, *Item, bool)
 		if existing == nil || existing.Type != item.Type || existing.Slot != EquipSlotNone || existing.IsBind != item.IsBind {
 			continue
 		}
-		if config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(existing.TemplateID)) != targetNormProto {
+		if config.NormalizeItemTemplateID(existing.TemplateID) != targetNormProto {
 			continue
 		}
 		maxStack := existing.MaxStack
@@ -479,10 +458,7 @@ func (s *GameSession) giftMaterialToTarget(selected *Item) {
 	targetSess.SendNotice(fmt.Sprintf("玩家%s向您赠送了%s", senderName, itemLabel))
 
 	s.mu.Lock()
-	ackPkt := protocol.NewPacket(protocol.OpInventoryAction)
-	ackPkt.AddShort(3)
-	ackPkt.AddInt(int32(oldInstanceID))
-	_ = s.SendPacket(ackPkt)
+	s.sendInventoryRemovePacket(oldInstanceID)
 	s.SendNotice(fmt.Sprintf("已向玩家%s赠送了%s", targetName, itemLabel))
 	s.refreshGiftPanelInPlace()
 }
@@ -570,10 +546,7 @@ func (s *GameSession) giftItemToTarget(selected *Item) {
 	targetSess.SendNotice(fmt.Sprintf("玩家%s向您赠送了%s", senderName, itemLabel))
 
 	s.mu.Lock()
-	ackPkt := protocol.NewPacket(protocol.OpInventoryAction)
-	ackPkt.AddShort(3)
-	ackPkt.AddInt(int32(oldInstanceID))
-	_ = s.SendPacket(ackPkt)
+	s.sendInventoryRemovePacket(oldInstanceID)
 	s.SendNotice(fmt.Sprintf("已向玩家%s赠送了%s", targetName, itemLabel))
 	s.refreshGiftPanelInPlace()
 }

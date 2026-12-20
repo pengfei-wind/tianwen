@@ -1,6 +1,7 @@
 package app
 
 import (
+	"log"
 	"sync"
 
 	"tw_wind/config"
@@ -299,6 +300,61 @@ func (st *bulkAllocPanelState) reset() {
 	st.close()
 }
 
+// sessionPanels 集中收纳单个会话的全部动态面板与交互弹窗状态
+type sessionPanels struct {
+	skillUI        skillPanelState
+	forgeUI        forgePanelState
+	wingExpertUI   wingExpertPanelState
+	wingReforgeUI  wingReforgePanelState
+	equipCraftUI   equipCraftPanelState
+	equipAppendUI  equipAppendPanelState
+	giftUI         giftPanelState
+	wuhunUI        wuhunPanelState
+	mohunUI        mohunPanelState
+	advancedUI     advancedPanelState
+	seePlayerUI    seePlayerPanelState
+	petMountUI     petMountSessionState
+	mohunInspectUI mohunInspectSessionState
+	vipUI          vipPanelState
+	synthUI        synthPanelState
+	shopConfirm    shopConfirmState
+	warehouseUI    warehousePanelState
+	yunyouUI       yunyouPotentialPanelState
+	bulkAllocUI    bulkAllocPanelState
+	mailSendUI     mailSendPanelState
+	mailInboxUI    mailInboxPanelState
+	mailClaimAllUI mailClaimAllPanelState
+}
+
+func (sp *sessionPanels) resetAll() {
+	sp.skillUI.reset()
+	sp.forgeUI.reset()
+	sp.wingExpertUI.reset()
+	sp.wingReforgeUI.reset()
+	sp.equipCraftUI.reset()
+	sp.equipAppendUI.reset()
+	sp.giftUI.reset()
+	sp.wuhunUI.reset()
+	sp.mohunUI.reset()
+	sp.advancedUI.reset()
+	sp.seePlayerUI.reset()
+	sp.petMountUI = petMountSessionState{}
+	sp.mohunInspectUI = mohunInspectSessionState{}
+	sp.vipUI.reset()
+	sp.synthUI.reset()
+	sp.shopConfirm.reset()
+	sp.warehouseUI.reset()
+	sp.yunyouUI.reset()
+	sp.bulkAllocUI.reset()
+	sp.mailSendUI.reset()
+	sp.mailInboxUI.reset()
+	sp.mailClaimAllUI.reset()
+}
+
+func (s *GameSession) resetAllPanelStates() {
+	s.sessionPanels.resetAll()
+}
+
 func (s *GameSession) closeMutuallyExclusivePanels() {
 	s.skillUI.close()
 	s.forgeUI.close()
@@ -310,6 +366,8 @@ func (s *GameSession) closeMutuallyExclusivePanels() {
 	s.wuhunUI.close()
 	s.mohunUI.close()
 	s.seePlayerUI.close()
+	s.vipUI.close()
+	s.vipUI.pendingDialog = vipDialogNone
 	s.advancedUI.pageOpen = false
 	s.clearMohunInspectState()
 	s.clearPetMountOwnState()
@@ -377,7 +435,9 @@ func (s *GameSession) handleUIForm(pkt *protocol.Packet) {
 	if s.dispatchUIFormByResource(pkt, subCmd, resourceID, extra) {
 		return
 	}
-	s.dispatchUIFormByActivePanel(pkt, subCmd, resourceID, extra)
+	if !s.dispatchUIFormByActivePanel(pkt, subCmd, resourceID, extra) {
+		log.Printf("[ui] 未处理 1608 请求: subCmd=%d resourceID=%d extra=%d elems=%v", subCmd, resourceID, extra, pkt.Elements)
+	}
 }
 
 func (s *GameSession) handleUIFormTextBatch(pkt *protocol.Packet) {
@@ -386,6 +446,8 @@ func (s *GameSession) handleUIFormTextBatch(pkt *protocol.Packet) {
 		s.handleMailSendTextBatch(pkt)
 	case s.bulkAllocUI.pageOpen:
 		s.handleBulkAllocTextBatch(pkt)
+	case s.vipUI.pageOpen && s.vipUI.subView == vipSubViewTrumpet:
+		s.handleVipTrumpetTextBatch(pkt)
 	}
 }
 
@@ -435,6 +497,8 @@ func (s *GameSession) handleUIFormClose(resourceID int32) {
 		s.mailInboxUI.close()
 	case ui.MailClaimAllFormID, ui.MailClaimAllFormBase:
 		s.mailClaimAllUI.close()
+	case ui.VipFormID, ui.VipFormBase:
+		s.vipUI.close()
 	default:
 		s.skillUI.close()
 	}
@@ -450,6 +514,8 @@ func (s *GameSession) closeTransientMenuPanels() {
 	s.mailSendUI.close()
 	s.mailInboxUI.close()
 	s.mailClaimAllUI.close()
+	s.vipUI.close()
+	s.vipUI.pendingDialog = vipDialogNone
 	s.clearSilverFallbackConfirm()
 }
 
@@ -499,6 +565,8 @@ func (s *GameSession) handleUIFormMenuOpen(pkt *protocol.Packet, resourceID, ext
 	case ui.SeePlayerFormBase:
 		s.closeTransientMenuPanels()
 		s.OpenSeePlayerPanel(extra, extractSeePlayerTargetName(pkt, extra))
+	case ui.VipMenuResource:
+		s.OpenVipPanel()
 	default:
 		return false
 	}
@@ -530,6 +598,8 @@ func (s *GameSession) dispatchUIFormByResource(pkt *protocol.Packet, subCmd, res
 	switch {
 	case ui.IsSeePlayerFormResource(resourceID):
 		s.handleSeePlayerUIForm(pkt, subCmd, resourceID, extra)
+	case ui.IsVipFormResource(resourceID):
+		s.handleVipUIForm(pkt, subCmd, resourceID, extra)
 	case ui.IsBulkAllocFormResource(resourceID):
 		s.handleBulkAllocUIForm(pkt, subCmd, resourceID, extra)
 	case ui.IsMailSendFormResource(resourceID):
@@ -578,10 +648,12 @@ func (s *GameSession) dispatchUIFormByResource(pkt *protocol.Packet, subCmd, res
 	return true
 }
 
-func (s *GameSession) dispatchUIFormByActivePanel(pkt *protocol.Packet, subCmd, resourceID, extra int32) {
+func (s *GameSession) dispatchUIFormByActivePanel(pkt *protocol.Packet, subCmd, resourceID, extra int32) bool {
 	switch {
 	case s.seePlayerUI.pageOpen && !s.mohunUI.pageOpen && !s.isPetMountOwnOpen():
 		s.handleSeePlayerUIForm(pkt, subCmd, resourceID, extra)
+	case s.vipUI.pageOpen:
+		s.handleVipUIForm(pkt, subCmd, resourceID, extra)
 	case s.bulkAllocUI.pageOpen:
 		s.handleBulkAllocUIForm(pkt, subCmd, resourceID, extra)
 	case s.mailSendUI.pageOpen:
@@ -614,5 +686,8 @@ func (s *GameSession) dispatchUIFormByActivePanel(pkt *protocol.Packet, subCmd, 
 		s.handleForgeUIForm(pkt, subCmd, resourceID, extra)
 	case s.skillUI.pageOpen:
 		s.handleSkillPanelAction(resourceID, extra)
+	default:
+		return false
 	}
+	return true
 }

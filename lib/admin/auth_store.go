@@ -13,6 +13,7 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+	"tw_wind/lib/storage"
 )
 
 const (
@@ -172,8 +173,7 @@ func ValidateAdminUsername(username string) (string, error) {
 }
 
 func isMemoryDSN(dsn string) bool {
-	trimmed := strings.TrimSpace(dsn)
-	return trimmed == ":memory:" || strings.Contains(trimmed, "mode=memory")
+	return storage.IsMemorySQLiteDSN(strings.TrimSpace(dsn))
 }
 
 // OpenAuthStore 打开并初始化独立的后台认证与审计 SQLite 数据库
@@ -1100,9 +1100,7 @@ func (s *AuthStore) RecordAudit(entry AuditEntry) (*AuditLogRecord, error) {
 
 // VerifyAuditChain 逐条校验审计日志哈希链
 func (s *AuthStore) VerifyAuditChain() (bool, string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
+	// WAL 模式下读查询不持认证写锁，避免日志增长时阻塞登录与会话校验
 	rows, err := s.db.Query(`
 		SELECT log_id, admin_id, admin_username, client_ip, action, target_type, target_id,
 		       detail_json, prev_hash, entry_hash, created_at
@@ -1161,8 +1159,7 @@ func (s *AuthStore) VerifyAuditChain() (bool, string, error) {
 }
 
 func escapeAdminLike(raw string) string {
-	replacer := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-	return "%" + replacer.Replace(raw) + "%"
+	return storage.EscapeLikePattern(raw)
 }
 
 // ListAuditLogs 按操作类型与管理员名称分页查询审计日志

@@ -65,14 +65,18 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o tianwen_server_linux ./user
 ```text
 .
 ├── user/           # 程序入口（main.go）
+├── cmd/admin/      # 独立管理后台入口
 ├── config/         # 技能、装备、消耗品、羽翼、宝石、合成等配置与解析
 └── lib/
+    ├── admin/      # 网页管理后台 API、安全中间件与内嵌前端
     ├── app/        # 服务端主循环、会话管理、战斗、组队、观战、面板交互等核心玩法
     ├── map/        # 地图数据、阻挡碰撞与传送点
     ├── npc/        # NPC 配置与对话/试炼定义
+    ├── pet/        # 宠物协议与逻辑
     ├── protocol/   # TLV 编解码、网络帧读写与操作码定义
+    ├── skill/      # 技能目录、描述与封包
     ├── storage/    # SQLite 持久化层
-    ├── transport/  # 传输层辅助工具
+    ├── ui/         # 动态 UI 窗体二进制布局构建器
     └── user/       # HTTP 登录、注册与门票管理
 ```
 

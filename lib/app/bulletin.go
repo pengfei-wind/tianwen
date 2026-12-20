@@ -1,6 +1,10 @@
 package app
 
-import "tw_wind/lib/protocol"
+import (
+	"log"
+
+	"tw_wind/lib/protocol"
+)
 
 // BulletinParagraph 登录公告弹窗（Form 87）的单个段落
 type BulletinParagraph struct {
@@ -65,5 +69,7 @@ func (s *GameSession) handleBulletinBoardPacket(pkt *protocol.Packet) {
 	subCmd, ok := pkt.GetInteger(0)
 	if ok && subCmd == 6 {
 		s.sendLoginBulletinPopup()
+		return
 	}
+	log.Printf("[bulletin] 未处理 1533 请求: elems=%v", pkt.Elements)
 }

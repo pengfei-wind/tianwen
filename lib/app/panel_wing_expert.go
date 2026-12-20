@@ -29,6 +29,7 @@ func (s *GameSession) OpenWingExpertMenu(npcID int32) {
 	s.forgeUI.pendingDialog = forgeDialogNone
 	s.equipCraftUI.pendingDialog = equipCraftDialogNone
 	s.equipAppendUI.clearPendingDialog()
+	s.vipUI.pendingDialog = vipDialogNone
 	s.clearSilverFallbackConfirm()
 
 	s.wingExpertUI.pendingDialog = wingExpertDialogMain
@@ -83,11 +84,6 @@ func (s *GameSession) OpenWingExpertWorkshop(npcDef *npc.Definition) bool {
 	_ = s.SendPacket(ui.WingExpertPlainFlagsPacket())
 	s.refreshWingExpertStateInPlace()
 	return true
-}
-
-func (s *GameSession) sendWingExpertNotice(msg string) {
-	s.SendSystemNotice(msg)
-	s.SendFloatingNotice(msg)
 }
 
 func (s *GameSession) findWingExpertLeftItem() *Item {
@@ -157,7 +153,7 @@ func (s *GameSession) refreshWingExpertStateInPlace() {
 			it.SyncMetaFromTemplate()
 			cProto = config.ClientPrototypeID(it.TemplateID, it.Quality)
 		} else if !config.IsCraftedFeatherTemplateID(it.TemplateID) && !config.IsFeatherTemplateID(it.TemplateID) {
-			cProto = config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(it.TemplateID))
+			cProto = config.NormalizeItemTemplateID(it.TemplateID)
 		}
 		badge := int32(0)
 		if it.Count > 1 {
@@ -188,7 +184,7 @@ func (s *GameSession) wingExpertInspectTarget() {
 	}
 	if target == nil {
 		s.wingExpertUI.inspectID = 0
-		s.sendWingExpertNotice("请先放入精羽或成品羽毛再查看属性")
+		s.SendNotice("请先放入精羽或成品羽毛再查看属性")
 		s.refreshWingExpertStateInPlace()
 		return
 	}
@@ -229,7 +225,7 @@ func (s *GameSession) handleWingExpertUIForm(pkt *protocol.Packet, subCmd, resou
 		} else if leftItem != nil && config.IsCraftedFeatherTemplateID(leftItem.TemplateID) {
 			s.wingExpertDecomposeFeather()
 		} else {
-			s.sendWingExpertNotice("请先从下方背包放入精羽制作或成品羽毛分解")
+			s.SendNotice("请先从下方背包放入精羽制作或成品羽毛分解")
 			s.refreshWingExpertStateInPlace()
 		}
 	case ui.WingExpertBtnInspect:
@@ -271,7 +267,7 @@ func (s *GameSession) handleWingExpertBagCellClick(pkt *protocol.Packet, extra i
 	}
 
 	if selected == nil {
-		s.sendWingExpertNotice("该格子为空")
+		s.SendNotice("该格子为空")
 		s.refreshWingExpertStateInPlace()
 		return
 	}
@@ -296,7 +292,7 @@ func (s *GameSession) handleWingExpertBagCellClick(pkt *protocol.Packet, extra i
 		return
 	}
 
-	s.sendWingExpertNotice("只能放入精羽材料或成品羽毛")
+	s.SendNotice("只能放入精羽材料或成品羽毛")
 	s.refreshWingExpertStateInPlace()
 }
 
@@ -304,7 +300,7 @@ func (s *GameSession) handleWingExpertLeftBoxClick(pkt *protocol.Packet, extra i
 	leftItem := s.findWingExpertLeftItem()
 	if leftItem == nil {
 		s.wingExpertUI.leftID = 0
-		s.sendWingExpertNotice("请先在下方背包选择精羽材料或成品羽毛")
+		s.SendNotice("请先在下方背包选择精羽材料或成品羽毛")
 		s.refreshWingExpertStateInPlace()
 		return
 	}
@@ -342,13 +338,13 @@ func (s *GameSession) wingExpertCraftFeather() {
 	leftItem := s.findWingExpertLeftItem()
 	if leftItem == nil {
 		s.wingExpertUI.leftID = 0
-		s.sendWingExpertNotice("请先在上方槽位放入精羽材料")
+		s.SendNotice("请先在上方槽位放入精羽材料")
 		s.refreshWingExpertStateInPlace()
 		return
 	}
 	tpl, ok := config.GetFeatherTemplate(leftItem.TemplateID)
 	if !ok || tpl == nil {
-		s.sendWingExpertNotice("请先在上方槽位放入精羽材料再制作羽毛")
+		s.SendNotice("请先在上方槽位放入精羽材料再制作羽毛")
 		s.refreshWingExpertStateInPlace()
 		return
 	}
@@ -374,12 +370,12 @@ func (s *GameSession) wingExpertCraftFeather() {
 		} else {
 			msg = fmt.Sprintf("储备金不足（需 %d，当前储备金为 0），再次点击制作羽毛将直接使用 %d 银两替代抵扣！", tpl.CraftReserveCost, needSilver)
 		}
-		s.sendWingExpertNotice(msg)
+		s.SendNotice(msg)
 		s.refreshWingExpertStateInPlace()
 		return
 	}
 	if err != nil {
-		s.sendWingExpertNotice(err.Error())
+		s.SendNotice(err.Error())
 		s.refreshWingExpertStateInPlace()
 		return
 	}
@@ -391,10 +387,7 @@ func (s *GameSession) wingExpertCraftFeather() {
 		if s.wingExpertUI.inspectID == matID {
 			s.wingExpertUI.inspectID = 0
 		}
-		ackPkt := protocol.NewPacket(protocol.OpInventoryAction)
-		ackPkt.AddShort(3)
-		ackPkt.AddInt(int32(matID))
-		_ = s.SendPacket(ackPkt)
+		s.sendInventoryRemovePacket(matID)
 	}
 
 	if crafted != nil {
@@ -409,7 +402,7 @@ func (s *GameSession) wingExpertCraftFeather() {
 	_ = s.SavePlayer()
 
 	if crafted != nil {
-		s.sendWingExpertNotice(fmt.Sprintf("制作成功！获得 %s（%s），%s", crafted.Name, config.QualityTierName(crafted.Quality), formatCoinSpendDesc(usedReserve, usedSilver)))
+		s.SendNotice(fmt.Sprintf("制作成功！获得 %s（%s），%s", crafted.Name, config.QualityTierName(crafted.Quality), formatCoinSpendDesc(usedReserve, usedSilver)))
 	}
 	s.refreshWingExpertStateInPlace()
 }
@@ -419,7 +412,7 @@ func (s *GameSession) wingExpertDecomposeFeather() {
 	leftItem := s.findWingExpertLeftItem()
 	if leftItem == nil {
 		s.wingExpertUI.leftID = 0
-		s.sendWingExpertNotice("请先在上方槽位放入成品羽毛")
+		s.SendNotice("请先在上方槽位放入成品羽毛")
 		s.refreshWingExpertStateInPlace()
 		return
 	}
@@ -427,7 +420,7 @@ func (s *GameSession) wingExpertDecomposeFeather() {
 	targetID := leftItem.InstanceID
 	featherName, auraRefund, err := s.player.DecomposeFeather(targetID)
 	if err != nil {
-		s.sendWingExpertNotice(err.Error())
+		s.SendNotice(err.Error())
 		s.refreshWingExpertStateInPlace()
 		return
 	}
@@ -436,14 +429,11 @@ func (s *GameSession) wingExpertDecomposeFeather() {
 	if s.wingExpertUI.inspectID == targetID {
 		s.wingExpertUI.inspectID = 0
 	}
-	ackPkt := protocol.NewPacket(protocol.OpInventoryAction)
-	ackPkt.AddShort(3)
-	ackPkt.AddInt(int32(targetID))
-	_ = s.SendPacket(ackPkt)
+	s.sendInventoryRemovePacket(targetID)
 
 	s.SyncWealth()
 	_ = s.SavePlayer()
 
-	s.sendWingExpertNotice(fmt.Sprintf("分解成功：【%s】已分解，返还灵气 +%d（80%%）", featherName, auraRefund))
+	s.SendNotice(fmt.Sprintf("分解成功：【%s】已分解，返还灵气 +%d", featherName, auraRefund))
 	s.refreshWingExpertStateInPlace()
 }

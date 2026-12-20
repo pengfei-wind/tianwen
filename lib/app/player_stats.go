@@ -5,6 +5,7 @@ import (
 	"log"
 	"math"
 
+	"tw_wind/config"
 	"tw_wind/lib/protocol"
 )
 
@@ -44,26 +45,10 @@ func RaceName(race int8) string {
 }
 
 func SectName(sect int8) string {
-	switch sect {
-	case SectWushuang:
-		return "无双"
-	case SectYingwu:
-		return "影舞"
-	case SectBiyun:
-		return "碧云"
-	case SectShushan:
-		return "蜀山"
-	case SectKunlun:
-		return "昆仑"
-	case SectPenglai:
-		return "蓬莱"
-	case SectXinghun:
-		return "星魂"
-	case SectTianxuan:
-		return "天玄"
-	default:
-		return "未知门派"
+	if name := config.SectShortName(sect); name != "" {
+		return name
 	}
+	return "未知门派"
 }
 
 func SectDescription(sect int) string {
@@ -671,6 +656,7 @@ func (s *GameSession) handleStatRespec(pkt *protocol.Packet) {
 
 		s.SyncWealth()
 		s.SyncVitals()
+		_ = s.SavePlayer()
 		msg := formatStatRespecSuccessMessage(changedPoints, totalCost, usedReserve, usedSilver)
 		s.sendStatRespecResult(2, msg)
 		log.Printf("[respec] 玩家 %s 完成洗点: 攻=%d 防=%d 血=%d 灵=%d 敏=%d 剩余=%d 改动=%d 消耗储备=%d 银两=%d",

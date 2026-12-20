@@ -124,8 +124,7 @@ func normalizePagination(page, pageSize int) (int, int, int) {
 }
 
 func escapeLikePattern(keyword string) string {
-	replacer := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-	return "%" + replacer.Replace(keyword) + "%"
+	return EscapeLikePattern(keyword)
 }
 
 func cleanSQLiteFilePath(dsn string) string {

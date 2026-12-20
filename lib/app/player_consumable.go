@@ -17,7 +17,7 @@ func (p *Player) AddBagConsumable(prototypeID int32, name string, count int32, d
 		return fmt.Errorf("随身背包尚未就绪")
 	}
 
-	prototypeID = config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(prototypeID))
+	prototypeID = config.NormalizeItemTemplateID(prototypeID)
 	if config.IsMaterialTemplateID(prototypeID) {
 		_, err := p.AddMaterialStack(prototypeID, name, count, false)
 		return err
@@ -41,7 +41,7 @@ func (p *Player) AddBagConsumable(prototypeID int32, name string, count int32, d
 			freeRoom += int64(defaultMaxStack)
 			continue
 		}
-		if it.Type == ItemTypeEquip || it.Slot != EquipSlotNone || it.IsBind || config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(it.TemplateID)) != prototypeID {
+		if it.Type == ItemTypeEquip || it.Slot != EquipSlotNone || it.IsBind || config.NormalizeItemTemplateID(it.TemplateID) != prototypeID {
 			continue
 		}
 		maxStack := it.MaxStack
@@ -221,13 +221,13 @@ func (p *Player) RestoreConsumedBagItem(item *Item, preferredGridSlot int16) (*I
 		}
 	}
 
-	targetTpl := config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(item.TemplateID))
+	targetTpl := config.NormalizeItemTemplateID(item.TemplateID)
 	for s := int16(1); s <= capacity; s++ {
 		existing := p.Bag.Slots[s]
 		if existing == nil || existing.Type == ItemTypeEquip || existing.Slot != EquipSlotNone || existing.IsBind != item.IsBind {
 			continue
 		}
-		if config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(existing.TemplateID)) != targetTpl {
+		if config.NormalizeItemTemplateID(existing.TemplateID) != targetTpl {
 			continue
 		}
 		maxStack := existing.MaxStack
@@ -259,7 +259,7 @@ type ConsumableSlotSync struct {
 const defaultSynthMaxStack int32 = 99
 
 func normalizeStackTemplateID(templateID int32) int32 {
-	return config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(templateID))
+	return config.NormalizeItemTemplateID(templateID)
 }
 
 func resolveSynthStackName(templateID int32, fallback string) string {
@@ -497,7 +497,7 @@ func (p *Player) CountBagConsumableByTemplate(templateID int32) int32 {
 	if p == nil || p.Bag == nil {
 		return 0
 	}
-	normProto := config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(templateID))
+	normProto := config.NormalizeItemTemplateID(templateID)
 	p.Bag.mu.RLock()
 	defer p.Bag.mu.RUnlock()
 
@@ -506,7 +506,7 @@ func (p *Player) CountBagConsumableByTemplate(templateID int32) int32 {
 		if it == nil || it.Type != ItemTypeConsumable || it.Slot != EquipSlotNone || it.Count <= 0 {
 			continue
 		}
-		if config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(it.TemplateID)) == normProto {
+		if config.NormalizeItemTemplateID(it.TemplateID) == normProto {
 			total += int64(it.Count)
 		}
 	}
@@ -577,7 +577,7 @@ func (p *Player) UseBagConsumableCount(instanceID int64, count int32) (Consumabl
 			slot int16
 			item *Item
 		}
-		targetNormProto := config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(targetItem.TemplateID))
+		targetNormProto := config.NormalizeItemTemplateID(targetItem.TemplateID)
 		matchedSlots := []bagSlotItem{{slot: targetSlot, item: targetItem}}
 		var otherSlots []bagSlotItem
 		totalAvailable := int64(targetItem.Count)
@@ -585,7 +585,7 @@ func (p *Player) UseBagConsumableCount(instanceID int64, count int32) (Consumabl
 			if slot == targetSlot || it == nil || it.Type != ItemTypeConsumable || it.Slot != EquipSlotNone || it.Count <= 0 {
 				continue
 			}
-			if config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(it.TemplateID)) == targetNormProto {
+			if config.NormalizeItemTemplateID(it.TemplateID) == targetNormProto {
 				otherSlots = append(otherSlots, bagSlotItem{slot: slot, item: it})
 				totalAvailable += int64(it.Count)
 			}

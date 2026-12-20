@@ -249,34 +249,44 @@ func (p *Player) ConsumeFireEssenceByTier(tier int8, count int32) (removedIDs []
 	return removedIDs, updated, usedBind, nil
 }
 
-// AppendEquipmentStat 对随身背包中的装备执行一次属性追加
-func (p *Player) AppendEquipmentStat(equipInstanceID int64, statKey string, allowSilverFallback bool) (res EquipAppendResult, usedReserve, usedSilver int64, needConfirm bool, err error) {
+// appendItemStat 统一处理装备与羽翼属性追加及切换逻辑
+func (p *Player) appendItemStat(instanceID int64, statKey string, wingMode, allowSilverFallback bool) (res EquipAppendResult, usedReserve, usedSilver int64, needConfirm bool, err error) {
+	label := "装备"
+	if wingMode {
+		label = "羽翼"
+	}
 	if p == nil {
 		return res, 0, 0, false, fmt.Errorf("角色尚未就绪")
 	}
-	if equipInstanceID <= 0 {
-		return res, 0, 0, false, fmt.Errorf("请先选择要追加的装备")
+	if instanceID <= 0 {
+		return res, 0, 0, false, fmt.Errorf("请先选择要追加的%s", label)
 	}
-	if _, _, inEquip := p.FindEquippedItem(equipInstanceID); inEquip {
-		return res, 0, 0, false, fmt.Errorf("仅限随身背包中的装备可进行追加，请先卸下至背包")
+	if _, _, inEquip := p.FindEquippedItem(instanceID); inEquip {
+		return res, 0, 0, false, fmt.Errorf("仅限随身背包中的%s可进行追加，请先卸下至背包", label)
 	}
 
-	item, containerSlot, found := p.FindBagItem(equipInstanceID)
+	item, containerSlot, found := p.FindBagItem(instanceID)
 	if !found || item == nil {
-		return res, 0, 0, false, fmt.Errorf("仅限随身背包中的装备可进行追加，未在背包中找到该装备")
+		return res, 0, 0, false, fmt.Errorf("仅限随身背包中的%s可进行追加，未在背包中找到该%s", label, label)
 	}
 
 	item.SyncMetaFromTemplate()
-	if item.IsWing() {
-		return res, 0, 0, false, fmt.Errorf("羽翼类装备无法进行装备追加，请前往羽翼专家处进行羽翼追加")
-	}
-	if !item.CanAppend() {
-		return res, 0, 0, false, fmt.Errorf("该装备不支持追加属性")
-	}
-
-	avail := item.AvailableAppendStats()
-	if len(avail) == 0 {
-		return res, 0, 0, false, fmt.Errorf("【%s】没有可供追加的基础属性", item.Name)
+	var avail []config.EquipAppendStatDef
+	if wingMode {
+		if !item.CanWingAppend() {
+			return res, 0, 0, false, fmt.Errorf("仅限羽翼类装备可进行羽翼追加")
+		}
+	} else {
+		if item.IsWing() {
+			return res, 0, 0, false, fmt.Errorf("羽翼类装备无法进行装备追加，请前往羽翼专家处进行羽翼追加")
+		}
+		if !item.CanAppend() {
+			return res, 0, 0, false, fmt.Errorf("该装备不支持追加属性")
+		}
+		avail = item.AvailableAppendStats()
+		if len(avail) == 0 {
+			return res, 0, 0, false, fmt.Errorf("【%s】没有可供追加的基础属性", item.Name)
+		}
 	}
 
 	statKey = strings.TrimSpace(statKey)
@@ -284,10 +294,20 @@ func (p *Player) AppendEquipmentStat(equipInstanceID int64, statKey string, allo
 	oldStatName := ""
 	isSwitch := false
 	if item.AppendLevel > 0 && existingKey != "" {
-		if def, ok := config.GetEquipAppendStatDef(existingKey); ok {
-			oldStatName = def.Name
+		if wingMode {
+			if def, ok := config.GetWingAppendStatDef(existingKey); ok {
+				oldStatName = def.Name
+			} else if def, ok := config.GetEquipAppendStatDef(existingKey); ok {
+				oldStatName = def.Name
+			} else {
+				oldStatName = existingKey
+			}
 		} else {
-			oldStatName = existingKey
+			if def, ok := config.GetEquipAppendStatDef(existingKey); ok {
+				oldStatName = def.Name
+			} else {
+				oldStatName = existingKey
+			}
 		}
 		if statKey == "" {
 			statKey = existingKey
@@ -295,150 +315,23 @@ func (p *Player) AppendEquipmentStat(equipInstanceID int64, statKey string, allo
 			isSwitch = true
 		}
 	}
-
 	if statKey == "" {
 		return res, 0, 0, false, fmt.Errorf("请先选择要追加的属性")
 	}
 
 	var statDef config.EquipAppendStatDef
-	allowed := false
-	for _, candidate := range avail {
-		if candidate.Key == statKey {
-			statDef = candidate
-			allowed = true
-			break
-		}
-	}
-	if !allowed {
-		return res, 0, 0, false, fmt.Errorf("【%s】不支持追加该属性", item.Name)
-	}
-
-	var (
-		fireTier  int8
-		fireCount int32
-		coinCost  int64
-		ok        bool
-	)
-	if isSwitch {
-		if item.AppendLevel < 1 || item.AppendLevel > config.MaxEquipmentAppendLevel {
-			return res, 0, 0, false, fmt.Errorf("【%s】当前追加等级异常", item.Name)
-		}
-		fireTier, fireCount, coinCost, ok = config.EquipAppendSwitchCost(item.AppendLevel)
+	var allowed bool
+	if wingMode {
+		statDef, allowed = config.GetWingAppendStatDef(statKey)
 	} else {
-		if item.AppendLevel >= config.MaxEquipmentAppendLevel {
-			return res, 0, 0, false, fmt.Errorf("【%s】已达到追加上限 %d 级", item.Name, config.MaxEquipmentAppendLevel)
-		}
-		fireTier, fireCount, coinCost, ok = config.EquipAppendCost(item.AppendLevel)
-	}
-	if !ok {
-		return res, 0, 0, false, fmt.Errorf("【%s】当前追加等级异常", item.Name)
-	}
-	fireTpl, hasFireTpl := config.GetFireEssenceTemplateByTier(fireTier)
-	if !hasFireTpl || fireTpl == nil {
-		return res, 0, 0, false, fmt.Errorf("未找到 %d 等火精配置", fireTier)
-	}
-
-	availFire := p.CountFireEssenceByTier(fireTier)
-	if availFire < fireCount {
-		return res, 0, 0, false, fmt.Errorf("%s不足（需%d个，当前%d个）", fireTpl.Name, fireCount, availFire)
-	}
-
-	var coinOK bool
-	usedReserve, usedSilver, needConfirm, coinOK = p.SpendCoinWithReserveFirst(coinCost, allowSilverFallback)
-	if needConfirm {
-		return res, 0, 0, true, nil
-	}
-	if !coinOK {
-		return res, 0, 0, false, fmt.Errorf("货币不足（需%d，储备金%d、银两%d）", coinCost, p.Wealth.ReserveCoins, p.Wealth.SilverCoins)
-	}
-
-	removedIDs, updatedMats, usedBind, consumeErr := p.ConsumeFireEssenceByTier(fireTier, fireCount)
-	if consumeErr != nil {
-		p.RefundCoins(usedReserve, usedSilver)
-		return res, 0, 0, false, consumeErr
-	}
-
-	if usedBind {
-		item.IsBind = true
-	}
-	oldLevel := item.AppendLevel
-	newLevel := oldLevel + 1
-	if isSwitch {
-		newLevel = oldLevel
-	}
-	item.AppendStatKey = statDef.Key
-	item.AppendLevel = newLevel
-	item.CalculateScore()
-	p.RecalculateStats()
-
-	res = EquipAppendResult{
-		Item:          item,
-		IsEquipped:    false,
-		ContainerSlot: containerSlot,
-		StatKey:       statDef.Key,
-		StatName:      statDef.Name,
-		IsSwitch:      isSwitch,
-		OldStatKey:    existingKey,
-		OldStatName:   oldStatName,
-		OldLevel:      oldLevel,
-		NewLevel:      newLevel,
-		TotalBonus:    config.EquipAppendStatValue(statDef.Key, newLevel),
-		FireTier:      fireTier,
-		FireName:      fireTpl.Name,
-		FireConsumed:  fireCount,
-		CoinCost:      coinCost,
-		RemovedMatIDs: removedIDs,
-		UpdatedMats:   updatedMats,
-	}
-	return res, usedReserve, usedSilver, false, nil
-}
-
-// AppendWingStat 对随身背包中的羽翼执行一次属性追加或切换追加属性
-func (p *Player) AppendWingStat(wingInstanceID int64, statKey string, allowSilverFallback bool) (res EquipAppendResult, usedReserve, usedSilver int64, needConfirm bool, err error) {
-	if p == nil {
-		return res, 0, 0, false, fmt.Errorf("角色尚未就绪")
-	}
-	if wingInstanceID <= 0 {
-		return res, 0, 0, false, fmt.Errorf("请先选择要追加的羽翼")
-	}
-	if _, _, inEquip := p.FindEquippedItem(wingInstanceID); inEquip {
-		return res, 0, 0, false, fmt.Errorf("仅限随身背包中的羽翼可进行追加，请先卸下至背包")
-	}
-
-	item, containerSlot, found := p.FindBagItem(wingInstanceID)
-	if !found || item == nil {
-		return res, 0, 0, false, fmt.Errorf("仅限随身背包中的羽翼可进行追加，未在背包中找到该羽翼")
-	}
-
-	item.SyncMetaFromTemplate()
-	if !item.CanWingAppend() {
-		return res, 0, 0, false, fmt.Errorf("仅限羽翼类装备可进行羽翼追加")
-	}
-
-	statKey = strings.TrimSpace(statKey)
-	existingKey := strings.TrimSpace(item.AppendStatKey)
-	oldStatName := ""
-	isSwitch := false
-	if item.AppendLevel > 0 && existingKey != "" {
-		if def, ok := config.GetWingAppendStatDef(existingKey); ok {
-			oldStatName = def.Name
-		} else if def, ok := config.GetEquipAppendStatDef(existingKey); ok {
-			oldStatName = def.Name
-		} else {
-			oldStatName = existingKey
-		}
-		if statKey == "" {
-			statKey = existingKey
-		} else if statKey != existingKey {
-			isSwitch = true
+		for _, candidate := range avail {
+			if candidate.Key == statKey {
+				statDef = candidate
+				allowed = true
+				break
+			}
 		}
 	}
-
-	if statKey == "" {
-		return res, 0, 0, false, fmt.Errorf("请先选择要追加的属性")
-	}
-
-	statDef, allowed := config.GetWingAppendStatDef(statKey)
 	if !allowed {
 		return res, 0, 0, false, fmt.Errorf("【%s】不支持追加该属性", item.Name)
 	}
@@ -455,29 +348,37 @@ func (p *Player) AppendWingStat(wingInstanceID int64, statKey string, allowSilve
 		if item.AppendLevel < 1 || item.AppendLevel > config.MaxEquipmentAppendLevel {
 			return res, 0, 0, false, fmt.Errorf("【%s】当前追加等级异常", item.Name)
 		}
-		fireTier, fireCount, coinCost, auraCost, cultCost, ok = config.WingAppendSwitchCost(item.AppendLevel)
+		if wingMode {
+			fireTier, fireCount, coinCost, auraCost, cultCost, ok = config.WingAppendSwitchCost(item.AppendLevel)
+		} else {
+			fireTier, fireCount, coinCost, ok = config.EquipAppendSwitchCost(item.AppendLevel)
+		}
 	} else {
 		if item.AppendLevel >= config.MaxEquipmentAppendLevel {
 			return res, 0, 0, false, fmt.Errorf("【%s】已达到追加上限 %d 级", item.Name, config.MaxEquipmentAppendLevel)
 		}
-		fireTier, fireCount, coinCost, auraCost, cultCost, ok = config.WingAppendCost(item.AppendLevel)
+		if wingMode {
+			fireTier, fireCount, coinCost, auraCost, cultCost, ok = config.WingAppendCost(item.AppendLevel)
+		} else {
+			fireTier, fireCount, coinCost, ok = config.EquipAppendCost(item.AppendLevel)
+		}
 	}
 	if !ok {
 		return res, 0, 0, false, fmt.Errorf("【%s】当前追加等级异常", item.Name)
 	}
+
 	fireTpl, hasFireTpl := config.GetFireEssenceTemplateByTier(fireTier)
 	if !hasFireTpl || fireTpl == nil {
 		return res, 0, 0, false, fmt.Errorf("未找到 %d 等火精配置", fireTier)
 	}
-
 	availFire := p.CountFireEssenceByTier(fireTier)
 	if availFire < fireCount {
 		return res, 0, 0, false, fmt.Errorf("%s不足（需%d个，当前%d个）", fireTpl.Name, fireCount, availFire)
 	}
-	if p.Wealth.Aura < auraCost {
+	if auraCost > 0 && p.Wealth.Aura < auraCost {
 		return res, 0, 0, false, fmt.Errorf("灵气不足（需%d，当前%d）", auraCost, p.Wealth.Aura)
 	}
-	if p.Wealth.Cultivation < cultCost {
+	if cultCost > 0 && p.Wealth.Cultivation < cultCost {
 		return res, 0, 0, false, fmt.Errorf("修为不足（需%d，当前%d）", cultCost, p.Wealth.Cultivation)
 	}
 
@@ -511,7 +412,11 @@ func (p *Player) AppendWingStat(wingInstanceID int64, statKey string, allowSilve
 	item.CalculateScore()
 	p.RecalculateStats()
 
-	res = EquipAppendResult{
+	totalBonus := config.EquipAppendStatValue(statDef.Key, newLevel)
+	if wingMode {
+		totalBonus = config.WingAppendStatValue(statDef.Key, newLevel)
+	}
+	return EquipAppendResult{
 		Item:                item,
 		IsEquipped:          false,
 		ContainerSlot:       containerSlot,
@@ -522,7 +427,7 @@ func (p *Player) AppendWingStat(wingInstanceID int64, statKey string, allowSilve
 		OldStatName:         oldStatName,
 		OldLevel:            oldLevel,
 		NewLevel:            newLevel,
-		TotalBonus:          config.WingAppendStatValue(statDef.Key, newLevel),
+		TotalBonus:          totalBonus,
 		FireTier:            fireTier,
 		FireName:            fireTpl.Name,
 		FireConsumed:        fireCount,
@@ -531,6 +436,15 @@ func (p *Player) AppendWingStat(wingInstanceID int64, statKey string, allowSilve
 		CultivationConsumed: cultCost,
 		RemovedMatIDs:       removedIDs,
 		UpdatedMats:         updatedMats,
-	}
-	return res, usedReserve, usedSilver, false, nil
+	}, usedReserve, usedSilver, false, nil
+}
+
+// AppendEquipmentStat 对随身背包中的装备执行一次属性追加
+func (p *Player) AppendEquipmentStat(equipInstanceID int64, statKey string, allowSilverFallback bool) (res EquipAppendResult, usedReserve, usedSilver int64, needConfirm bool, err error) {
+	return p.appendItemStat(equipInstanceID, statKey, false, allowSilverFallback)
+}
+
+// AppendWingStat 对随身背包中的羽翼执行一次属性追加或切换追加属性
+func (p *Player) AppendWingStat(wingInstanceID int64, statKey string, allowSilverFallback bool) (res EquipAppendResult, usedReserve, usedSilver int64, needConfirm bool, err error) {
+	return p.appendItemStat(wingInstanceID, statKey, true, allowSilverFallback)
 }

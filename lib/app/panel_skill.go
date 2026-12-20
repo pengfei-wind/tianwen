@@ -57,13 +57,8 @@ func (s *GameSession) ensureCharacterSkills() bool {
 		}
 	}
 
-	store := GlobalStore
-	if changed && store != nil {
-		if rec, err := p.ToRecord(); err == nil {
-			if err := store.SaveCharacter(rec); err == nil {
-				p.Revision = rec.Revision
-			}
-		}
+	if changed {
+		_ = s.SavePlayer()
 	}
 	return changed
 }

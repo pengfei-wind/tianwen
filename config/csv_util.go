@@ -224,9 +224,21 @@ func atomicWriteFile(filePath string, data []byte) error {
 		if err := os.MkdirAll(dir, 0755); err != nil {
 			return err
 		}
+	} else {
+		dir = "."
 	}
-	tmpPath := filePath + ".tmp"
-	if err := os.WriteFile(tmpPath, data, 0644); err != nil {
+	tmpFile, err := os.CreateTemp(dir, filepath.Base(filePath)+".*.tmp")
+	if err != nil {
+		return os.WriteFile(filePath, data, 0644)
+	}
+	tmpPath := tmpFile.Name()
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+		return os.WriteFile(filePath, data, 0644)
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpPath)
 		return os.WriteFile(filePath, data, 0644)
 	}
 	if err := os.Rename(tmpPath, filePath); err != nil {

@@ -334,17 +334,13 @@ func (tb *TeamBattle) attachSpectator(sp *spectateSession) (unitPackets []*proto
 		if tf == nil || tf.fled || tf.disconnected {
 			continue
 		}
-		appendBattlePlayerPackets(
-			&unitPackets,
+		appendSpectateFighterSnapshot(
+			&unitPackets, &immEffects,
 			tf.charID, tf.modelID, tf.level, tf.avatarID, 1,
 			tf.hp, tf.maxHP, tf.mp, tf.maxMP,
 			tf.name, tf.sp, tf.position, tf.player,
+			tf.buffs, tf.pet,
 		)
-		immEffects = append(immEffects, collectSpectateUnitImmediateEffects(tf.charID, tf.hp, tf.buffs)...)
-		if tf.pet != nil {
-			unitPackets = append(unitPackets, newBattlePetCombatantPacket(tf.pet))
-			immEffects = append(immEffects, collectSpectateUnitImmediateEffects(tf.pet.ID, tf.pet.HP, tf.pet.Buffs)...)
-		}
 	}
 	for i, enemy := range tb.enemies {
 		unitPackets = append(unitPackets, newBattleEnemyCombatantPacket(enemy, int16(i+1)))
@@ -385,17 +381,13 @@ func (sb *SparBattle) attachSpectator(sp *spectateSession, targetID int32) (unit
 		if f == nil || f.fled || f.disconnected {
 			continue
 		}
-		appendBattlePlayerPackets(
-			&unitPackets,
+		appendSpectateFighterSnapshot(
+			&unitPackets, &immEffects,
 			f.unitID, f.modelID, f.level, f.avatarID, f.camp,
 			f.hp, f.maxHP, f.mp, f.maxMP,
 			f.name, f.sp, f.position, f.player,
+			f.buffs, f.pet,
 		)
-		immEffects = append(immEffects, collectSpectateUnitImmediateEffects(f.unitID, f.hp, f.buffs)...)
-		if f.pet != nil {
-			unitPackets = append(unitPackets, newBattlePetCombatantPacket(f.pet))
-			immEffects = append(immEffects, collectSpectateUnitImmediateEffects(f.pet.ID, f.pet.HP, f.pet.Buffs)...)
-		}
 	}
 	addBattleSpectator(&sb.spectators, sp)
 	return unitPackets, immEffects, sb.round, sb.awaitingAck, true

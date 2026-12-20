@@ -956,7 +956,8 @@ func gemStatDisplayFromBonus(bonus CombatStats) (string, int32) {
 	}
 }
 
-func gemBonusFromTemplate(tpl *config.GemTemplate) CombatStats {
+// GemCombatStatsFromTemplate 将灵石模板数值映射为 CombatStats
+func GemCombatStatsFromTemplate(tpl *config.GemTemplate) CombatStats {
 	if tpl == nil {
 		return CombatStats{}
 	}
@@ -980,6 +981,10 @@ func gemBonusFromTemplate(tpl *config.GemTemplate) CombatStats {
 	default:
 		return CombatStats{}
 	}
+}
+
+func gemBonusFromTemplate(tpl *config.GemTemplate) CombatStats {
+	return GemCombatStatsFromTemplate(tpl)
 }
 
 // resolveInlaidGemTemplateID 从镶嵌记录推导规范化模板 ID
@@ -1051,7 +1056,7 @@ func normalizeItemLegacyGems(item *Item) {
 		return
 	}
 	if item.Type != ItemTypeEquip && item.Slot == EquipSlotNone {
-		item.TemplateID = config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(item.TemplateID))
+		item.TemplateID = config.NormalizeItemTemplateID(item.TemplateID)
 		return
 	}
 	if len(item.InlaidGems) == 0 {

@@ -62,18 +62,11 @@ func PackHTTPEnvelope(session, counter uint32, packets ...*Packet) ([]byte, erro
 		if pkt == nil {
 			continue
 		}
-		data, err := pkt.Encode()
+		frame, err := EncodeFrame(pkt)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("envelope sub-packet encode failed: %w", err)
 		}
-		if 2+len(data) > math.MaxUint16 {
-			return nil, fmt.Errorf("envelope sub-packet too long: %d", 2+len(data))
-		}
-		frameLen := uint16(2 + len(data))
-		if err := binary.Write(payloadBuf, binary.BigEndian, frameLen); err != nil {
-			return nil, err
-		}
-		if _, err := payloadBuf.Write(data); err != nil {
+		if _, err := payloadBuf.Write(frame); err != nil {
 			return nil, err
 		}
 		pktCount++

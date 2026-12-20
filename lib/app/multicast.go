@@ -903,13 +903,8 @@ func newPlayerStatusFlagsPacket(charID, flags int32) *protocol.Packet {
 		AddInt(flags)
 }
 
-// broadcastPlayerCombatFlag 在玩家进出战斗时向同地图其他玩家同步头顶双剑闪烁状态
-func broadcastPlayerCombatFlag(charID int32, inBattle bool) {
-	if charID <= 0 {
-		return
-	}
-	mapID, spectating, changed := GlobalSceneHub.UpdateInBattle(charID, inBattle)
-	if !changed || mapID <= 0 {
+func broadcastSceneStatusFlags(charID, mapID int32, inBattle, spectating bool) {
+	if mapID <= 0 {
 		return
 	}
 	peers := GlobalSceneHub.ListOtherSessions(mapID, charID)
@@ -917,11 +912,27 @@ func broadcastPlayerCombatFlag(charID int32, inBattle bool) {
 		return
 	}
 	pkt := newPlayerStatusFlagsPacket(charID, computeScenePlayerFlags(charID, inBattle, spectating))
+	frame, err := protocol.EncodeFrame(pkt)
+	if err != nil {
+		return
+	}
 	for _, peer := range peers {
 		if !peer.isClosed() {
-			_ = peer.SendPacket(pkt)
+			_ = peer.sendEncodedFrame(frame)
 		}
 	}
+}
+
+// broadcastPlayerCombatFlag 在玩家进出战斗时向同地图其他玩家同步头顶双剑闪烁状态
+func broadcastPlayerCombatFlag(charID int32, inBattle bool) {
+	if charID <= 0 {
+		return
+	}
+	mapID, spectating, changed := GlobalSceneHub.UpdateInBattle(charID, inBattle)
+	if !changed {
+		return
+	}
+	broadcastSceneStatusFlags(charID, mapID, inBattle, spectating)
 }
 
 // broadcastPlayerSpectateFlag 在玩家进出观战时向同地图其他玩家同步头顶眼睛图标状态
@@ -930,19 +941,10 @@ func broadcastPlayerSpectateFlag(charID int32, spectating bool) {
 		return
 	}
 	mapID, inBattle, changed := GlobalSceneHub.UpdateSpectating(charID, spectating)
-	if !changed || mapID <= 0 {
+	if !changed {
 		return
 	}
-	peers := GlobalSceneHub.ListOtherSessions(mapID, charID)
-	if len(peers) == 0 {
-		return
-	}
-	pkt := newPlayerStatusFlagsPacket(charID, computeScenePlayerFlags(charID, inBattle, spectating))
-	for _, peer := range peers {
-		if !peer.isClosed() {
-			_ = peer.SendPacket(pkt)
-		}
-	}
+	broadcastSceneStatusFlags(charID, mapID, inBattle, spectating)
 }
 
 // syncSceneRealmBadge 实力徽章变更时向同图其他玩家广播属性 39

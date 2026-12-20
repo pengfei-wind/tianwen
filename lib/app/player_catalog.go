@@ -428,26 +428,7 @@ func resolveBattleSpriteID(spriteID int32, weaponClass, sectCode int8) int32 {
 
 // sectCodeToName 门派编码转中文名
 func sectCodeToName(sectCode int8) string {
-	switch sectCode {
-	case SectWushuang:
-		return "无双"
-	case SectYingwu:
-		return "影舞"
-	case SectBiyun:
-		return "碧云"
-	case SectShushan:
-		return "蜀山"
-	case SectKunlun:
-		return "昆仑"
-	case SectPenglai:
-		return "蓬莱"
-	case SectXinghun:
-		return "星魂"
-	case SectTianxuan:
-		return "天玄"
-	default:
-		return ""
-	}
+	return config.SectShortName(sectCode)
 }
 
 // resolveNormalAttackVisuals 读取门派或持弓普通攻击动作配置

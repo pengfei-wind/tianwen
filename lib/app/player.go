@@ -266,6 +266,16 @@ func FormatVipLabel(v int8) string {
 	return fmt.Sprintf("V%d", clamped)
 }
 
+// VipPrivilegeState 记录账号角色在 VIP 特权面板中的每日配额与离线补偿状态
+type VipPrivilegeState struct {
+	TrumpetDate           string `json:"trumpet_date,omitempty"`
+	TrumpetUsed           int32  `json:"trumpet_used,omitempty"`
+	WelfareDate           string `json:"welfare_date,omitempty"`
+	TongbaoDate           string `json:"tongbao_date,omitempty"`
+	OfflinePendingMinutes int32  `json:"offline_pending_minutes,omitempty"`
+	LastOfflineCalcAt     int64  `json:"last_offline_calc_at,omitempty"`
+}
+
 // Player 玩家角色数据
 type Player struct {
 	mu sync.RWMutex `json:"-"`
@@ -348,6 +358,7 @@ type Player struct {
 	PK              PKSystem
 	Team            TeamInfo
 	Social          SocialInfo
+	VipPrivilege    VipPrivilegeState `json:"vip_privilege,omitempty"`
 
 	State BattleState `json:"-"`
 

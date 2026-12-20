@@ -409,6 +409,25 @@ func collectCraftedFeatherNonZeroStats(stats CraftedFeatherStats) []featherStatD
 	return out
 }
 
+// CollectCraftedFeatherQualStats 返回成品羽毛规格中可鉴定的基础属性列表
+func CollectCraftedFeatherQualStats(spec *CraftedFeatherSpec) []QualStatOption {
+	if spec == nil {
+		return make([]QualStatOption, 0)
+	}
+	descs := collectCraftedFeatherNonZeroStats(CraftedFeatherStats{
+		PhysAtk: spec.PhysAtk,
+		MagAtk:  spec.MagAtk,
+		PhysDef: spec.PhysDef,
+		MagDef:  spec.MagDef,
+		MaxHP:   spec.MaxHP,
+	})
+	out := make([]QualStatOption, 0, len(descs))
+	for _, d := range descs {
+		out = append(out, QualStatOption{Key: d.key, Name: d.name})
+	}
+	return out
+}
+
 // RollCraftedFeatherQualifications 按装备资质规则为成品羽毛非零属性生成同档位资质词条
 func RollCraftedFeatherQualifications(spec *CraftedFeatherSpec, qualityTier int8, r *rand.Rand) []QualificationEntry {
 	if spec == nil {

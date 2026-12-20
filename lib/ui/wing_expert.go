@@ -34,7 +34,7 @@ func wingExpertRel(id int32) int8 {
 
 // IsWingExpertFormResource 判断资源编号是否属于羽翼专家面板（Form 189）
 func IsWingExpertFormResource(resourceID int32) bool {
-	return resourceID == WingExpertFormID || (resourceID >= WingExpertFormBase && resourceID < WingExpertFormBase+1000)
+	return IsFormResource(resourceID, WingExpertFormID, WingExpertFormBase)
 }
 
 // BuildWingExpertUI 构建 Form 189 羽翼专家界面布局（放入槽与背包网格在上方，操作按钮在背包下方）

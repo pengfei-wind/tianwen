@@ -43,11 +43,6 @@ func (s *GameSession) closeWingReforgePage() {
 	s.sendUIFormClose(ui.WingReforgeFormID)
 }
 
-func (s *GameSession) sendWingReforgeNotice(msg string) {
-	s.SendSystemNotice(msg)
-	s.SendFloatingNotice(msg)
-}
-
 func (s *GameSession) findSelectedWingReforgeItem() (*Item, bool) {
 	if s == nil || s.player == nil || s.wingReforgeUI.targetID <= 0 {
 		return nil, false
@@ -66,11 +61,7 @@ func (s *GameSession) sendWingWutongCrystalDetail() {
 		return
 	}
 	owned := s.player.CountWingWutongCrystals()
-	resPkt := protocol.NewPacket(protocol.OpItemDetail)
-	resPkt.AddByte(1)
-	resPkt.AddInt(config.WingWutongCrystalID)
-	resPkt.AddString(config.FormatWingWutongCrystalDetailDescription(owned))
-	_ = s.SendPacket(resPkt)
+	s.sendItemDetailPacket(config.WingWutongCrystalID, config.FormatWingWutongCrystalDetailDescription(owned))
 }
 
 func (s *GameSession) refreshWingReforgeInPlace() {
@@ -165,7 +156,7 @@ func (s *GameSession) handleWingReforgeUIForm(pkt *protocol.Packet, subCmd, reso
 	case ui.WingReforgeBtnInspect:
 		selected, _ := s.findSelectedWingReforgeItem()
 		if selected == nil {
-			s.sendWingReforgeNotice("请先放入羽翼装备再查看属性")
+			s.SendNotice("请先放入羽翼装备再查看属性")
 			s.refreshWingReforgeInPlace()
 			return
 		}
@@ -182,7 +173,7 @@ func (s *GameSession) handleWingReforgeBagClick(pkt *protocol.Packet, extra int3
 	grid := s.buildForgeBagGridCells()
 	selected := s.resolveEquipAppendBagItem(pkt, extra, grid)
 	if selected == nil {
-		s.sendWingReforgeNotice("该格子为空")
+		s.SendNotice("该格子为空")
 		s.refreshWingReforgeInPlace()
 		return
 	}
@@ -200,7 +191,7 @@ func (s *GameSession) handleWingReforgeBagClick(pkt *protocol.Packet, extra int3
 	}
 
 	if !selected.IsWing() {
-		s.sendWingReforgeNotice("请放入羽翼装备进行洗练")
+		s.SendNotice("请放入羽翼装备进行洗练")
 		s.refreshWingReforgeInPlace()
 		return
 	}
@@ -213,7 +204,7 @@ func (s *GameSession) handleWingReforgeWingSlotClick(pkt *protocol.Packet) {
 	selected, _ := s.findSelectedWingReforgeItem()
 	if selected == nil {
 		s.wingReforgeUI.targetID = 0
-		s.sendWingReforgeNotice("请先在下方背包放入羽翼装备")
+		s.SendNotice("请先在下方背包放入羽翼装备")
 		s.refreshWingReforgeInPlace()
 		return
 	}
@@ -242,14 +233,14 @@ func (s *GameSession) doWingReforge() {
 	selected, _ := s.findSelectedWingReforgeItem()
 	if selected == nil {
 		s.wingReforgeUI.targetID = 0
-		s.sendWingReforgeNotice("请先放入羽翼装备进行洗练")
+		s.SendNotice("请先放入羽翼装备进行洗练")
 		s.refreshWingReforgeInPlace()
 		return
 	}
 
 	res, err := s.player.ReforgeWingBonusPoints(selected.InstanceID)
 	if err != nil {
-		s.sendWingReforgeNotice(err.Error())
+		s.SendNotice(err.Error())
 		s.refreshWingReforgeInPlace()
 		return
 	}
@@ -286,9 +277,9 @@ func (s *GameSession) doWingReforge() {
 		Agility:   res.NewBonus.Agility,
 	}
 	if lines := bp.FormatDetailLines(); len(lines) > 0 {
-		s.sendWingReforgeNotice(fmt.Sprintf("洗练成功！【%s】获得附加属性：%s（消耗 %sx1）", res.Item.Name, strings.Join(lines, "、"), config.WingWutongCrystalName))
+		s.SendNotice(fmt.Sprintf("洗练成功！【%s】获得附加属性：%s（消耗 %sx1）", res.Item.Name, strings.Join(lines, "、"), config.WingWutongCrystalName))
 	} else {
-		s.sendWingReforgeNotice(fmt.Sprintf("洗练完成！【%s】本次未附加属性（消耗 %sx1）", res.Item.Name, config.WingWutongCrystalName))
+		s.SendNotice(fmt.Sprintf("洗练完成！【%s】本次未附加属性（消耗 %sx1）", res.Item.Name, config.WingWutongCrystalName))
 	}
 	s.refreshWingReforgeInPlace()
 }

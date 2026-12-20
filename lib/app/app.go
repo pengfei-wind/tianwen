@@ -51,12 +51,25 @@ func (r *Runtime) SetStore(s storage.Store) {
 	}
 	r.mu.Lock()
 	r.Store = s
+	if r == DefaultRuntime {
+		GlobalStore = s
+	}
 	r.mu.Unlock()
 
 	if r == DefaultRuntime {
-		GlobalStore = s
 		user.SetDefaultStore(s)
 	}
+}
+
+// getGlobalStore 线程安全读取默认运行时的全局存储引用
+func getGlobalStore() storage.Store {
+	DefaultRuntime.mu.RLock()
+	store := DefaultRuntime.Store
+	if store == nil {
+		store = GlobalStore
+	}
+	DefaultRuntime.mu.RUnlock()
+	return store
 }
 
 // ResetHubs 清空场景、切磋、组队与聊天物品链接缓存
@@ -271,6 +284,7 @@ func StartCommunicationServers(httpAddr, tcpAddr string) (*http.Server, net.List
 
 	log.Printf("[tcp %s] 已启动", tcpAddr)
 	go func() {
+		backoff := 5 * time.Millisecond
 		for {
 			conn, err := tcpLn.Accept()
 			if err != nil {
@@ -278,8 +292,13 @@ func StartCommunicationServers(httpAddr, tcpAddr string) (*http.Server, net.List
 					return
 				}
 				log.Printf("[tcp %s] accept 失败: %v", tcpAddr, err)
+				time.Sleep(backoff)
+				if backoff < 500*time.Millisecond {
+					backoff *= 2
+				}
 				continue
 			}
+			backoff = 5 * time.Millisecond
 			go handleTCPConn(conn)
 		}
 	}()

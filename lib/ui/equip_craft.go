@@ -51,7 +51,7 @@ func equipCraftRel(id int32) int8 {
 
 // IsEquipCraftFormResource 判断资源编号是否属于装备锻造大师面板（Form 192）
 func IsEquipCraftFormResource(resourceID int32) bool {
-	return resourceID == EquipCraftFormID || (resourceID >= EquipCraftFormBase && resourceID < EquipCraftFormBase+1000)
+	return IsFormResource(resourceID, EquipCraftFormID, EquipCraftFormBase)
 }
 
 // BuildEquipCraftUI 构建 Form 192 配方列表界面布局（仅部位页签与绿色配方名列表）

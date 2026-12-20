@@ -94,7 +94,7 @@ type MohunOrbDTO struct {
 
 // MohunEquippedSlotDTO 魔魂佩戴槽位状态
 type MohunEquippedSlotDTO struct {
-	SlotIndex int   `json:"slot_index"`
+	SlotIndex int         `json:"slot_index"`
 	Orb       MohunOrbDTO `json:"orb"`
 }
 
@@ -559,8 +559,9 @@ func (s *Server) handleManageCharacterMohun(w http.ResponseWriter, r *http.Reque
 				return
 			}
 			newCap := (1 + int(ec)) * app.MohunBagCols
-			if len(ms.Bag) > newCap {
-				WriteError(w, http.StatusBadRequest, "mohun_bag_shrink_conflict", fmt.Sprintf("背包当前已有 %d 颗魔魂，超出目标容量 %d 格", len(ms.Bag), newCap))
+			usedSlots := p.MohunUsedBagSlots()
+			if usedSlots > newCap {
+				WriteError(w, http.StatusBadRequest, "mohun_bag_shrink_conflict", fmt.Sprintf("背包当前已占用 %d 格，超出目标容量 %d 格", usedSlots, newCap))
 				return
 			}
 			ms.ExpandCount = ec

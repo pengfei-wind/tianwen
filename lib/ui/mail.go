@@ -89,9 +89,9 @@ const (
 	MailClaimAllPageSize        = 7
 	MailInboxRowClickBase       = 20
 
-	mailButtonTableFlag   int32 = 1
-	mailTextModeFree      byte  = 4
-	mailTextModeNumeric   byte  = 8
+	mailButtonTableFlag   = ButtonTableFlag
+	mailTextModeFree      = TextModeFree
+	mailTextModeNumeric   = TextModeNumeric
 	mailSendWidgetCount   byte  = 14
 	mailAttachWidgetCount byte  = 7
 )
@@ -110,12 +110,12 @@ func mailClaimAllRel(id int32) int8 {
 
 // IsMailSendFormResource 判断资源编号是否属于发信窗体（Form 235）
 func IsMailSendFormResource(resourceID int32) bool {
-	return resourceID == MailSendFormID || (resourceID >= MailSendFormBase && resourceID < MailSendFormBase+1000)
+	return IsFormResource(resourceID, MailSendFormID, MailSendFormBase)
 }
 
 // IsMailInboxFormResource 判断资源编号是否属于收信窗体（Form 237）
 func IsMailInboxFormResource(resourceID int32) bool {
-	return resourceID == MailInboxFormID || (resourceID >= MailInboxFormBase && resourceID < MailInboxFormBase+1000)
+	return IsFormResource(resourceID, MailInboxFormID, MailInboxFormBase)
 }
 
 // IsMailClaimAllFormResource 判断资源编号是否属于全部提取确认窗体（Form 301），排除 301096/301097/301098 快捷指令

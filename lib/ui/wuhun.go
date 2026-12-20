@@ -57,7 +57,7 @@ func wuhunRel(id int32) int8 {
 
 // IsWuhunFormResource 判断资源编号是否属于武魂窗体（Form 365）
 func IsWuhunFormResource(resourceID int32) bool {
-	return resourceID == WuhunFormID || (resourceID >= WuhunFormBase && resourceID < WuhunFormBase+1000)
+	return IsFormResource(resourceID, WuhunFormID, WuhunFormBase)
 }
 
 // BuildWuhunMainUI 构建人物武魂（Form 365）主界面布局

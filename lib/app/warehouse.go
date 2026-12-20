@@ -397,6 +397,7 @@ func (s *GameSession) OpenWarehouseMenu(npcID int32) {
 	s.equipCraftUI.pendingDialog = equipCraftDialogNone
 	s.equipAppendUI.clearPendingDialog()
 	s.forgeUI.pendingDialog = forgeDialogNone
+	s.vipUI.pendingDialog = vipDialogNone
 	s.clearSilverFallbackConfirm()
 	s.warehouseUI.menuOpen = true
 	s.warehouseUI.npcID = npcID
@@ -456,15 +457,7 @@ func (s *GameSession) openNativeWarehouseForm() {
 	}
 	storage := s.player.EnsureStorage()
 
-	openPkt := protocol.NewPacket(protocol.OpCameraAnchor)
-	openPkt.AddInt(0)
-	openPkt.AddInt(0)
-	openPkt.AddShort(0)
-	openPkt.AddShort(0)
-	openPkt.AddShort(0)
-	openPkt.AddInt(warehouseFormID)
-	openPkt.AddShort(warehouseOpenSubCmd)
-	_ = s.SendPacket(openPkt)
+	s.sendOpenNativeFormPacket(warehouseFormID, 0, warehouseOpenSubCmd)
 
 	s.sendWarehouseMetaPacket()
 	s.sendWarehouseWealthSync()

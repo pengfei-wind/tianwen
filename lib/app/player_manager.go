@@ -41,34 +41,8 @@ var OnlinePlayers = &PlayerManager{
 	sessions: make(map[int64]*GameSession),
 }
 
-// OnPlayerLogin 登记在线角色，若同账号已有旧连接则断开旧连接
-func (pm *PlayerManager) OnPlayerLogin(accountID int64, newPlayer *Player) {
-	pm.mu.Lock()
-	defer pm.mu.Unlock()
-
-	if oldPlayer, exists := pm.players[accountID]; exists && oldPlayer != nil {
-		if oldPlayer.Conn != nil {
-			log.Printf("[player_mgr] 账号 %d 顶号，断开旧连接: %s", accountID, oldPlayer.Conn.RemoteAddr())
-			_ = oldPlayer.Conn.Close()
-		}
-	}
-
-	pm.players[accountID] = newPlayer
-	log.Printf("[player_mgr] 账号 %d 上线: %s (%s-%s Lv.%d)",
-		accountID, newPlayer.Name, newPlayer.RaceName(), newPlayer.SectName(), newPlayer.Level)
-}
-
-// OnPlayerLogout 移除账号的在线记录
-func (pm *PlayerManager) OnPlayerLogout(accountID int64) {
-	pm.mu.Lock()
-	defer pm.mu.Unlock()
-	delete(pm.players, accountID)
-	delete(pm.sessions, accountID)
-	log.Printf("[player_mgr] 账号 %d 下线", accountID)
-}
-
-// KickExistingSession 断开同账号已有会话并等待其存档结束
-func (pm *PlayerManager) KickExistingSession(accountID int64, current *GameSession) {
+// kickAccountSession 统一移除账号在线记录并关闭旧会话或裸连接
+func (pm *PlayerManager) kickAccountSession(accountID int64, current *GameSession, skipSave bool, logReason string) {
 	if accountID <= 0 {
 		return
 	}
@@ -87,8 +61,14 @@ func (pm *PlayerManager) KickExistingSession(accountID int64, current *GameSessi
 	pm.mu.Unlock()
 
 	if oldSession != nil && oldSession != current {
-		log.Printf("[player_mgr] 账号 %d 顶号，关闭旧会话", accountID)
-		oldSession.Close()
+		if logReason != "" {
+			log.Printf("[player_mgr] 账号 %d %s", accountID, logReason)
+		}
+		if skipSave {
+			oldSession.CloseWithoutSave()
+		} else {
+			oldSession.Close()
+		}
 		return
 	}
 	if oldConn != nil {
@@ -96,31 +76,14 @@ func (pm *PlayerManager) KickExistingSession(accountID int64, current *GameSessi
 	}
 }
 
+// KickExistingSession 断开同账号已有会话并等待其存档结束
+func (pm *PlayerManager) KickExistingSession(accountID int64, current *GameSession) {
+	pm.kickAccountSession(accountID, current, false, "顶号，关闭旧会话")
+}
+
 // KickExistingSessionWithoutSave 强制断开指定账号已有会话并跳过存档，避免后台覆盖后旧会话回写触发版本冲突
 func (pm *PlayerManager) KickExistingSessionWithoutSave(accountID int64) {
-	if accountID <= 0 {
-		return
-	}
-	pm.mu.Lock()
-	oldSession := pm.sessions[accountID]
-	var oldConn net.Conn
-	if oldSession != nil {
-		delete(pm.sessions, accountID)
-		delete(pm.players, accountID)
-	} else if oldPlayer, ok := pm.players[accountID]; ok && oldPlayer != nil && oldPlayer.Conn != nil {
-		oldConn = oldPlayer.Conn
-		delete(pm.players, accountID)
-	}
-	pm.mu.Unlock()
-
-	if oldSession != nil {
-		log.Printf("[player_mgr] 账号 %d 已被后台覆盖，强制关闭旧会话（跳过存档）", accountID)
-		oldSession.CloseWithoutSave()
-		return
-	}
-	if oldConn != nil {
-		_ = oldConn.Close()
-	}
+	pm.kickAccountSession(accountID, nil, true, "已被后台覆盖，强制关闭旧会话（跳过存档）")
 }
 
 // RegisterSession 登记账号对应的会话与角色
@@ -333,13 +296,10 @@ func buildOnlineSnapshot(ref onlineEntryRef) (OnlinePlayerSnapshot, bool) {
 	return snap, true
 }
 
-// OnlineCount 返回当前去重后的在线账号数量
-func (pm *PlayerManager) OnlineCount() int {
-	if pm == nil {
-		return 0
-	}
+func (pm *PlayerManager) snapshotOnlineRefs() []onlineEntryRef {
 	pm.mu.RLock()
-	refs := make([]onlineEntryRef, 0, len(pm.players))
+	defer pm.mu.RUnlock()
+	refs := make([]onlineEntryRef, 0, len(pm.players)+len(pm.sessions))
 	seen := make(map[int64]struct{}, len(pm.players)+len(pm.sessions))
 	for accID, p := range pm.players {
 		if p != nil {
@@ -356,8 +316,33 @@ func (pm *PlayerManager) OnlineCount() int {
 		}
 		refs = append(refs, onlineEntryRef{accountID: accID, session: sess})
 	}
-	pm.mu.RUnlock()
+	return refs
+}
 
+func (pm *PlayerManager) snapshotUniqueSessions() []*GameSession {
+	pm.mu.RLock()
+	defer pm.mu.RUnlock()
+	active := make([]*GameSession, 0, len(pm.sessions))
+	seen := make(map[*GameSession]struct{}, len(pm.sessions))
+	for _, sess := range pm.sessions {
+		if sess == nil {
+			continue
+		}
+		if _, dup := seen[sess]; dup {
+			continue
+		}
+		seen[sess] = struct{}{}
+		active = append(active, sess)
+	}
+	return active
+}
+
+// OnlineCount 返回当前去重后的在线账号数量
+func (pm *PlayerManager) OnlineCount() int {
+	if pm == nil {
+		return 0
+	}
+	refs := pm.snapshotOnlineRefs()
 	count := 0
 	for _, ref := range refs {
 		if ref.player != nil {
@@ -380,35 +365,7 @@ func (pm *PlayerManager) SnapshotOnlinePlayers() []OnlinePlayerSnapshot {
 	if pm == nil {
 		return out
 	}
-
-	pm.mu.RLock()
-	refs := make([]onlineEntryRef, 0, len(pm.players)+len(pm.sessions))
-	seen := make(map[int64]struct{}, len(pm.players)+len(pm.sessions))
-	for accID, p := range pm.players {
-		if p != nil {
-			seen[accID] = struct{}{}
-			refs = append(refs, onlineEntryRef{
-				accountID: accID,
-				player:    p,
-				session:   pm.sessions[accID],
-			})
-		}
-	}
-	for accID, sess := range pm.sessions {
-		if sess == nil {
-			continue
-		}
-		if _, ok := seen[accID]; ok {
-			continue
-		}
-		refs = append(refs, onlineEntryRef{
-			accountID: accID,
-			session:   sess,
-		})
-	}
-	pm.mu.RUnlock()
-
-	for _, ref := range refs {
+	for _, ref := range pm.snapshotOnlineRefs() {
 		if snap, ok := buildOnlineSnapshot(ref); ok {
 			out = append(out, snap)
 		}
@@ -471,27 +428,30 @@ func (pm *PlayerManager) BroadcastNotice(message, mode string) int {
 		sendMode = "trumpet"
 	}
 
-	pm.mu.RLock()
-	active := make([]*GameSession, 0, len(pm.sessions))
-	seen := make(map[*GameSession]struct{}, len(pm.sessions))
-	for _, sess := range pm.sessions {
-		if sess == nil {
-			continue
-		}
-		if _, dup := seen[sess]; dup {
-			continue
-		}
-		seen[sess] = struct{}{}
-		active = append(active, sess)
-	}
-	pm.mu.RUnlock()
-
 	delivered := 0
-	for _, sess := range active {
+	for _, sess := range pm.snapshotUniqueSessions() {
 		if sess.closed.Load() {
 			continue
 		}
 		sess.SendConfiguredNotice(msg, sendMode)
+		delivered++
+	}
+	return delivered
+}
+
+// BroadcastPlayerTrumpet 向所有在线会话发送带 VIP 图标的玩家千里传音（顶部滚动条 + 综合频道）
+func (pm *PlayerManager) BroadcastPlayerTrumpet(sender string, vipLevel int8, message string) int {
+	msg := strings.TrimSpace(message)
+	if pm == nil || msg == "" {
+		return 0
+	}
+
+	delivered := 0
+	for _, sess := range pm.snapshotUniqueSessions() {
+		if sess.closed.Load() {
+			continue
+		}
+		sess.SendPlayerTrumpetNotice(sender, vipLevel, msg)
 		delivered++
 	}
 	return delivered

@@ -83,6 +83,7 @@ func (s *GameSession) OpenMaterialSynthMenu(npcID int32) {
 	s.equipCraftUI.pendingDialog = equipCraftDialogNone
 	s.equipAppendUI.clearPendingDialog()
 	s.forgeUI.pendingDialog = forgeDialogNone
+	s.vipUI.pendingDialog = vipDialogNone
 	s.clearSilverFallbackConfirm()
 	s.synthUI.pendingDialog = synthDialogMain
 	s.synthUI.pendingNPCID = npcID
@@ -149,15 +150,7 @@ func (s *GameSession) handleMaterialSynthDialog(idxTask int8, _ string) {
 
 // sendOpenMaterialSynthForm 下发 OpCode 1010 SubCmd 186 打开 Form 51 合成/分解界面
 func (s *GameSession) sendOpenMaterialSynthForm(mode int16) {
-	pkt := protocol.NewPacket(protocol.OpCameraAnchor)
-	pkt.AddInt(0)
-	pkt.AddInt(0)
-	pkt.AddShort(0)
-	pkt.AddShort(mode)
-	pkt.AddShort(0)
-	pkt.AddInt(materialSynthFormID)
-	pkt.AddShort(materialSynthOpenSubCmd)
-	_ = s.SendPacket(pkt)
+	s.sendOpenNativeFormPacket(materialSynthFormID, mode, materialSynthOpenSubCmd)
 }
 
 // sendSynthPacket 下发 OpCode 1520 单字节控制包（客户端按 TagByte 解析）

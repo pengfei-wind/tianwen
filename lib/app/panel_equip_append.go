@@ -113,11 +113,6 @@ func (s *GameSession) findSelectedEquipAppendItem() *Item {
 	return it
 }
 
-func (s *GameSession) sendEquipAppendNotice(msg string) {
-	s.SendSystemNotice(msg)
-	s.SendFloatingNotice(msg)
-}
-
 func (s *GameSession) closeEquipAppendPage() {
 	if s.equipAppendUI.selectOpen {
 		s.sendUIFormClose(ui.EquipAppendSelectFormID)
@@ -132,11 +127,7 @@ func (s *GameSession) sendFireEssenceTemplateDetail(tpl *config.MaterialTemplate
 		return
 	}
 	desc := fmt.Sprintf("*9%s\n*0%s", tpl.Name, tpl.Description)
-	resPkt := protocol.NewPacket(protocol.OpItemDetail)
-	resPkt.AddByte(1)
-	resPkt.AddInt(tpl.TemplateID)
-	resPkt.AddString(desc)
-	_ = s.SendPacket(resPkt)
+	s.sendItemDetailPacket(tpl.TemplateID, desc)
 }
 
 func (s *GameSession) refreshEquipAppendInPlace() {
@@ -243,27 +234,7 @@ func (s *GameSession) refreshEquipAppendInPlace() {
 }
 
 func (s *GameSession) renderEquipAppendBagCells() string {
-	grid := s.buildForgeBagGridCells()
-	cells := make([]string, len(grid))
-	for i, it := range grid {
-		if it == nil {
-			cells[i] = "&"
-			continue
-		}
-		cProto := it.TemplateID
-		if it.Type == ItemTypeEquip || it.Slot != EquipSlotNone {
-			it.SyncMetaFromTemplate()
-			cProto = config.ClientPrototypeID(it.TemplateID, it.Quality)
-		} else if !config.IsCraftedFeatherTemplateID(it.TemplateID) && !config.IsFeatherTemplateID(it.TemplateID) {
-			cProto = config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(it.TemplateID))
-		}
-		badge := int32(0)
-		if it.Count > 1 {
-			badge = it.Count
-		}
-		cells[i] = fmt.Sprintf("#%d@%d@1@%d", uint32(cProto), badge, it.InstanceID)
-	}
-	return strings.Join(cells, "_@")
+	return formatInventoryGridCells(s.buildForgeBagGridCells(), 1)
 }
 
 func (s *GameSession) handleEquipAppendUIForm(pkt *protocol.Packet, subCmd, resourceID, extra int32) {
@@ -301,7 +272,7 @@ func (s *GameSession) handleEquipAppendUIForm(pkt *protocol.Packet, subCmd, reso
 		s.clearSilverFallbackConfirm()
 		selected := s.findSelectedEquipAppendItem()
 		if selected == nil {
-			s.sendEquipAppendNotice(s.emptyEquipAppendTargetNotice())
+			s.SendNotice(s.emptyEquipAppendTargetNotice())
 			s.refreshEquipAppendInPlace()
 			return
 		}
@@ -317,25 +288,7 @@ func (s *GameSession) handleEquipAppendUIForm(pkt *protocol.Packet, subCmd, reso
 }
 
 func (s *GameSession) resolveEquipAppendBagItem(pkt *protocol.Packet, extra int32, grid []*Item) *Item {
-	var selected *Item
-	if len(pkt.Elements) >= 9 {
-		if cellVal, ok := pkt.GetInteger(8); ok {
-			idx := int(cellVal)
-			if idx >= 0 && idx < len(grid) {
-				selected = grid[idx]
-			}
-		}
-	}
-	if selected == nil && len(pkt.Elements) >= 4 {
-		if idVal, ok := pkt.GetInteger(3); ok && idVal > 0 {
-			if it, _, found := s.player.FindBagItem(idVal); found {
-				selected = it
-			}
-		}
-	}
-	if selected == nil && len(pkt.Elements) < 9 && extra >= 0 && int(extra) < len(grid) {
-		selected = grid[int(extra)]
-	}
+	selected, _ := resolveBagGridClick(pkt, extra, grid, s.player.FindBagItem)
 	return selected
 }
 
@@ -343,7 +296,7 @@ func (s *GameSession) handleEquipAppendBagClick(pkt *protocol.Packet, extra int3
 	grid := s.buildForgeBagGridCells()
 	selected := s.resolveEquipAppendBagItem(pkt, extra, grid)
 	if selected == nil {
-		s.sendEquipAppendNotice("该格子为空")
+		s.SendNotice("该格子为空")
 		s.refreshEquipAppendInPlace()
 		return
 	}
@@ -363,33 +316,33 @@ func (s *GameSession) handleEquipAppendBagClick(pkt *protocol.Packet, extra int3
 
 	if s.equipAppendUI.wingMode {
 		if !selected.CanWingAppend() {
-			s.sendEquipAppendNotice("只能放入可追加的羽翼")
+			s.SendNotice("只能放入可追加的羽翼")
 			s.refreshEquipAppendInPlace()
 			return
 		}
 		if len(selected.AvailableWingAppendStats()) == 0 {
-			s.sendEquipAppendNotice("该羽翼没有可追加的属性")
+			s.SendNotice("该羽翼没有可追加的属性")
 			s.refreshEquipAppendInPlace()
 			return
 		}
 	} else {
 		if selected.Type != ItemTypeEquip && selected.Slot == EquipSlotNone {
-			s.sendEquipAppendNotice("只能放入可追加的装备（不含羽翼）")
+			s.SendNotice("只能放入可追加的装备（不含羽翼）")
 			s.refreshEquipAppendInPlace()
 			return
 		}
 		if selected.IsWing() {
-			s.sendEquipAppendNotice("羽翼类装备无法进行装备追加，请前往羽翼专家处进行羽翼追加")
+			s.SendNotice("羽翼类装备无法进行装备追加，请前往羽翼专家处进行羽翼追加")
 			s.refreshEquipAppendInPlace()
 			return
 		}
 		if !selected.CanAppend() {
-			s.sendEquipAppendNotice("只能放入可追加的装备（不含羽翼）")
+			s.SendNotice("只能放入可追加的装备（不含羽翼）")
 			s.refreshEquipAppendInPlace()
 			return
 		}
 		if len(selected.AvailableAppendStats()) == 0 {
-			s.sendEquipAppendNotice("该装备没有可追加的基础属性")
+			s.SendNotice("该装备没有可追加的基础属性")
 			s.refreshEquipAppendInPlace()
 			return
 		}
@@ -405,7 +358,7 @@ func (s *GameSession) handleEquipAppendEquipSlotClick(pkt *protocol.Packet, extr
 	if selected == nil {
 		s.equipAppendUI.targetID = 0
 		s.equipAppendUI.clearPendingDialog()
-		s.sendEquipAppendNotice(s.emptyEquipAppendTargetNotice())
+		s.SendNotice(s.emptyEquipAppendTargetNotice())
 		s.refreshEquipAppendInPlace()
 		return
 	}
@@ -471,12 +424,7 @@ func (s *GameSession) handleEquipAppendFireSlotClick() {
 }
 
 func (s *GameSession) clearOtherNPCPendingDialogs() {
-	s.forgeUI.pendingDialog = forgeDialogNone
-	s.wingExpertUI.pendingDialog = wingExpertDialogNone
-	s.equipCraftUI.pendingDialog = equipCraftDialogNone
-	s.synthUI.pendingDialog = synthDialogNone
-	s.warehouseUI.reset()
-	s.yunyouUI.reset()
+	s.clearAllPendingNPCDialogsExcept(true)
 }
 
 func (s *GameSession) ensureEquipAppendSelectFormOpen() {
@@ -530,7 +478,7 @@ func (s *GameSession) abortEquipAppendAttrDialog(msg string, clearTarget bool) {
 		s.equipAppendUI.clearPendingDialog()
 		s.refreshEquipAppendInPlace()
 	}
-	s.sendEquipAppendNotice(msg)
+	s.SendNotice(msg)
 }
 
 func (s *GameSession) openEquipAppendAttrDialog() {
@@ -800,11 +748,11 @@ func (s *GameSession) executeEquipAppend(targetID int64, statKey string, allowSi
 		if it, _, ok := s.player.FindBagItem(targetID); ok && it != nil && s.canItemAppendInCurrentMode(it) {
 			s.equipAppendUI.targetID = targetID
 			s.openEquipAppendAttrDialog()
-			s.sendEquipAppendNotice(err.Error())
+			s.SendNotice(err.Error())
 			return
 		}
 		s.closeEquipAppendSelectForm()
-		s.sendEquipAppendNotice(err.Error())
+		s.SendNotice(err.Error())
 		return
 	}
 
@@ -848,9 +796,9 @@ func (s *GameSession) executeEquipAppend(targetID int64, statKey string, allowSi
 	if res.Item != nil && (res.Item.AppendLevel < config.MaxEquipmentAppendLevel || len(s.availableAppendStatsInCurrentMode(res.Item)) > 1) {
 		s.equipAppendUI.targetID = res.Item.InstanceID
 		s.openEquipAppendAttrDialog()
-		s.sendEquipAppendNotice(noticeMsg)
+		s.SendNotice(noticeMsg)
 		return
 	}
 	s.closeEquipAppendSelectForm()
-	s.sendEquipAppendNotice(noticeMsg)
+	s.SendNotice(noticeMsg)
 }

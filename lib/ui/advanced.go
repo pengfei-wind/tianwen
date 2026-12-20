@@ -38,7 +38,7 @@ func advancedRel(id int32) int8 {
 
 // IsAdvancedFormResource 判断资源编号是否属于人物高级窗体（Form 180）
 func IsAdvancedFormResource(resourceID int32) bool {
-	return resourceID == AdvancedFormID || (resourceID >= AdvancedFormBase && resourceID < AdvancedFormBase+1000)
+	return IsFormResource(resourceID, AdvancedFormID, AdvancedFormBase)
 }
 
 // BuildAdvancedPanelUI 构建人物高级与货币界面（Form 180）布局

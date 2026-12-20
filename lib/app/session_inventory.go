@@ -64,7 +64,7 @@ func (s *GameSession) buildItemSyncPacket(subCmd int8, item *Item, slot int8, gr
 		}
 		shortDur = int16(cnt)
 		shortMaxDur = int16(maxStack)
-		protoID = config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(item.TemplateID))
+		protoID = config.NormalizeItemTemplateID(item.TemplateID)
 		ucMonopoly = itemMonopolySkipAutoSell
 		if maxStack > 1 {
 			ucMonopoly |= itemMonopolyStackable
@@ -212,11 +212,7 @@ func (s *GameSession) handleItemDetail(pkt *protocol.Packet) {
 
 	protoID, desc := resolveItemDetail(player, itemID)
 
-	resPkt := protocol.NewPacket(protocol.OpItemDetail)
-	resPkt.AddByte(1)
-	resPkt.AddInt(protoID)
-	resPkt.AddString(desc)
-	_ = s.SendPacket(resPkt)
+	s.sendItemDetailPacket(protoID, desc)
 }
 
 func resolveItemDetail(viewer *Player, itemID int32) (int32, string) {
@@ -336,10 +332,7 @@ func (s *GameSession) handleInventoryAction(pkt *protocol.Packet) {
 		if res.OK {
 			if res.Merged {
 				if res.RemovedID > 0 {
-					rmPkt := protocol.NewPacket(protocol.OpInventoryAction)
-					rmPkt.AddShort(3)
-					rmPkt.AddInt(int32(res.RemovedID))
-					_ = s.SendPacket(rmPkt)
+					s.sendInventoryRemovePacket(res.RemovedID)
 				}
 				for _, entry := range res.Updated {
 					if entry.Item != nil {
@@ -499,14 +492,6 @@ func (s *GameSession) handleInventoryAction(pkt *protocol.Packet) {
 	}
 }
 
-func (s *GameSession) sendInlayNotice(msg string) {
-	if s == nil || msg == "" {
-		return
-	}
-	s.SendSystemNotice(msg)
-	s.SendFloatingNotice(msg)
-}
-
 // handleOpenInlayPanel 打开宝石或羽毛镶嵌面板（1009 SubCmd 73）
 func (s *GameSession) handleOpenInlayPanel(equipInstanceID int64) {
 	if s.player == nil {
@@ -514,13 +499,13 @@ func (s *GameSession) handleOpenInlayPanel(equipInstanceID int64) {
 	}
 	equip, _, _, ok := s.player.FindEquipmentByInstanceID(equipInstanceID)
 	if !ok || equip == nil {
-		s.sendInlayNotice("该物品无法进行镶嵌")
+		s.SendNotice("该物品无法进行镶嵌")
 		return
 	}
 	equip.SyncMetaFromTemplate()
 	normalizeItemLegacyGems(equip)
 	if !equip.IsWing() && equip.SocketCount <= 0 {
-		s.sendInlayNotice(fmt.Sprintf("【%s】尚未开启凹槽，请先前往长安天工铸造师处开启凹槽", equip.Name))
+		s.SendNotice(fmt.Sprintf("【%s】尚未开启凹槽，请先前往长安天工铸造师处开启凹槽", equip.Name))
 		return
 	}
 
@@ -640,7 +625,7 @@ func (s *GameSession) handleNativeInlayGem(equipID, gemID int64, slotIdx int8) {
 	}
 	equip, isEq, usedSlot, gemTpl, gemRemoved, removedGemID, err := s.player.InlayGemToSlot(equipID, gemID, slotIdx)
 	if err != nil {
-		s.sendInlayNotice(err.Error())
+		s.SendNotice(err.Error())
 		if cur, _, _, ok := s.player.FindEquipmentByInstanceID(equipID); ok && cur != nil && cur.SocketCount > 0 {
 			s.sendInlayPanelData(cur)
 		}
@@ -651,10 +636,7 @@ func (s *GameSession) handleNativeInlayGem(equipID, gemID int64, slotIdx int8) {
 		if s.forgeUI.gemID == removedGemID || int32(s.forgeUI.gemID) == int32(removedGemID) {
 			s.forgeUI.gemID = 0
 		}
-		ackPkt := protocol.NewPacket(protocol.OpInventoryAction)
-		ackPkt.AddShort(3)
-		ackPkt.AddInt(int32(removedGemID))
-		_ = s.SendPacket(ackPkt)
+		s.sendInventoryRemovePacket(removedGemID)
 	} else if remGem, remSlot, ok := s.player.FindBagItem(gemID); ok && remGem != nil {
 		gridSlot := remSlot - 1
 		if gridSlot < 0 {
@@ -673,7 +655,7 @@ func (s *GameSession) handleNativeInlayGem(equipID, gemID int64, slotIdx int8) {
 	s.SyncVitals()
 	_ = s.SavePlayer()
 	s.sendInlayPanelData(equip)
-	s.sendInlayNotice(fmt.Sprintf("镶嵌成功：【%s】凹槽 %d 已镶嵌【%s】（%s +%d）", equip.Name, usedSlot, gemTpl.Name, gemTpl.StatName, gemTpl.Value))
+	s.SendNotice(fmt.Sprintf("镶嵌成功：【%s】凹槽 %d 已镶嵌【%s】（%s +%d）", equip.Name, usedSlot, gemTpl.Name, gemTpl.StatName, gemTpl.Value))
 }
 
 // handleNativeExtractGem 处理 Form 17 摘取宝石（1009 SubCmd 155）
@@ -683,7 +665,7 @@ func (s *GameSession) handleNativeExtractGem(equipID int64, slotIdx int8) {
 	}
 	equip, isEq, gemTpl, err := s.player.ExtractGemFromSlot(equipID, slotIdx)
 	if err != nil {
-		s.sendInlayNotice(err.Error())
+		s.SendNotice(err.Error())
 		return
 	}
 
@@ -706,7 +688,7 @@ func (s *GameSession) handleNativeExtractGem(equipID int64, slotIdx int8) {
 	s.SyncVitals()
 	_ = s.SavePlayer()
 	s.sendInlayPanelData(equip)
-	s.sendInlayNotice(fmt.Sprintf("摘取成功：已将【%s】凹槽 %d 的【%s】取回随身背包", equip.Name, slotIdx, gemTpl.Name))
+	s.SendNotice(fmt.Sprintf("摘取成功：已将【%s】凹槽 %d 的【%s】取回随身背包", equip.Name, slotIdx, gemTpl.Name))
 }
 
 // handleNativeWingFeatherAction 处理 Form 17 羽翼羽毛镶嵌、替换与卸下（1009 SubCmd 145）
@@ -728,7 +710,7 @@ func (s *GameSession) handleNativeWingFeatherAction(wingID, featherID int64, slo
 	if featherID == 0 {
 		extracted, isEq, err := s.player.ExtractFeatherFromWingSlot(wingID, slotIdx)
 		if err != nil {
-			s.sendInlayNotice(err.Error())
+			s.SendNotice(err.Error())
 			if cur, _, _, ok := s.player.FindEquipmentByInstanceID(wingID); ok && cur != nil && cur.IsWing() {
 				s.sendInlayPanelData(cur)
 			}
@@ -751,24 +733,21 @@ func (s *GameSession) handleNativeWingFeatherAction(wingID, featherID int64, slo
 		s.SyncVitals()
 		_ = s.SavePlayer()
 		if extracted != nil {
-			s.sendInlayNotice(fmt.Sprintf("卸下成功：已将凹槽 %d 的【%s】放回随身背包", slotIdx, extracted.Name))
+			s.SendNotice(fmt.Sprintf("卸下成功：已将凹槽 %d 的【%s】放回随身背包", slotIdx, extracted.Name))
 		}
 		return
 	}
 
 	replaced, inlaidName, isEq, err := s.player.InlayFeatherToWingSlot(wingID, featherID, slotIdx)
 	if err != nil {
-		s.sendInlayNotice(err.Error())
+		s.SendNotice(err.Error())
 		if cur, _, _, ok := s.player.FindEquipmentByInstanceID(wingID); ok && cur != nil && cur.IsWing() {
 			s.sendInlayPanelData(cur)
 		}
 		return
 	}
 
-	ackPkt := protocol.NewPacket(protocol.OpInventoryAction)
-	ackPkt.AddShort(3)
-	ackPkt.AddInt(int32(featherID))
-	_ = s.SendPacket(ackPkt)
+	s.sendInventoryRemovePacket(featherID)
 
 	if replaced != nil {
 		if _, rSlot, ok := s.player.FindBagItem(replaced.InstanceID); ok {
@@ -790,9 +769,9 @@ func (s *GameSession) handleNativeWingFeatherAction(wingID, featherID int64, slo
 	s.SyncVitals()
 	_ = s.SavePlayer()
 	if replaced != nil {
-		s.sendInlayNotice(fmt.Sprintf("替换成功：【%s】凹槽 %d 已替换为【%s】，原【%s】已放回随身背包", wingName, slotIdx, inlaidName, replaced.Name))
+		s.SendNotice(fmt.Sprintf("替换成功：【%s】凹槽 %d 已替换为【%s】，原【%s】已放回随身背包", wingName, slotIdx, inlaidName, replaced.Name))
 	} else {
-		s.sendInlayNotice(fmt.Sprintf("镶嵌成功：【%s】凹槽 %d 已镶嵌【%s】", wingName, slotIdx, inlaidName))
+		s.SendNotice(fmt.Sprintf("镶嵌成功：【%s】凹槽 %d 已镶嵌【%s】", wingName, slotIdx, inlaidName))
 	}
 }
 
@@ -902,10 +881,7 @@ func (s *GameSession) handleDropBagItem(instanceID int64) {
 		s.forgeUI.sacrificeID = 0
 	}
 
-	ackPkt := protocol.NewPacket(protocol.OpInventoryAction)
-	ackPkt.AddShort(3)
-	ackPkt.AddInt(int32(droppedItem.InstanceID))
-	_ = s.SendPacket(ackPkt)
+	s.sendInventoryRemovePacket(droppedItem.InstanceID)
 
 	_ = s.SavePlayer()
 	notice := fmt.Sprintf("已丢弃【%s】", droppedItem.Name)
@@ -1001,6 +977,11 @@ func (s *GameSession) handleTaskDialog(pkt *protocol.Packet) {
 		return
 	}
 
+	if s.vipUI.pendingDialog != vipDialogNone {
+		s.handleVipTaskDialog(int8(idxTaskVal))
+		return
+	}
+
 	if s.yunyouUI.pendingDialog != yunyouDialogNone {
 		rawInput, _ := pkt.GetString(6)
 		s.handleYunyouPotentialDialog(int8(idxTaskVal), rawInput)
@@ -1087,10 +1068,7 @@ func (s *GameSession) applyBagConsumableUse(instanceID int64, qty int32) {
 	}
 	if len(res.RemovedIDs) > 0 || len(res.UpdatedItems) > 0 {
 		for _, rmID := range res.RemovedIDs {
-			ackPkt := protocol.NewPacket(protocol.OpInventoryAction)
-			ackPkt.AddShort(3)
-			ackPkt.AddInt(int32(rmID))
-			_ = s.SendPacket(ackPkt)
+			s.sendInventoryRemovePacket(rmID)
 		}
 		for _, upd := range res.UpdatedItems {
 			if upd.Item != nil {
@@ -1098,10 +1076,7 @@ func (s *GameSession) applyBagConsumableUse(instanceID int64, qty int32) {
 			}
 		}
 	} else if res.Remaining == 0 {
-		ackPkt := protocol.NewPacket(protocol.OpInventoryAction)
-		ackPkt.AddShort(3)
-		ackPkt.AddInt(int32(res.Item.InstanceID))
-		_ = s.SendPacket(ackPkt)
+		s.sendInventoryRemovePacket(res.Item.InstanceID)
 	} else {
 		s.sendItemSyncPacket(res.Item, 0, res.GridSlot)
 	}
@@ -1192,12 +1167,7 @@ func (s *GameSession) sendBagCapacityAndWealthSync() {
 	pkt.AddInt(4)
 	pkt.AddInt(9)
 	pkt.AddInt(int32(s.player.BagExpandCode()))
-	pkt.AddInt(15)
-	pkt.AddInt(clampNonNegativeInt64ToInt32(s.player.Wealth.SilverCoins))
-	pkt.AddInt(40)
-	pkt.AddInt(clampNonNegativeInt64ToInt32(s.player.Wealth.ReserveCoins))
-	pkt.AddInt(17)
-	pkt.AddInt(clampNonNegativeInt64ToInt32(int64(s.player.Wealth.ImmortalCrystals)))
+	s.appendCurrencyAttrs(pkt)
 	_ = s.SendPacket(pkt)
 }
 
@@ -1249,10 +1219,7 @@ func (s *GameSession) handleOrganizeBag(bagTabType int8) {
 	_ = s.SavePlayer()
 
 	for _, rmID := range res.RemovedIDs {
-		rmPkt := protocol.NewPacket(protocol.OpInventoryAction)
-		rmPkt.AddShort(3)
-		rmPkt.AddInt(int32(rmID))
-		_ = s.SendPacket(rmPkt)
+		s.sendInventoryRemovePacket(rmID)
 	}
 
 	for _, entry := range res.Synced {

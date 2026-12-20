@@ -31,9 +31,9 @@ const (
 	BulkAllocActionConfirm int32 = 1
 	BulkAllocActionClear   int32 = 2
 
-	bulkAllocButtonTableFlag int32 = 1
-	bulkAllocWidgetCount     byte  = 16
-	bulkAllocNumericMode     byte  = 8
+	bulkAllocButtonTableFlag = ButtonTableFlag
+	bulkAllocWidgetCount     byte = 16
+	bulkAllocNumericMode     = TextModeNumeric
 )
 
 var bulkAllocStatLabels = [5]struct {
@@ -53,7 +53,7 @@ func bulkAllocRel(id int32) int8 {
 
 // IsBulkAllocFormResource 判断资源编号是否属于批量加点窗体（Form 377）
 func IsBulkAllocFormResource(resourceID int32) bool {
-	return resourceID == BulkAllocFormID || (resourceID >= BulkAllocFormBase && resourceID < BulkAllocFormBase+1000)
+	return IsFormResource(resourceID, BulkAllocFormID, BulkAllocFormBase)
 }
 
 // BuildBulkAllocUI 构建 Form 377 批量加点界面布局

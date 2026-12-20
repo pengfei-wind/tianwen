@@ -335,13 +335,18 @@ type SplitBagItemResult struct {
 	Created      ConsumableSlotSync
 }
 
-func cloneItemForSplit(src *Item, newInstanceID int64, count int32) *Item {
+// CloneItem 深度复制物品实例（含资质、镶嵌灵石、特技、特效与扩展字段）
+func CloneItem(src *Item, newInstanceID int64, count int32) *Item {
 	if src == nil {
 		return nil
 	}
 	dup := *src
-	dup.InstanceID = newInstanceID
-	dup.Count = count
+	if newInstanceID > 0 {
+		dup.InstanceID = newInstanceID
+	}
+	if count > 0 {
+		dup.Count = count
+	}
 	dup.MaxStack = effectiveMaxStack(src)
 
 	if len(src.Qualifications) > 0 {
@@ -383,6 +388,10 @@ func cloneItemForSplit(src *Item, newInstanceID int64, count int32) *Item {
 		dup.Ext = nil
 	}
 	return &dup
+}
+
+func cloneItemForSplit(src *Item, newInstanceID int64, count int32) *Item {
+	return CloneItem(src, newInstanceID, count)
 }
 
 // SplitBagItem 拆分随身背包或材料背包中的可堆叠物品到指定空位或首个可用空位
@@ -1209,7 +1218,7 @@ func (p *Player) CheckBagCapacityForPurchase(prototypeID int32, isGear bool, qua
 	}
 
 	const defaultMaxStack int32 = 99
-	normProto := config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(prototypeID))
+	normProto := config.NormalizeItemTemplateID(prototypeID)
 	var partialRoom int64
 	for slot := int16(1); slot <= capacity; slot++ {
 		it, exists := inv.Slots[slot]
@@ -1220,7 +1229,7 @@ func (p *Player) CheckBagCapacityForPurchase(prototypeID int32, isGear bool, qua
 		if it.Type == ItemTypeEquip || it.Slot != EquipSlotNone || it.IsBind {
 			continue
 		}
-		if config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(it.TemplateID)) != normProto {
+		if config.NormalizeItemTemplateID(it.TemplateID) != normProto {
 			continue
 		}
 		maxStack := it.MaxStack

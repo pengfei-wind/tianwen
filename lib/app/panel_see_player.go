@@ -3,7 +3,6 @@ package app
 import (
 	"fmt"
 	"strings"
-	"sync"
 
 	"tw_wind/config"
 	"tw_wind/lib/pet"
@@ -46,44 +45,30 @@ type petMountSessionState struct {
 	selectedIndex int
 }
 
-var (
-	petMountStateMu sync.Mutex
-	petMountStates  = make(map[*GameSession]petMountSessionState)
-)
-
 func (s *GameSession) getPetMountState() petMountSessionState {
 	if s == nil {
 		return petMountSessionState{}
 	}
-	petMountStateMu.Lock()
-	st := petMountStates[s]
-	petMountStateMu.Unlock()
-	return st
+	return s.petMountUI
 }
 
 func (s *GameSession) setPetMountState(st petMountSessionState) {
 	if s == nil {
 		return
 	}
-	petMountStateMu.Lock()
-	petMountStates[s] = st
-	petMountStateMu.Unlock()
+	s.petMountUI = st
 }
 
 func (s *GameSession) clearPetMountOwnState() {
 	if s == nil {
 		return
 	}
-	petMountStateMu.Lock()
-	st := petMountStates[s]
-	st.ownOpen = false
-	st.ownDetailOpen = false
-	petMountStates[s] = st
-	petMountStateMu.Unlock()
+	s.petMountUI.ownOpen = false
+	s.petMountUI.ownDetailOpen = false
 }
 
 func (s *GameSession) isPetMountOwnOpen() bool {
-	return s.getPetMountState().ownOpen
+	return s != nil && s.petMountUI.ownOpen
 }
 
 func collectPlayerMounts(p *Player) []*Mount {
@@ -825,11 +810,7 @@ func (s *GameSession) handleSeePlayerEquipTableClick(pkt *protocol.Packet, targe
 	protoID, desc := formatItemDetailSnapshot(clicked, s.player.effectiveSectCode())
 	target.Equipment.mu.RUnlock()
 
-	resPkt := protocol.NewPacket(protocol.OpItemDetail)
-	resPkt.AddByte(1)
-	resPkt.AddInt(protoID)
-	resPkt.AddString(desc)
-	_ = s.SendPacket(resPkt)
+	s.sendItemDetailPacket(protoID, desc)
 }
 
 func resolveClickedPetMountRow(pkt *protocol.Packet, extra int32) int {

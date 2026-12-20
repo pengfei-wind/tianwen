@@ -33,6 +33,9 @@ const (
 	TableCompactSlotFlag   int32 = 256 | 2048
 	TableNoGridFlag        int32 = 256
 	TableCellHighlightMask int32 = 8 | 1
+	ButtonTableFlag        int32 = 1
+	TextModeFree           byte  = 4
+	TextModeNumeric        byte  = 8
 
 	BagGridCols       = 9
 	DefaultBagRows    = 3
@@ -151,7 +154,70 @@ func CloseFormPacket(formID int32) *protocol.Packet {
 	return pkt
 }
 
-// FormAssetPacket 构造下发打包 UI 布局资产包（OpCode 1005 类型 44）
+// IsFormResource 判断资源编号是否属于指定动态窗体编号段
+func IsFormResource(resourceID, formID, formBase int32) bool {
+	return resourceID == formID || (resourceID >= formBase && resourceID < formBase+1000)
+}
+
+// FormBuilder 封装动态窗体二进制构建流程，自动维护控件计数与相对编号
+type FormBuilder struct {
+	base        int32
+	body        *bytes.Buffer
+	widgetCount byte
+}
+
+// NewFormBuilder 创建指定窗体基址的二进制布局构建器
+func NewFormBuilder(formBase int32) *FormBuilder {
+	return &FormBuilder{
+		base: formBase,
+		body: new(bytes.Buffer),
+	}
+}
+
+// Rel 计算控件相对窗体基址的单字节偏移
+func (b *FormBuilder) Rel(id int32) int8 {
+	return RelID(b.base, id)
+}
+
+// AddLabel 写入文本标签或按钮控件
+func (b *FormBuilder) AddLabel(id int32, n1, n2, n3, n4 int8, x, y, w, h int16, flags byte, text string) {
+	WriteLabel(b.body, id, n1, n2, n3, n4, x, y, w, h, flags, text)
+	b.widgetCount++
+}
+
+// AddRichText 写入多行富文本控件
+func (b *FormBuilder) AddRichText(id int32, x, y, w, h int16, flags byte, text string) {
+	WriteRichText(b.body, id, x, y, w, h, flags, text)
+	b.widgetCount++
+}
+
+// AddTable 写入网格或列表表格控件
+func (b *FormBuilder) AddTable(id int32, n1, n2, n3, n4 int8, x, y, w, h int16, cols []int16, rows []int8, flags byte) {
+	WriteTable(b.body, id, n1, n2, n3, n4, x, y, w, h, cols, rows, flags)
+	b.widgetCount++
+}
+
+// AddTextBox 写入文本输入框控件
+func (b *FormBuilder) AddTextBox(id int32, n1, n2, n3, n4 int8, x, y, w, h int16, flags, maxLen, modeFlags byte) {
+	WriteTextBox(b.body, id, n1, n2, n3, n4, x, y, w, h, flags, maxLen, modeFlags)
+	b.widgetCount++
+}
+
+// AddSoftKeys 写入标准左右底部软键标签
+func (b *FormBuilder) AddSoftKeys(leftID, rightID int32) {
+	b.AddLabel(leftID, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 0, SoftKeyY, 45, 20, FlagVisible, "")
+	b.AddLabel(rightID, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 195, SoftKeyY, 45, 20, FlagVisible, "")
+}
+
+// Build 封装窗体头并返回完整 UI 二进制字节流
+func (b *FormBuilder) Build(focusID, leftSoftID, rightSoftID int32) []byte {
+	out := new(bytes.Buffer)
+	WriteFormHeader(out, b.base, 1, FormWidth, FormHeight, b.Rel(focusID), b.Rel(leftSoftID), b.Rel(rightSoftID), ThemedCmd, b.widgetCount)
+	_, _ = out.Write(b.body.Bytes())
+	return out.Bytes()
+}
+
+// FormAssetPacket 构造下发打包 UI 布局资产包（OpCode 1407 类型 44）
 func FormAssetPacket(fileName string, uiBytes []byte) *protocol.Packet {
 	pkt := protocol.NewPacket(protocol.OpMapAssets)
 	pkt.AddByte(44)
@@ -174,12 +240,38 @@ func OpenFormPacket(formID int32, popupMenus ...string) *protocol.Packet {
 
 // TextPacket 构造向指定控件注入文本的协议包（OpCode 2500）
 func TextPacket(widgetID int32, text string) *protocol.Packet {
+	return NewTextBatch().Add(widgetID, text).Packet()
+}
+
+// TextBatchBuilder 构建单包多控件 OpCode 2500 文本注入协议包
+type TextBatchBuilder struct {
+	pkt *protocol.Packet
+}
+
+// NewTextBatch 创建空的 OpCode 2500 批量文本注入构造器
+func NewTextBatch() *TextBatchBuilder {
 	pkt := protocol.NewPacket(protocol.OpUITextInjector)
 	pkt.AddByte(0)
-	pkt.AddInt(widgetID)
-	pkt.AddShort(1)
-	pkt.AddString(text)
-	return pkt
+	return &TextBatchBuilder{pkt: pkt}
+}
+
+// Add 追加一个控件编号及其展示文本
+func (b *TextBatchBuilder) Add(widgetID int32, text string) *TextBatchBuilder {
+	if b == nil || b.pkt == nil {
+		return b
+	}
+	b.pkt.AddInt(widgetID)
+	b.pkt.AddShort(1)
+	b.pkt.AddString(text)
+	return b
+}
+
+// Packet 返回构建完成的 OpCode 2500 协议包
+func (b *TextBatchBuilder) Packet() *protocol.Packet {
+	if b == nil {
+		return nil
+	}
+	return b.pkt
 }
 
 // StyleFlagsPacket 构造显隐控件与批量修改样式标志的协议包（OpCode 1608 SubCmd 2）

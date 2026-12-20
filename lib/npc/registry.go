@@ -29,6 +29,15 @@ func (r *Registry) Register(d Definition) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	if prev, ok := r.npcs[d.ID]; ok && prev != nil {
+		if prev.MapID != d.MapID {
+			r.mapIndex[prev.MapID] = removeIDFromSlice(r.mapIndex[prev.MapID], d.ID)
+		}
+		if prev.Category != d.Category {
+			r.catIndex[prev.Category] = removeIDFromSlice(r.catIndex[prev.Category], d.ID)
+		}
+	}
+
 	copyDef := d
 	r.npcs[d.ID] = &copyDef
 
@@ -55,6 +64,16 @@ func (r *Registry) Register(d Definition) {
 	if !catExists {
 		r.catIndex[d.Category] = append(catList, d.ID)
 	}
+}
+
+func removeIDFromSlice(ids []int32, target int32) []int32 {
+	out := ids[:0]
+	for _, id := range ids {
+		if id != target {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // Get 按 ID 查找 NPC

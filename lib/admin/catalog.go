@@ -8,6 +8,7 @@ import (
 
 	"tw_wind/config"
 	"tw_wind/lib/app"
+	"tw_wind/lib/storage"
 )
 
 const (
@@ -18,9 +19,9 @@ const (
 )
 
 const (
-	MailAttachNone     int8 = 0
-	MailAttachBag      int8 = 1
-	MailAttachMaterial int8 = 2
+	MailAttachNone     = storage.MailAttachNone
+	MailAttachBag      = storage.MailAttachBag
+	MailAttachMaterial = storage.MailAttachMaterial
 
 	catalogDefaultMaxStack int32 = 99
 )
@@ -169,31 +170,10 @@ func formatPotionCatalogDetail(spec *config.PotionSpec) string {
 	if spec == nil {
 		return ""
 	}
-	parts := make([]string, 0, 3)
-	if spec.IsRevive {
-		parts = append(parts, fmt.Sprintf("复活并恢复气血 +%d", spec.RestoreHP))
-	} else if spec.RestoreHP > 0 {
-		parts = append(parts, fmt.Sprintf("恢复气血 +%d", spec.RestoreHP))
+	if desc := strings.TrimSpace(config.FormatPotionDetailDescription(spec, 0)); desc != "" {
+		return strings.ReplaceAll(desc, "_", " | ")
 	}
-	if spec.RestoreMP > 0 {
-		parts = append(parts, fmt.Sprintf("恢复法力 +%d", spec.RestoreMP))
-	}
-	if spec.GainCultivation > 0 {
-		parts = append(parts, fmt.Sprintf("修为 +%d", spec.GainCultivation))
-	}
-	if spec.GainAura > 0 {
-		parts = append(parts, fmt.Sprintf("灵气 +%d", spec.GainAura))
-	}
-	if spec.AutoHPPool > 0 {
-		parts = append(parts, fmt.Sprintf("自动回血储备 +%d", spec.AutoHPPool))
-	}
-	if spec.AutoMPPool > 0 {
-		parts = append(parts, fmt.Sprintf("自动回蓝储备 +%d", spec.AutoMPPool))
-	}
-	if len(parts) == 0 {
-		return spec.Description
-	}
-	return strings.Join(parts, " | ")
+	return spec.Description
 }
 
 func listMaterialCatalog() []CatalogItem {
@@ -373,7 +353,7 @@ func inferCatalogCategory(templateID int32) string {
 	if _, ok := config.GetMaterialTemplate(templateID); ok {
 		return CatalogCategoryMaterial
 	}
-	normID := config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(templateID))
+	normID := config.NormalizeItemTemplateID(templateID)
 	if _, ok := config.GetPotionSpec(normID); ok {
 		return CatalogCategoryConsumable
 	}
@@ -390,7 +370,7 @@ func inferCatalogCategory(templateID int32) string {
 }
 
 func buildConsumableItem(templateID int32, count int32, bind bool) (*app.Item, int8, error) {
-	normID := config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(templateID))
+	normID := config.NormalizeItemTemplateID(templateID)
 
 	if spec, ok := config.GetPotionSpec(normID); ok && spec != nil {
 		item := &app.Item{

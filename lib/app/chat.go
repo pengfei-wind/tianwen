@@ -341,8 +341,8 @@ func NormalizeAnnouncementMode(mode string) (string, bool) {
 	}
 }
 
-// SendTrumpetNotice 通过顶部滚动条（2024）与综合频道（2000）发送带前缀的千里传音，避免客户端 2011 硬编码 GM 前缀
-func (s *GameSession) SendTrumpetNotice(sender, msg string) {
+// SendPlayerTrumpetNotice 通过顶部滚动条（2024）与综合频道（2000）发送带官方 VIP 图标的千里传音
+func (s *GameSession) SendPlayerTrumpetNotice(sender string, vipLevel int8, msg string) {
 	if s == nil || msg == "" || s.isClosed() {
 		return
 	}
@@ -350,8 +350,18 @@ func (s *GameSession) SendTrumpetNotice(sender, msg string) {
 	if label == "" || strings.EqualFold(label, "GM") {
 		label = "系统"
 	}
-	_ = s.SendPacket(newChatPacket(chatChannelMarquee, "", "", formatPrefixedAnnouncementText(label, msg), 0))
-	_ = s.SendPacket(newChatPacket(chatChannelGeneral, label, "", formatAnnouncementChatText(msg), 0))
+	vip := ClampVipLevel(vipLevel)
+	marqueeText := formatPrefixedAnnouncementText(label, msg)
+	if vip > 0 {
+		marqueeText = fmt.Sprintf("#(%d,0) *6%s：%s", 200+int(vip)-1, label, msg)
+	}
+	_ = s.SendPacket(newChatPacket(chatChannelMarquee, "", "", marqueeText, vip))
+	_ = s.SendPacket(newChatPacket(chatChannelGeneral, label, "", formatAnnouncementChatText(msg), vip))
+}
+
+// SendTrumpetNotice 通过顶部滚动条（2024）与综合频道（2000）发送带前缀的系统传音，避免客户端 2011 硬编码 GM 前缀
+func (s *GameSession) SendTrumpetNotice(sender, msg string) {
+	s.SendPlayerTrumpetNotice(sender, 0, msg)
 }
 
 // SendMarqueeNotice 通过频道 2024 发送纯顶部滚动条公告

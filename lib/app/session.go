@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"math"
@@ -103,25 +104,7 @@ type GameSession struct {
 	lastWorldChatAt   time.Time
 	mutedChatChannels map[int16]bool
 
-	skillUI      skillPanelState
-	forgeUI      forgePanelState
-	wingExpertUI  wingExpertPanelState
-	wingReforgeUI wingReforgePanelState
-	equipCraftUI  equipCraftPanelState
-	equipAppendUI equipAppendPanelState
-	giftUI        giftPanelState
-	wuhunUI      wuhunPanelState
-	mohunUI      mohunPanelState
-	advancedUI   advancedPanelState
-	seePlayerUI  seePlayerPanelState
-	synthUI      synthPanelState
-	shopConfirm  shopConfirmState
-	warehouseUI  warehousePanelState
-	yunyouUI     yunyouPotentialPanelState
-	bulkAllocUI  bulkAllocPanelState
-	mailSendUI     mailSendPanelState
-	mailInboxUI    mailInboxPanelState
-	mailClaimAllUI mailClaimAllPanelState
+	sessionPanels
 
 	battle                      *BattleSession
 	spectating                  *spectateSession
@@ -332,8 +315,7 @@ func (s *GameSession) flushAndCloseConn() {
 // readHandshake 读取 2 字节握手头
 func (s *GameSession) readHandshake() error {
 	_ = s.conn.SetReadDeadline(time.Now().Add(sessionHandshakeTimeout))
-	var handshake [2]byte
-	_, err := io.ReadFull(s.conn, handshake[:])
+	_, err := protocol.ReadHandshake(s.conn)
 	return err
 }
 
@@ -551,11 +533,7 @@ func (s *GameSession) Close() {
 		s.closed.Store(true)
 		s.stage = StageClosed
 		s.cancelPendingSynth()
-		s.warehouseUI.reset()
-		s.yunyouUI.reset()
-		s.mailSendUI.reset()
-		s.mailInboxUI.reset()
-		s.mailClaimAllUI.reset()
+		s.resetAllPanelStates()
 
 		var charID int32
 		var charName string
@@ -661,13 +639,17 @@ func (s *GameSession) syncCurrencyOnly() {
 	pkt.AddByte(0)
 	pkt.AddInt(s.player.CharID)
 	pkt.AddInt(3)
-	pkt.AddInt(15)
-	pkt.AddInt(clampNonNegativeInt64ToInt32(s.player.Wealth.SilverCoins))
-	pkt.AddInt(40)
-	pkt.AddInt(clampNonNegativeInt64ToInt32(s.player.Wealth.ReserveCoins))
-	pkt.AddInt(17)
-	pkt.AddInt(clampNonNegativeInt64ToInt32(int64(s.player.Wealth.ImmortalCrystals)))
+	s.appendCurrencyAttrs(pkt)
 	_ = s.SendPacket(pkt)
+}
+
+func (s *GameSession) appendCurrencyAttrs(pkt *protocol.Packet) {
+	pkt.AddInt(protocol.WealthAttrSilver)
+	pkt.AddInt(clampNonNegativeInt64ToInt32(s.player.Wealth.SilverCoins))
+	pkt.AddInt(protocol.WealthAttrReserve)
+	pkt.AddInt(clampNonNegativeInt64ToInt32(s.player.Wealth.ReserveCoins))
+	pkt.AddInt(protocol.WealthAttrCrystal)
+	pkt.AddInt(clampNonNegativeInt64ToInt32(int64(s.player.Wealth.ImmortalCrystals)))
 }
 
 // SyncWealth 同步货币、背包装备与属性面板（OpCode 1017）
@@ -678,8 +660,6 @@ func (s *GameSession) SyncWealth() {
 	s.syncCurrencyOnly()
 	s.sendPlayerEquips()
 	s.sendCharacterAttributesPanel()
-
-	_ = s.SavePlayer()
 }
 
 // SyncVitals 同步气血、法力、怒气与实力徽章（OpCode 1017）
@@ -692,17 +672,17 @@ func (s *GameSession) SyncVitals() {
 	pkt.AddByte(0)
 	pkt.AddInt(p.CharID)
 	pkt.AddInt(6)
-	pkt.AddInt(10)
+	pkt.AddInt(protocol.WealthAttrHP)
 	pkt.AddInt(p.HP)
-	pkt.AddInt(11)
+	pkt.AddInt(protocol.WealthAttrMaxHP)
 	pkt.AddInt(p.TotalStats.MaxHP)
-	pkt.AddInt(12)
+	pkt.AddInt(protocol.WealthAttrMP)
 	pkt.AddInt(p.MP)
-	pkt.AddInt(13)
+	pkt.AddInt(protocol.WealthAttrMaxMP)
 	pkt.AddInt(p.TotalStats.MaxMP)
-	pkt.AddInt(14)
+	pkt.AddInt(protocol.WealthAttrSP)
 	pkt.AddInt(int32(p.SP))
-	pkt.AddInt(39)
+	pkt.AddInt(protocol.WealthAttrRealmBadge)
 	pkt.AddInt(int32(p.RealmBadge))
 	_ = s.SendPacket(pkt)
 	s.hasSyncedRealmBadge = true
@@ -720,18 +700,16 @@ func (s *GameSession) SyncExperience() {
 	pkt.AddByte(0)
 	pkt.AddInt(s.player.CharID)
 	pkt.AddInt(2)
-	pkt.AddInt(45)
+	pkt.AddInt(protocol.WealthAttrExp)
 	pkt.AddInt(clampInt64ToInt32(s.player.Exp))
-	pkt.AddInt(5)
+	pkt.AddInt(protocol.WealthAttrLevel)
 	pkt.AddInt(int32(s.player.Level))
 	_ = s.SendPacket(pkt)
-
-	_ = s.SavePlayer()
 }
 
 // SavePlayer 保存角色数据并更新版本号
-func (s *GameSession) SavePlayer() error {
-	store := GlobalStore
+func (s *GameSession) SavePlayer() (err error) {
+	store := getGlobalStore()
 	if s.player == nil || store == nil {
 		return nil
 	}
@@ -746,11 +724,12 @@ func (s *GameSession) SavePlayer() error {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("[session] 玩家 %s 存档 panic: %v", s.player.Name, r)
+			err = fmt.Errorf("session: 玩家 %s 存档异常: %v", s.player.Name, r)
 		}
 	}()
-	if err := store.SaveCharacter(rec); err != nil {
-		log.Printf("[session] 玩家 %s (ID:%d) 存档失败: %v", s.player.Name, s.player.CharID, err)
-		return err
+	if saveErr := store.SaveCharacter(rec); saveErr != nil {
+		log.Printf("[session] 玩家 %s (ID:%d) 存档失败: %v", s.player.Name, s.player.CharID, saveErr)
+		return saveErr
 	}
 	s.player.Revision = rec.Revision
 	return nil

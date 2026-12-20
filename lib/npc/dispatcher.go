@@ -120,8 +120,7 @@ func checkDistance(player PlayerBridge, def *Definition) bool {
 	return dx <= 25 && dy <= 25
 }
 
-// DispatchClick 处理 NPC 点击事件（OpCode 2405）
-func (d *Dispatcher) DispatchClick(session SessionBridge, npcID int32, subCmd int8) error {
+func (d *Dispatcher) dispatchClick(session SessionBridge, npcID int32, subCmd int8, checkDist bool) error {
 	def, found := GetNPC(npcID)
 	if !found {
 		session.SendNotice("目标 NPC 不存在。")
@@ -133,7 +132,7 @@ func (d *Dispatcher) DispatchClick(session SessionBridge, npcID int32, subCmd in
 		return fmt.Errorf("player not found")
 	}
 
-	if !checkDistance(player, def) {
+	if checkDist && !checkDistance(player, def) {
 		session.SendNotice("距离太远，请走近些再行对话。")
 		return fmt.Errorf("too far from npc %d", npcID)
 	}
@@ -152,6 +151,11 @@ func (d *Dispatcher) DispatchClick(session SessionBridge, npcID int32, subCmd in
 
 	d.RecordPending(player.GetID(), npcID)
 	return nil
+}
+
+// DispatchClick 处理 NPC 点击事件（OpCode 2405）
+func (d *Dispatcher) DispatchClick(session SessionBridge, npcID int32, subCmd int8) error {
+	return d.dispatchClick(session, npcID, subCmd, true)
 }
 
 // DispatchConfirm 处理弹窗确认事件（OpCode 1176 SubCmd 4）
@@ -188,8 +192,7 @@ func (d *Dispatcher) DispatchConfirm(session SessionBridge, npcID int32) error {
 	return handler.OnConfirm(ctx)
 }
 
-// DispatchPurchase 处理商店购买事件（OpCode 1033）
-func (d *Dispatcher) DispatchPurchase(session SessionBridge, npcID int32, prototypeID int32, quantity int32) error {
+func (d *Dispatcher) dispatchPurchase(session SessionBridge, npcID int32, prototypeID int32, quantity int32, checkDist bool) error {
 	def, found := GetNPC(npcID)
 	if !found {
 		session.SendNotice("目标商店掌柜不存在。")
@@ -201,7 +204,7 @@ func (d *Dispatcher) DispatchPurchase(session SessionBridge, npcID int32, protot
 		return fmt.Errorf("player not found")
 	}
 
-	if !checkDistance(player, def) {
+	if checkDist && !checkDistance(player, def) {
 		session.SendNotice("离掌柜太远，无法挑选货品。")
 		return fmt.Errorf("too far from shop npc %d", npcID)
 	}
@@ -216,9 +219,29 @@ func (d *Dispatcher) DispatchPurchase(session SessionBridge, npcID int32, protot
 	return handler.OnPurchase(ctx, prototypeID, quantity)
 }
 
+// DispatchPurchase 处理商店购买事件（OpCode 1033）
+func (d *Dispatcher) DispatchPurchase(session SessionBridge, npcID int32, prototypeID int32, quantity int32) error {
+	return d.dispatchPurchase(session, npcID, prototypeID, quantity, true)
+}
+
+// DispatchClickRemote 忽略距离限制触发指定 NPC 点击，供 VIP 随身商店与随身寄售使用
+func (d *Dispatcher) DispatchClickRemote(session SessionBridge, npcID int32, subCmd int8) error {
+	return d.dispatchClick(session, npcID, subCmd, false)
+}
+
+// DispatchPurchaseRemote 忽略距离限制处理商店购买，供 VIP 随身商店与随身寄售使用
+func (d *Dispatcher) DispatchPurchaseRemote(session SessionBridge, npcID int32, prototypeID int32, quantity int32) error {
+	return d.dispatchPurchase(session, npcID, prototypeID, quantity, false)
+}
+
 // DispatchClick 调用全局分发器处理 NPC 点击
 func DispatchClick(session SessionBridge, npcID int32, subCmd int8) error {
 	return globalDispatcher.DispatchClick(session, npcID, subCmd)
+}
+
+// DispatchClickRemote 调用全局分发器远程触发 NPC 点击
+func DispatchClickRemote(session SessionBridge, npcID int32, subCmd int8) error {
+	return globalDispatcher.DispatchClickRemote(session, npcID, subCmd)
 }
 
 // DispatchConfirm 调用全局分发器处理弹窗确认
@@ -229,6 +252,11 @@ func DispatchConfirm(session SessionBridge, npcID int32) error {
 // DispatchPurchase 调用全局分发器处理商店购买
 func DispatchPurchase(session SessionBridge, npcID int32, prototypeID int32, quantity int32) error {
 	return globalDispatcher.DispatchPurchase(session, npcID, prototypeID, quantity)
+}
+
+// DispatchPurchaseRemote 调用全局分发器远程处理商店购买
+func DispatchPurchaseRemote(session SessionBridge, npcID int32, prototypeID int32, quantity int32) error {
+	return globalDispatcher.DispatchPurchaseRemote(session, npcID, prototypeID, quantity)
 }
 
 // RegisterCustomHandler 在全局分发器上为指定 NPC 注册定制处理器

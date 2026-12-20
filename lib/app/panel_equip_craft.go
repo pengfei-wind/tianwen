@@ -203,14 +203,18 @@ func (p *Player) CraftEquipmentWithBronzeRand(templateID int32, bronzeTier int8,
 
 	quality := config.RollBronzeCraftQualityWithRand(bronzeTier, r)
 	bonus := config.RollBronzeCraftBonusPointsWithRand(tpl.RequiredLevel, r)
-	var randFloat func() float64
-	if r != nil {
-		randFloat = r.Float64
-	}
-	specialEffects := config.RollEquipSpecialEffectsWithRand(tpl, randFloat)
+	var specialEffects []int32
 	guaranteedQual := ""
-	if bronzeTier >= config.BronzeMaxTier && tpl.CanAppraise() {
-		guaranteedQual = config.QualTierPerfect
+	if bronzeTier >= config.BronzeMaxTier {
+		if tpl.CanAppraise() {
+			guaranteedQual = config.QualTierPerfect
+		}
+	} else {
+		var randFloat func() float64
+		if r != nil {
+			randFloat = r.Float64
+		}
+		specialEffects = config.RollEquipSpecialEffectsWithRand(tpl, randFloat)
 	}
 
 	dur := tpl.MaxDurability
@@ -271,6 +275,7 @@ func (s *GameSession) OpenEquipCraftMenu(npcID int32) {
 	s.wingExpertUI.pendingDialog = wingExpertDialogNone
 	s.forgeUI.pendingDialog = forgeDialogNone
 	s.equipAppendUI.clearPendingDialog()
+	s.vipUI.pendingDialog = vipDialogNone
 	s.clearSilverFallbackConfirm()
 
 	s.equipCraftUI.pendingDialog = equipCraftDialogMain
@@ -525,7 +530,7 @@ func (s *GameSession) openEquipCraftForgeView(templateID int32) {
 	}
 	tpl, ok := config.GetEquipmentTemplate(templateID)
 	if !ok || tpl == nil || !config.IsCraftableEquipmentTemplate(tpl) {
-		s.sendEquipCraftNotice("未找到可锻造的装备配方")
+		s.SendNotice("未找到可锻造的装备配方")
 		return
 	}
 
@@ -624,7 +629,7 @@ func (s *GameSession) refreshEquipCraftForgeInPlace() {
 				it.SyncMetaFromTemplate()
 				cProto = config.ClientPrototypeID(it.TemplateID, it.Quality)
 			} else if !config.IsCraftedFeatherTemplateID(it.TemplateID) && !config.IsFeatherTemplateID(it.TemplateID) {
-				cProto = config.NormalizeConsumableTemplateID(config.NormalizeGemTemplateID(it.TemplateID))
+				cProto = config.NormalizeItemTemplateID(it.TemplateID)
 			}
 			badge := int32(0)
 			if it.Count > 1 {
@@ -652,11 +657,6 @@ func (s *GameSession) refreshEquipCraftForgeInPlace() {
 		cells[i] = fmt.Sprintf("#%d@%d@1@%d", uint32(it.TemplateID), badge, it.InstanceID)
 	}
 	s.sendUIText(ui.EquipCraftMatBagTable, strings.Join(cells, "_@"))
-}
-
-func (s *GameSession) sendEquipCraftNotice(msg string) {
-	s.SendSystemNotice(msg)
-	s.SendFloatingNotice(msg)
 }
 
 func (s *GameSession) closeEquipCraftPage() {
@@ -763,7 +763,7 @@ func (s *GameSession) handleEquipCraftUIForm(pkt *protocol.Packet, subCmd, resou
 		}
 		rowIdx, actionCode := s.resolveEquipCraftClickedRow(pkt, extra, pageRows)
 		if rowIdx < 0 || rowIdx >= len(pageRows) {
-			s.sendEquipCraftNotice("请先选择要锻造的装备配方")
+			s.SendNotice("请先选择要锻造的装备配方")
 			return
 		}
 		tpl := pageRows[rowIdx]
@@ -775,7 +775,7 @@ func (s *GameSession) handleEquipCraftUIForm(pkt *protocol.Packet, subCmd, resou
 		s.openEquipCraftForgeView(tpl.TemplateID)
 	case ui.EquipCraftSoftLeft:
 		if s.equipCraftUI.selectedTemplateID <= 0 {
-			s.sendEquipCraftNotice("请先选择要锻造的装备配方")
+			s.SendNotice("请先选择要锻造的装备配方")
 			return
 		}
 		s.openEquipCraftForgeView(s.equipCraftUI.selectedTemplateID)
@@ -846,7 +846,7 @@ func (s *GameSession) handleEquipCraftMatBagClick(pkt *protocol.Packet, extra in
 			selected = grid[int(extra)]
 		}
 		if selected == nil {
-			s.sendEquipCraftNotice("该格子为空")
+			s.SendNotice("该格子为空")
 			s.refreshEquipCraftForgeInPlace()
 			return
 		}
@@ -877,7 +877,7 @@ func (s *GameSession) handleEquipCraftMatBagClick(pkt *protocol.Packet, extra in
 	}
 
 	if selected == nil {
-		s.sendEquipCraftNotice("该格子为空")
+		s.SendNotice("该格子为空")
 		s.refreshEquipCraftForgeInPlace()
 		return
 	}
@@ -894,7 +894,7 @@ func (s *GameSession) handleEquipCraftMatBagClick(pkt *protocol.Packet, extra in
 	}
 
 	if !config.IsBronzeTemplateID(selected.TemplateID) {
-		s.sendEquipCraftNotice("只能放入青铜材料进行锻造")
+		s.SendNotice("只能放入青铜材料进行锻造")
 		s.refreshEquipCraftForgeInPlace()
 		return
 	}
@@ -907,7 +907,7 @@ func (s *GameSession) handleEquipCraftMatSlotClick(pkt *protocol.Packet, extra i
 	matItem, _ := s.findSelectedCraftBronzeItem()
 	if matItem == nil {
 		s.equipCraftUI.matItemID = 0
-		s.sendEquipCraftNotice("请先从材料页签放入青铜")
+		s.SendNotice("请先从材料页签放入青铜")
 		s.refreshEquipCraftForgeInPlace()
 		return
 	}
@@ -941,11 +941,7 @@ func (s *GameSession) sendEquipCraftPreviewDetail(tpl *config.EquipmentTemplate)
 	protoID := config.ClientPrototypeID(tpl.TemplateID, config.QualityGood)
 	desc := config.FormatCraftRecipePreviewDescription(tpl, s.player.effectiveSectCode())
 
-	resPkt := protocol.NewPacket(protocol.OpItemDetail)
-	resPkt.AddByte(1)
-	resPkt.AddInt(protoID)
-	resPkt.AddString(desc)
-	_ = s.SendPacket(resPkt)
+	s.sendItemDetailPacket(protoID, desc)
 }
 
 func (s *GameSession) performEquipCraftFromSlot() {
@@ -953,21 +949,21 @@ func (s *GameSession) performEquipCraftFromSlot() {
 		return
 	}
 	if s.equipCraftUI.targetTemplateID <= 0 {
-		s.sendEquipCraftNotice("请先选择要锻造的装备配方")
+		s.SendNotice("请先选择要锻造的装备配方")
 		return
 	}
 
 	matItem, tier := s.findSelectedCraftBronzeItem()
 	if matItem == nil || tier <= 0 {
 		s.equipCraftUI.matItemID = 0
-		s.sendEquipCraftNotice("请先从材料页签放入青铜")
+		s.SendNotice("请先从材料页签放入青铜")
 		s.refreshEquipCraftForgeInPlace()
 		return
 	}
 
 	crafted, bagGridSlot, removedMatIDs, updatedMats, err := s.player.CraftEquipmentWithBronze(s.equipCraftUI.targetTemplateID, tier)
 	if err != nil {
-		s.sendEquipCraftNotice(err.Error())
+		s.SendNotice(err.Error())
 		s.refreshEquipCraftForgeInPlace()
 		return
 	}
@@ -1014,7 +1010,7 @@ func (s *GameSession) performEquipCraftFromSlot() {
 	}
 	cost := config.BronzeCostForLevel(crafted.RequiredLevel)
 	remain := s.player.CountBronzeByTier(tier)
-	s.sendEquipCraftNotice(fmt.Sprintf("锻造成功！消耗 %s x%d，获得%s【%s】%s%s（剩余 %s %d 个）",
+	s.SendNotice(fmt.Sprintf("锻造成功！消耗 %s x%d，获得%s【%s】%s%s（剩余 %s %d 个）",
 		bronzeName, cost, config.QualityTierName(crafted.Quality), crafted.Name, effectDesc, bonusDesc, bronzeName, remain))
 
 	s.refreshEquipCraftForgeInPlace()

@@ -21,13 +21,36 @@ type SQLiteStore struct {
 	mu      sync.RWMutex
 }
 
-func isMemorySQLiteDSN(dsn string) bool {
+// IsMemorySQLiteDSN 判断 DSN 是否指向纯内存 SQLite 实例
+func IsMemorySQLiteDSN(dsn string) bool {
 	return dsn == ":memory:" || strings.Contains(dsn, "mode=memory")
+}
+
+func isMemorySQLiteDSN(dsn string) bool {
+	return IsMemorySQLiteDSN(dsn)
+}
+
+// EscapeLikePattern 转义 SQL LIKE 模式中的通配符并包裹百分号
+func EscapeLikePattern(keyword string) string {
+	replacer := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return "%" + replacer.Replace(keyword) + "%"
+}
+
+func appendSQLitePragmas(dsn string, pragmas ...string) string {
+	if len(pragmas) == 0 {
+		return dsn
+	}
+	sep := "?"
+	if strings.Contains(dsn, "?") {
+		sep = "&"
+	}
+	return dsn + sep + strings.Join(pragmas, "&")
 }
 
 // OpenSQLite 打开 SQLite 数据库并初始化表结构
 func OpenSQLite(dsn string) (*SQLiteStore, error) {
 	isMemory := isMemorySQLiteDSN(dsn)
+	writeDSN := dsn
 	if !isMemory {
 		dir := filepath.Dir(dsn)
 		if dir != "." && dir != "" {
@@ -35,9 +58,10 @@ func OpenSQLite(dsn string) (*SQLiteStore, error) {
 				return nil, fmt.Errorf("创建数据库存储目录失败: %w", err)
 			}
 		}
+		writeDSN = appendSQLitePragmas(dsn, "_pragma=busy_timeout(5000)", "_pragma=foreign_keys(1)")
 	}
 
-	writeDB, err := sql.Open("sqlite", dsn)
+	writeDB, err := sql.Open("sqlite", writeDSN)
 	if err != nil {
 		return nil, fmt.Errorf("打开 SQLite 失败: %w", err)
 	}
@@ -56,19 +80,15 @@ func OpenSQLite(dsn string) (*SQLiteStore, error) {
 	}
 
 	if !isMemory {
-		readDB, err := sql.Open("sqlite", dsn)
+		// 通过 DSN 注入 PRAGMA，确保读连接池内每条连接都具备一致的忙等待、外键与只读约束
+		readDSN := appendSQLitePragmas(dsn, "_pragma=busy_timeout(5000)", "_pragma=foreign_keys(1)", "_pragma=query_only(1)")
+		readDB, err := sql.Open("sqlite", readDSN)
 		if err != nil {
 			_ = writeDB.Close()
 			return nil, fmt.Errorf("打开 SQLite 读连接池失败: %w", err)
 		}
 		readDB.SetMaxOpenConns(8)
 		readDB.SetMaxIdleConns(4)
-		// 初始化 WAL 模式下读连接的忙等待与只读属性
-		if _, err := readDB.Exec("PRAGMA busy_timeout = 5000;"); err != nil {
-			_ = readDB.Close()
-			_ = writeDB.Close()
-			return nil, fmt.Errorf("初始化读连接池 PRAGMA 失败: %w", err)
-		}
 		store.readDB = readDB
 	}
 
@@ -1070,10 +1090,7 @@ func (s *SQLiteStore) CreateAnnouncementTask(task *AnnouncementTaskRecord) (*Ann
 		return nil, fmt.Errorf("公告任务不能为空")
 	}
 	now := time.Now().UnixMilli()
-	enabledInt := 0
-	if task.Enabled {
-		enabledInt = 1
-	}
+	enabledInt := boolToSQLiteInt(task.Enabled)
 	res, err := s.writeDB.Exec(
 		`INSERT INTO announcement_tasks (name, trigger_type, schedule_time, interval_minutes, mode, message, enabled, last_triggered_at, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -1108,10 +1125,7 @@ func (s *SQLiteStore) UpdateAnnouncementTask(task *AnnouncementTaskRecord) (*Ann
 		return nil, ErrNotFound
 	}
 	now := time.Now().UnixMilli()
-	enabledInt := 0
-	if task.Enabled {
-		enabledInt = 1
-	}
+	enabledInt := boolToSQLiteInt(task.Enabled)
 	res, err := s.writeDB.Exec(
 		`UPDATE announcement_tasks
 		 SET name = ?, trigger_type = ?, schedule_time = ?, interval_minutes = ?, mode = ?, message = ?, enabled = ?, last_triggered_at = ?, updated_at = ?

@@ -115,18 +115,12 @@ func isAnnouncementTaskDue(task *storage.AnnouncementTaskRecord, now time.Time) 
 		if err != nil {
 			return false, false
 		}
-		if now.Hour() != parsed.Hour() || now.Minute() != parsed.Minute() {
+		todayTarget := time.Date(now.Year(), now.Month(), now.Day(), parsed.Hour(), parsed.Minute(), 0, 0, now.Location())
+		if now.Before(todayTarget) {
 			return false, false
 		}
-		if task.LastTriggeredAt > 0 {
-			last := time.UnixMilli(task.LastTriggeredAt).In(now.Location())
-			if last.Year() == now.Year() &&
-				last.Month() == now.Month() &&
-				last.Day() == now.Day() &&
-				last.Hour() == now.Hour() &&
-				last.Minute() == now.Minute() {
-				return false, false
-			}
+		if task.LastTriggeredAt >= todayTarget.UnixMilli() {
+			return false, false
 		}
 		return true, false
 
