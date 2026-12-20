@@ -1,5 +1,7 @@
 package config
 
+import "sort"
+
 // SkillActionPlan 一次技能施放生成的动作指令与多目标命中结果
 type SkillActionPlan struct {
 	SkillID        int32 // 客户端技能 ID
@@ -59,13 +61,13 @@ func (s *SkillLogic) Execute(caster BattleStats, skillLevel int32, primaryTarget
 		return plan
 	}
 
-	alive := make([]BattleStats, 0, len(candidates))
+	pool := make([]BattleStats, 0, len(candidates))
 	for _, c := range candidates {
-		if c.HP > 0 {
-			alive = append(alive, c)
+		if s.IsRevive || c.HP > 0 {
+			pool = append(pool, c)
 		}
 	}
-	if len(alive) == 0 {
+	if len(pool) == 0 {
 		return plan
 	}
 
@@ -76,31 +78,52 @@ func (s *SkillLogic) Execute(caster BattleStats, skillLevel int32, primaryTarget
 	if s.TargetMode == SkillTargetSingle || maxTargets <= 0 {
 		maxTargets = 1
 	}
-	if s.TargetMode == SkillTargetAll || maxTargets > len(alive) {
-		maxTargets = len(alive)
+	if s.TargetMode == SkillTargetAll || maxTargets > len(pool) {
+		maxTargets = len(pool)
 	}
 
 	selected := make([]BattleStats, 0, maxTargets)
-	primaryIdx := -1
-	for i, c := range alive {
-		if c.ID == primaryTargetID {
-			primaryIdx = i
-			break
+	if s.SelectLowestHPPercent {
+		sort.SliceStable(pool, func(i, j int) bool {
+			ai, aj := pool[i], pool[j]
+			maxI, maxJ := int64(ai.MaxHP), int64(aj.MaxHP)
+			hpI, hpJ := int64(ai.HP), int64(aj.HP)
+			if maxI <= 0 {
+				hpI, maxI = 1, 1
+			}
+			if maxJ <= 0 {
+				hpJ, maxJ = 1, 1
+			}
+			lhs := hpI * maxJ
+			rhs := hpJ * maxI
+			if lhs != rhs {
+				return lhs < rhs
+			}
+			return ai.ID == primaryTargetID && aj.ID != primaryTargetID
+		})
+		selected = append(selected, pool[:maxTargets]...)
+	} else {
+		primaryIdx := -1
+		for i, c := range pool {
+			if c.ID == primaryTargetID {
+				primaryIdx = i
+				break
+			}
 		}
-	}
 
-	if primaryIdx >= 0 {
-		selected = append(selected, alive[primaryIdx])
-	}
+		if primaryIdx >= 0 {
+			selected = append(selected, pool[primaryIdx])
+		}
 
-	for i, c := range alive {
-		if len(selected) >= maxTargets {
-			break
+		for i, c := range pool {
+			if len(selected) >= maxTargets {
+				break
+			}
+			if i == primaryIdx {
+				continue
+			}
+			selected = append(selected, c)
 		}
-		if i == primaryIdx {
-			continue
-		}
-		selected = append(selected, c)
 	}
 
 	plan.Hits = make([]SkillHitResult, 0, len(selected))
@@ -138,6 +161,7 @@ func registerKunlunBattleSkills() {
 			AttackRate:   0.0,
 			LevelScaling: 20,
 			Variance:     0.0,
+			CanCrit:      true,
 		},
 		Buff: &SkillBuffConfig{
 			TargetSelf:    true,
@@ -265,7 +289,7 @@ func registerKunlunBattleSkills() {
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualFirework,
+			TargetEffect: VisualGoldDragon,
 		},
 	})
 
@@ -285,8 +309,8 @@ func registerKunlunBattleSkills() {
 			BuffType:      BuffTypeDefenseBonus,
 			IsPermanent:   true,
 			Duration:      99,
-			DisplayText:   "飞仙",
-			DisplayVisual: 41,
+			DisplayText:   "仙",
+			DisplayVisual: 10,
 			Effects: []BuffEffectStat{
 				{EffectKey: "减伤", BaseValue: 0.05, LevelGrowth: 0.002, IsPercent: true},
 				{EffectKey: "回血", BaseValue: 50, LevelGrowth: 5, IsPercent: false},
@@ -294,7 +318,7 @@ func registerKunlunBattleSkills() {
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualAegis,
+			TargetEffect: VisualCrescent,
 		},
 	})
 
@@ -316,7 +340,7 @@ func registerKunlunBattleSkills() {
 			Element:       "法术",
 			IsPermanent:   true,
 			Duration:      99,
-			DisplayText:   "雷神",
+			DisplayText:   "雷",
 			DisplayVisual: 10,
 			Effects: []BuffEffectStat{
 				{EffectKey: "法攻", BaseValue: 50, LevelGrowth: 2, IsPercent: false},
@@ -325,7 +349,7 @@ func registerKunlunBattleSkills() {
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualLightning,
+			TargetEffect: VisualCrescent,
 		},
 	})
 
@@ -383,6 +407,7 @@ func registerKunlunBattleSkills() {
 			BaseAmount:   120,
 			AttackRate:   0.60,
 			LevelScaling: 15,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -475,6 +500,7 @@ func registerShushanBattleSkills() {
 			BaseAmount:   200,
 			AttackRate:   0.85,
 			LevelScaling: 25,
+			CanCrit:      true,
 		},
 		Buff: &SkillBuffConfig{
 			TargetSelf:    true,
@@ -482,8 +508,8 @@ func registerShushanBattleSkills() {
 			BuffType:      BuffTypeDefenseBonus,
 			IsPermanent:   true,
 			Duration:      99,
-			DisplayText:   "仙剑护体",
-			DisplayVisual: 41,
+			DisplayText:   "剑",
+			DisplayVisual: 10,
 			Effects: []BuffEffectStat{
 				{EffectKey: "减伤", BaseValue: 0.08, LevelGrowth: 0.005, IsPercent: true},
 				{EffectKey: "物攻", BaseValue: 40, LevelGrowth: 5, IsPercent: false},
@@ -491,7 +517,7 @@ func registerShushanBattleSkills() {
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualAegis,
+			TargetEffect: VisualCrescent,
 		},
 	})
 
@@ -506,10 +532,11 @@ func registerShushanBattleSkills() {
 			BaseAmount:   220,
 			AttackRate:   0.95,
 			LevelScaling: 28,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualAegisStars,
+			TargetEffect: VisualCrescent,
 		},
 	})
 
@@ -544,6 +571,7 @@ func registerShushanBattleSkills() {
 			BaseAmount:   240,
 			AttackRate:   1.00,
 			LevelScaling: 30,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -583,10 +611,11 @@ func registerShushanBattleSkills() {
 			BaseAmount:   260,
 			AttackRate:   1.10,
 			LevelScaling: 30,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualHealFlash,
+			TargetEffect: VisualHealCross,
 		},
 	})
 }
@@ -604,10 +633,11 @@ func registerPenglaiBattleSkills() {
 			AttackRate:   1.50,
 			LevelScaling: 35,
 			Variance:     0.03,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualHeal,
+			TargetEffect: VisualHealCross,
 		},
 	})
 
@@ -623,10 +653,11 @@ func registerPenglaiBattleSkills() {
 			AttackRate:   1.20,
 			LevelScaling: 28,
 			Variance:     0.03,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualAegis,
+			TargetEffect: VisualCrescent,
 		},
 	})
 
@@ -662,10 +693,11 @@ func registerPenglaiBattleSkills() {
 			BaseAmount:   220,
 			AttackRate:   1.00,
 			LevelScaling: 25,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualHeart,
+			TargetEffect: VisualCrescent,
 		},
 	})
 
@@ -680,6 +712,7 @@ func registerPenglaiBattleSkills() {
 			BaseAmount:   180,
 			AttackRate:   0.80,
 			LevelScaling: 20,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -698,10 +731,11 @@ func registerPenglaiBattleSkills() {
 			BaseAmount:   350,
 			AttackRate:   1.60,
 			LevelScaling: 40,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualHealFlash,
+			TargetEffect: VisualHealCross,
 		},
 	})
 
@@ -718,10 +752,11 @@ func registerPenglaiBattleSkills() {
 			AttackRate:   1.10,
 			LevelScaling: 25,
 			Variance:     0.03,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualHeal,
+			TargetEffect: VisualHealCross,
 		},
 	})
 
@@ -738,10 +773,11 @@ func registerPenglaiBattleSkills() {
 			AttackRate:   1.20,
 			LevelScaling: 30,
 			Variance:     0.03,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualHealFlash,
+			TargetEffect: VisualHealCross,
 		},
 	})
 
@@ -757,10 +793,11 @@ func registerPenglaiBattleSkills() {
 			AttackRate:   1.80,
 			LevelScaling: 40,
 			Variance:     0.03,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualHeal,
+			TargetEffect: VisualHealCross,
 		},
 	})
 
@@ -795,10 +832,11 @@ func registerPenglaiBattleSkills() {
 			BaseAmount:   280,
 			AttackRate:   1.40,
 			LevelScaling: 32,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualAegisStars,
+			TargetEffect: VisualCrescent,
 		},
 	})
 
@@ -813,6 +851,7 @@ func registerPenglaiBattleSkills() {
 			BaseAmount:   320,
 			AttackRate:   1.50,
 			LevelScaling: 35,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -833,10 +872,11 @@ func registerWushuangBattleSkills() {
 			BaseAmount:   210,
 			AttackRate:   0.90,
 			LevelScaling: 25,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualAegis,
+			TargetEffect: VisualCrescent,
 		},
 	})
 
@@ -913,6 +953,7 @@ func registerWushuangBattleSkills() {
 			BaseAmount:   160,
 			AttackRate:   0.70,
 			LevelScaling: 20,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -972,10 +1013,11 @@ func registerWushuangBattleSkills() {
 			BaseAmount:   240,
 			AttackRate:   1.00,
 			LevelScaling: 28,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualHeart,
+			TargetEffect: VisualCrescent,
 		},
 	})
 }
@@ -1033,6 +1075,7 @@ func registerBiyunBattleSkills() {
 			BaseAmount:   200,
 			AttackRate:   0.85,
 			LevelScaling: 25,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -1180,22 +1223,34 @@ func registerBiyunBattleSkills() {
 	})
 
 	RegisterSkillLogicByName("流星赶月", &SkillLogic{
-		Sect:       "碧云",
-		Name:       "流星赶月",
-		Scope:      SkillScopeEnemy,
-		TargetMode: SkillTargetSingle,
-		CostMP:     20,
+		Sect:        "碧云",
+		Name:        "流星赶月",
+		Scope:       SkillScopeEnemy,
+		TargetMode:  SkillTargetMulti,
+		TargetCount: 5,
+		CostMP:      55,
 		Formula: SkillFormula{
 			EffectType:   EffectTypePhysicalDamage,
-			BaseAmount:   270,
-			AttackRate:   1.45,
-			LevelScaling: 26,
+			BaseAmount:   200,
+			AttackRate:   0.90,
+			LevelScaling: 10,
 			Variance:     0.05,
 			CanCrit:      true,
 		},
+		Buff: &SkillBuffConfig{
+			TargetSelf:    false,
+			Name:          "流星赶月状态",
+			BuffType:      BuffTypeSpeedMod,
+			Duration:      3,
+			DisplayText:   "减速",
+			DisplayVisual: 20,
+			Effects: []BuffEffectStat{
+				{EffectKey: "速度", BaseValue: 0, LevelGrowth: -10},
+			},
+		},
 		Visuals: SkillVisuals{
-			ActionType:   SkillMotionDash,
-			TargetEffect: VisualCrescent,
+			ActionType:   SkillMotionCast,
+			TargetEffect: 206006,
 		},
 	})
 
@@ -1210,6 +1265,7 @@ func registerBiyunBattleSkills() {
 			BaseAmount:   180,
 			AttackRate:   0.80,
 			LevelScaling: 20,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -1261,10 +1317,11 @@ func registerBiyunBattleSkills() {
 			AttackRate:      0,
 			LevelScaling:    300,
 			Variance:        0.05,
+			CanCrit:         true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualHalo,
+			TargetEffect: VisualHealCross,
 		},
 	})
 
@@ -1279,6 +1336,7 @@ func registerBiyunBattleSkills() {
 			BaseAmount:   220,
 			AttackRate:   0.95,
 			LevelScaling: 25,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -1385,6 +1443,7 @@ func registerYingwuBattleSkills() {
 			BaseAmount:   180,
 			AttackRate:   0.80,
 			LevelScaling: 20,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -1403,6 +1462,7 @@ func registerYingwuBattleSkills() {
 			BaseAmount:   210,
 			AttackRate:   0.90,
 			LevelScaling: 24,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -1462,6 +1522,7 @@ func registerYingwuBattleSkills() {
 			BaseAmount:   190,
 			AttackRate:   0.85,
 			LevelScaling: 22,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -1480,6 +1541,7 @@ func registerYingwuBattleSkills() {
 			BaseAmount:   220,
 			AttackRate:   0.95,
 			LevelScaling: 25,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -1518,10 +1580,11 @@ func registerYingwuBattleSkills() {
 			BaseAmount:   200,
 			AttackRate:   0.90,
 			LevelScaling: 24,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualHalo,
+			TargetEffect: VisualCrescent,
 		},
 	})
 }
@@ -1639,6 +1702,7 @@ func registerXinghunBattleSkills() {
 			BaseAmount:   220,
 			AttackRate:   1.00,
 			LevelScaling: 25,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -1657,6 +1721,7 @@ func registerXinghunBattleSkills() {
 			BaseAmount:   210,
 			AttackRate:   0.95,
 			LevelScaling: 24,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -1756,6 +1821,7 @@ func registerTianxuanBattleSkills() {
 		TargetMode:  SkillTargetMulti,
 		TargetCount: 3,
 		CostMP:      20,
+		Element:     "风",
 		Formula: SkillFormula{
 			EffectType:   EffectTypeMagicalDamage,
 			BaseAmount:   180,
@@ -1773,37 +1839,49 @@ func registerTianxuanBattleSkills() {
 	RegisterSkillLogicByName("莹雪追风", &SkillLogic{
 		Sect:        "天玄",
 		Name:        "莹雪追风",
-		Scope:       SkillScopeEnemy,
-		TargetMode:  SkillTargetMulti,
-		TargetCount: 4,
-		CostMP:      20,
+		Scope:       SkillScopeAlly,
+		TargetMode:  SkillTargetAll,
+		TargetCount: 10,
+		CostMP:      38,
 		Formula: SkillFormula{
-			EffectType:   EffectTypeMagicalDamage,
-			BaseAmount:   165,
-			AttackRate:   1.05,
-			LevelScaling: 17,
-			Variance:     0.05,
-			CanCrit:      true,
+			EffectType: 0,
+		},
+		Buff: &SkillBuffConfig{
+			TargetSelf:    false,
+			Name:          "莹雪追风状态",
+			BuffType:      BuffTypeSpeedMod,
+			Duration:      3,
+			DisplayText:   "速",
+			DisplayVisual: 10,
+			Effects: []BuffEffectStat{
+				{EffectKey: "速度", BaseValue: 0, LevelGrowth: 20, IsPercent: false},
+			},
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualIceCones,
+			TargetEffect: VisualCrescent,
 		},
 	})
 
 	RegisterSkillLogicByName("倒转乾坤", &SkillLogic{
 		Sect:       "天玄",
 		Name:       "倒转乾坤",
-		Scope:      SkillScopeEnemy,
+		Scope:      SkillScopeSelf,
 		TargetMode: SkillTargetSingle,
-		CostMP:     22,
-		Formula: SkillFormula{
-			EffectType:   EffectTypeMagicalDamage,
-			BaseAmount:   265,
-			AttackRate:   1.42,
-			LevelScaling: 26,
-			Variance:     0.05,
-			CanCrit:      true,
+		IsPassive:  true,
+		CostMP:     0,
+		Buff: &SkillBuffConfig{
+			TargetSelf:    true,
+			Name:          "倒转乾坤状态",
+			BuffType:      BuffTypeMagicDamageHeal,
+			Duration:      99,
+			IsPermanent:   true,
+			DisplayText:   "倒转乾坤",
+			DisplayVisual: 44,
+			Effects: []BuffEffectStat{
+				{EffectKey: "法伤回血率", BaseValue: 0.30, IsPercent: true},
+				{EffectKey: "法伤回血", BaseValue: 0, LevelGrowth: 100, IsPercent: false},
+			},
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -1822,6 +1900,7 @@ func registerTianxuanBattleSkills() {
 			BaseAmount:   180,
 			AttackRate:   0.80,
 			LevelScaling: 20,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -1830,88 +1909,19 @@ func registerTianxuanBattleSkills() {
 	})
 
 	RegisterSkillLogicByName("轮回决", &SkillLogic{
-		Sect:       "天玄",
-		Name:       "轮回决",
-		Scope:      SkillScopeAlly,
-		TargetMode: SkillTargetSingle,
-		CostMP:     20,
+		Sect:          "天玄",
+		Name:          "轮回决",
+		Scope:         SkillScopeAlly,
+		TargetMode:    SkillTargetSingle,
+		TargetCount:   1,
+		CostMP:        25,
+		CooldownTurns: 3,
+		IsRevive:      true,
 		Formula: SkillFormula{
 			EffectType:   EffectTypeHealHP,
-			BaseAmount:   290,
-			AttackRate:   1.45,
-			LevelScaling: 32,
-		},
-		Visuals: SkillVisuals{
-			ActionType:   SkillMotionCast,
-			TargetEffect: VisualHealFlash,
-		},
-	})
-
-	RegisterSkillLogicByName("乾坤妙法", &SkillLogic{
-		Sect:       "天玄",
-		Name:       "乾坤妙法",
-		Scope:      SkillScopeSelf,
-		TargetMode: SkillTargetSingle,
-		CostMP:     15,
-		Formula: SkillFormula{
-			EffectType:   EffectTypeHealHP,
-			BaseAmount:   220,
-			AttackRate:   1.00,
-			LevelScaling: 25,
-		},
-		Visuals: SkillVisuals{
-			ActionType:   SkillMotionCast,
-			TargetEffect: VisualAegis,
-		},
-	})
-
-	RegisterSkillLogicByName("冰心诀", &SkillLogic{
-		Sect:       "天玄",
-		Name:       "冰心诀",
-		Scope:      SkillScopeAlly,
-		TargetMode: SkillTargetSingle,
-		CostMP:     18,
-		Formula: SkillFormula{
-			EffectType:   EffectTypeHealHP,
-			BaseAmount:   260,
-			AttackRate:   1.30,
-			LevelScaling: 28,
-		},
-		Visuals: SkillVisuals{
-			ActionType:   SkillMotionCast,
-			TargetEffect: VisualHeal,
-		},
-	})
-
-	RegisterSkillLogicByName("灵动九天", &SkillLogic{
-		Sect:       "天玄",
-		Name:       "灵动九天",
-		Scope:      SkillScopeAlly,
-		TargetMode: SkillTargetSingle,
-		CostMP:     15,
-		Formula: SkillFormula{
-			EffectType:   EffectTypeHealHP,
-			BaseAmount:   240,
-			AttackRate:   1.15,
-			LevelScaling: 26,
-		},
-		Visuals: SkillVisuals{
-			ActionType:   SkillMotionCast,
-			TargetEffect: VisualAegisStars,
-		},
-	})
-
-	RegisterSkillLogicByName("苍云之刃", &SkillLogic{
-		Sect:       "天玄",
-		Name:       "苍云之刃",
-		Scope:      SkillScopeEnemy,
-		TargetMode: SkillTargetSingle,
-		CostMP:     18,
-		Formula: SkillFormula{
-			EffectType:   EffectTypeMagicalDamage,
-			BaseAmount:   245,
-			AttackRate:   1.35,
-			LevelScaling: 24,
+			BaseAmount:   150,
+			AttackRate:   0.10,
+			LevelScaling: 50,
 			Variance:     0.05,
 			CanCrit:      true,
 		},
@@ -1921,22 +1931,135 @@ func registerTianxuanBattleSkills() {
 		},
 	})
 
+	RegisterSkillLogicByName("乾坤妙法", &SkillLogic{
+		Sect:         "天玄",
+		Name:         "乾坤妙法",
+		Scope:        SkillScopeAlly,
+		TargetMode:   SkillTargetAll,
+		TargetCount:  10,
+		CostMP:       0,
+		ConsumeAllSP: true,
+		Formula: SkillFormula{
+			EffectType: 0,
+		},
+		Buff: &SkillBuffConfig{
+			TargetSelf:    false,
+			Name:          "乾坤妙法状态",
+			BuffType:      BuffTypeDamageBonus,
+			Duration:      3,
+			DisplayText:   "伤",
+			DisplayVisual: 10,
+			Effects: []BuffEffectStat{
+				{EffectKey: "增伤", BaseValue: 0, LevelGrowth: 0.015, IsPercent: true},
+			},
+		},
+		Visuals: SkillVisuals{
+			ActionType:   SkillMotionCast,
+			TargetEffect: VisualCrescent,
+		},
+	})
+
+	RegisterSkillLogicByName("冰心诀", &SkillLogic{
+		Sect:                  "天玄",
+		Name:                  "冰心诀",
+		Scope:                 SkillScopeAlly,
+		TargetMode:            SkillTargetMulti,
+		TargetCount:           4,
+		CostMP:                36,
+		SelectLowestHPPercent: true,
+		Formula: SkillFormula{
+			EffectType:   EffectTypeHealHP,
+			BaseAmount:   140,
+			AttackRate:   0.30,
+			LevelScaling: 30,
+			Variance:     0.05,
+			CanCrit:      true,
+		},
+		Visuals: SkillVisuals{
+			ActionType:   SkillMotionCast,
+			TargetEffect: VisualHealCross,
+		},
+	})
+
+	RegisterSkillLogicByName("灵动九天", &SkillLogic{
+		Sect:        "天玄",
+		Name:        "灵动九天",
+		Scope:       SkillScopeAlly,
+		TargetMode:  SkillTargetAll,
+		TargetCount: 10,
+		CostMP:      0,
+		Formula: SkillFormula{
+			EffectType: 0,
+		},
+		Buff: &SkillBuffConfig{
+			TargetSelf:    false,
+			Name:          "灵动九天状态",
+			BuffType:      BuffTypeMagicalCritRate,
+			Element:       "法术",
+			IsPermanent:   true,
+			Duration:      99,
+			DisplayText:   "灵",
+			DisplayVisual: 10,
+			Effects: []BuffEffectStat{
+				{EffectKey: "法攻", BaseValue: 0, LevelGrowth: 40, IsPercent: false},
+				{EffectKey: "法暴", BaseValue: 0, LevelGrowth: 0.01, IsPercent: true},
+			},
+		},
+		Visuals: SkillVisuals{
+			ActionType:   SkillMotionCast,
+			TargetEffect: VisualCrescent,
+		},
+	})
+
+	RegisterSkillLogicByName("苍云之刃", &SkillLogic{
+		Sect:       "天玄",
+		Name:       "苍云之刃",
+		Scope:      SkillScopeEnemy,
+		TargetMode: SkillTargetSingle,
+		CostMP:     22,
+		Element:    "风",
+		Formula: SkillFormula{
+			EffectType:   EffectTypeMagicalDamage,
+			BaseAmount:   500,
+			AttackRate:   1.10,
+			LevelScaling: 40,
+			Variance:     0.05,
+			CanCrit:      true,
+		},
+		Visuals: SkillVisuals{
+			ActionType:     SkillMotionDash,
+			AttackerEffect: 2,
+			TargetEffect:   206006,
+		},
+	})
+
 	RegisterSkillLogicByName("寒露化雨", &SkillLogic{
 		Sect:        "天玄",
 		Name:        "寒露化雨",
 		Scope:       SkillScopeAlly,
-		TargetMode:  SkillTargetMulti,
-		TargetCount: 3,
-		CostMP:      25,
+		TargetMode:  SkillTargetAll,
+		TargetCount: 10,
+		CostMP:      0,
 		Formula: SkillFormula{
-			EffectType:   EffectTypeHealHP,
-			BaseAmount:   210,
-			AttackRate:   1.15,
-			LevelScaling: 25,
+			EffectType: 0,
+		},
+		Buff: &SkillBuffConfig{
+			TargetSelf:    false,
+			Name:          "寒露化雨状态",
+			BuffType:      BuffTypeRegenMP,
+			Element:       "法术",
+			IsPermanent:   true,
+			Duration:      99,
+			DisplayText:   "露",
+			DisplayVisual: 10,
+			Effects: []BuffEffectStat{
+				{EffectKey: "回蓝", BaseValue: 0, LevelGrowth: 4, IsPercent: false},
+				{EffectKey: "暴伤回避", BaseValue: 0, LevelGrowth: 0.03, IsPercent: true},
+			},
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualWaterfall,
+			TargetEffect: VisualCrescent,
 		},
 	})
 
@@ -1944,9 +2067,10 @@ func registerTianxuanBattleSkills() {
 		Sect:        "天玄",
 		Name:        "天霜落",
 		Scope:       SkillScopeEnemy,
-		TargetMode:  SkillTargetMulti,
-		TargetCount: 5,
+		TargetMode:  SkillTargetSingle,
+		TargetCount: 1,
 		CostMP:      25,
+		Element:     "水",
 		Formula: SkillFormula{
 			EffectType:   EffectTypeMagicalDamage,
 			BaseAmount:   195,
@@ -1967,6 +2091,7 @@ func registerTianxuanBattleSkills() {
 		Scope:      SkillScopeEnemy,
 		TargetMode: SkillTargetSingle,
 		CostMP:     20,
+		Element:    "水",
 		Formula: SkillFormula{
 			EffectType:   EffectTypeMagicalDamage,
 			BaseAmount:   280,
@@ -1982,20 +2107,19 @@ func registerTianxuanBattleSkills() {
 	})
 
 	RegisterSkillLogicByName("甘泽心法", &SkillLogic{
-		Sect:       "天玄",
-		Name:       "甘泽心法",
-		Scope:      SkillScopeSelf,
-		TargetMode: SkillTargetSingle,
-		CostMP:     15,
+		Sect:        "天玄",
+		Name:        "甘泽心法",
+		Scope:       SkillScopeAlly,
+		TargetMode:  SkillTargetAll,
+		TargetCount: 10,
+		CostMP:      30,
+		IsDispel:    true,
 		Formula: SkillFormula{
-			EffectType:   EffectTypeHealHP,
-			BaseAmount:   200,
-			AttackRate:   0.90,
-			LevelScaling: 22,
+			EffectType: 0,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualHeart,
+			TargetEffect: VisualCrescent,
 		},
 	})
 }

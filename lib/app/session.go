@@ -89,6 +89,7 @@ type GameSession struct {
 	scene             *tw_map.MapScene
 	sceneReady        bool
 	loginNoticeSent   bool
+	loginBulletinSent bool
 	buybackSynced     bool
 	mu                sync.Mutex
 	writeMu           sync.Mutex
@@ -438,6 +439,9 @@ func (s *GameSession) Dispatch(pkt *protocol.Packet) {
 	case protocol.OpAnnouncementQuery:
 		s.handleAnnouncementQuery(pkt)
 
+	case protocol.OpActivityPoll:
+		s.handleActivityPollPacket(pkt)
+
 	case protocol.OpBulletinBoard:
 		s.handleBulletinBoardPacket(pkt)
 
@@ -495,8 +499,8 @@ func (s *GameSession) Dispatch(pkt *protocol.Packet) {
 	case protocol.OpMallPacket:
 		s.handleMallPacket(pkt)
 
-	case protocol.OpActivityPoll, protocol.OpMailPoll:
-		// 活动与邮件轮询暂无待处理事件，忽略
+	case protocol.OpMailPoll:
+		// 邮件轮询暂无待处理事件，忽略
 
 	default:
 		log.Printf("[dispatch] 未处理 OpCode=%d elems=%d", pkt.OpCode, len(pkt.Elements))

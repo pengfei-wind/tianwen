@@ -200,7 +200,6 @@ func (s *GameSession) handleCameraAnchor(pkt *protocol.Packet) {
 		s.mu.Unlock()
 		if shouldBroadcastLogin {
 			s.sendActiveSetActivationNotice()
-			s.sendLoginBulletinPopup()
 		}
 		if shouldBroadcastLogin && playerName != "" {
 			broadcastGeneralSystemNotice(FormatLoginBroadcastMessage(playerName), s)

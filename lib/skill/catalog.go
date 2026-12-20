@@ -450,11 +450,11 @@ func registerTianxuanCatalog() {
 		{Name: "轮回决", MaxLevel: 10, IconID: IconID(5871616, 16)},
 		{Name: "乾坤妙法", MaxLevel: 10, IconID: IconID(5871616, 5)},
 		{Name: "冰心诀", MaxLevel: 13, IconID: IconID(5511616, 28)},
-		{Name: "灵动九天", MaxLevel: 10, IconID: IconID(5511616, 25)},
+		{Name: "灵动九天", MaxLevel: 10, IconID: IconID(5511616, 25), CanToggle: true},
 		{Name: "苍云之刃", MaxLevel: 10, IconID: IconID(5871616, 34)},
 	})
 	setCatalogPage(int(SectTianxuan), TabMenJi, 2, []CatalogEntry{
-		{Name: "寒露化雨", MaxLevel: 10, IconID: IconID(5871616, 4)},
+		{Name: "寒露化雨", MaxLevel: 10, IconID: IconID(5871616, 4), CanToggle: true},
 		{Name: "天霜落", MaxLevel: 20, IconID: IconID(5511616, 4)},
 		{Name: "玄晶斩", MaxLevel: 10, IconID: IconID(5511616, 4)},
 		{Name: "甘泽心法", MaxLevel: 1, IconID: IconID(5871616, 1)},

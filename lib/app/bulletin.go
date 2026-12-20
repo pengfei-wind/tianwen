@@ -21,7 +21,7 @@ func DefaultLoginBulletinParagraphs() []BulletinParagraph {
 		{Text: "*9【装备羽翼】_*0开放装备打造、鉴定、追加、打孔、灵石镶嵌与套装效果；羽翼大师处支持羽翼进阶、重铸与羽毛镶嵌。", Centered: false},
 		{Text: "*9【背包合成】_*0随身背包与材料背包支持整理、合并、拆分与丢弃，仓库支持存取；材料合成宗师处开放合成、快速合成与分解。", Centered: false},
 		{Text: "*9【交互战斗】_*0开放组队、好友与黑名单、世界和私聊频道、切磋观战、宠物培养、信件收发及随身商店。", Centered: false},
-		{Text: "*6祝各位道友修行顺遂，点击右上角关闭本窗口。", Centered: false},
+		{Text: "*6祝各位道友修行顺遂，按右软键或点击右下角关闭本窗口。", Centered: false},
 	}
 }
 
@@ -56,6 +56,20 @@ func (s *GameSession) sendActiveSetActivationNotice() {
 		return
 	}
 	s.SendFloatingNotice(notice)
+}
+
+// handleActivityPollPacket 在客户端挂载主界面后首次上报 OpCode 1529 时下发登录公告弹窗
+func (s *GameSession) handleActivityPollPacket(pkt *protocol.Packet) {
+	s.mu.Lock()
+	shouldSend := s.stage == StageInWorld && s.player != nil && !s.loginBulletinSent
+	if shouldSend {
+		s.loginBulletinSent = true
+	}
+	s.mu.Unlock()
+	if !shouldSend {
+		return
+	}
+	s.sendLoginBulletinPopup()
 }
 
 // handleBulletinBoardPacket 处理客户端从菜单查询系统公告（OpCode 1533 SubCmd 6）

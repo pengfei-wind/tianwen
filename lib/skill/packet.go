@@ -80,6 +80,7 @@ func BuildBattleRecords(sectCode int, lookup func(clientID int32, name string) (
 
 			kind := int8(21)
 			group := int8(0)
+			resourceType := int8(0)
 			cost := int32(1202)
 			if cat.CanToggle {
 				group = 1
@@ -90,7 +91,10 @@ func BuildBattleRecords(sectCode int, lookup func(clientID int32, name string) (
 					group = 1
 				}
 				kind = config.DetermineSkillKind(logic)
-				if logic.CostMP > 0 {
+				if logic.ConsumeAllSP {
+					resourceType = 2
+					cost = 12
+				} else if logic.CostMP > 0 {
 					cost = logic.CostMP*10 + 2
 				}
 			}
@@ -100,7 +104,7 @@ func BuildBattleRecords(sectCode int, lookup func(clientID int32, name string) (
 				ClientID:     clientID,
 				Level:        lvl,
 				IconID:       cat.IconID,
-				ResourceType: 0,
+				ResourceType: resourceType,
 				Cost:         cost,
 				Category:     6,
 				Kind:         kind,

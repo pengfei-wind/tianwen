@@ -53,6 +53,7 @@ const (
 	VisualYellowSlash int32 = 201002 // 黄斩
 	VisualHeal        int32 = 205000 // 葫芦加血
 	VisualHealFlash   int32 = 205001 // 葫芦闪光
+	VisualHealCross   int32 = 207002 // 绿色加号回血
 	VisualFireGround  int32 = 206002 // 地面火爆
 	VisualFirePillar  int32 = 206003 // 火柱
 	VisualFirePillars int32 = 206004 // 三火柱
@@ -100,6 +101,9 @@ const (
 	BuffTypeFreeze           BuffType = 13 // 冰冻控制（客户端对应 3040000 冰晶光效）
 	BuffTypeCounter          BuffType = 14 // 反击姿态
 	BuffTypeCharm            BuffType = 15 // 魅惑控制（仅对敌方宠物生效，客户端对应红心特效 3050000 与头顶状态 44）
+	BuffTypeMaxHPWeaken      BuffType = 16 // 最大生命临时削减虚弱（到期恢复）
+	BuffTypeSpeedMod         BuffType = 17 // 速度增减状态
+	BuffTypeMagicDamageHeal  BuffType = 18 // 受到法术伤害时按概率回复自身固定气血
 )
 
 // BuffEffectStat 复合增益中的单个属性项
@@ -179,6 +183,10 @@ type SkillLogic struct {
 	HitLevelScalings        []int32   // 多段连击每段成长，不足时取 Formula.LevelScaling
 	HitEffects              []int32   // 多段连击每段目标特效，未配置时取 Visuals.TargetEffect
 	BreakGuardAfterFirstHit bool      // 多段连击首段后是否无视减伤与护卫
+	SelectLowestHPPercent   bool      // 优先按当前生命值百分比升序选取目标（如冰心诀）
+	IsRevive                bool      // 复活技能，允许选取倒地友方并触发起身复活
+	ConsumeAllSP            bool      // 施放时消耗自身全部怒气（如乾坤妙法）
+	IsDispel                bool      // 净化技能，清除友方目标身上的负面状态（如甘泽心法）
 	IsPassive               bool      // 纯被动技能（战斗主动列表隐藏，入战或受击生效）
 	FallbackToNormalAttack  bool      // 配置未识别或无有效战斗效果，战斗中统一回退为普通攻击
 	Buff                    *SkillBuffConfig
@@ -190,7 +198,7 @@ func (s *SkillLogic) ShouldFallbackToNormalAttack() bool {
 	if s == nil || s.IsPassive || s.FallbackToNormalAttack {
 		return true
 	}
-	return s.Formula.EffectType == 0 && s.Buff == nil
+	return s.Formula.EffectType == 0 && s.Buff == nil && !s.IsDispel
 }
 
 // MultiHitStepParams 返回多段连击第 hitIdx 段的攻击系数、基础威力、每级成长与受击目标特效编号
@@ -276,6 +284,16 @@ var effectKeyTable = []keyAliasInfo{
 		canonical: "法暴",
 		aliases:   []string{"法术暴击率", "法术暴击几率", "法术暴击", "法暴率", "法暴"},
 		isPercent: true,
+	},
+	{
+		canonical: "法伤回血率",
+		aliases:   []string{"法伤回血率", "法伤回血概率", "魔伤回血率", "法术受击回血率"},
+		isPercent: true,
+	},
+	{
+		canonical: "法伤回血",
+		aliases:   []string{"法伤回血量", "法伤回血", "魔伤回血", "法术受击回血"},
+		isPercent: false,
 	},
 	{
 		canonical: "法伤",
@@ -371,6 +389,11 @@ var effectKeyTable = []keyAliasInfo{
 		canonical: "闪避",
 		aliases:   []string{"闪避率", "闪避几率", "闪躲", "闪避"},
 		isPercent: true,
+	},
+	{
+		canonical: "速度",
+		aliases:   []string{"降低速度", "速度降低", "速度下降", "减速", "加速", "速度"},
+		isPercent: false,
 	},
 }
 
@@ -494,6 +517,13 @@ func parseSingleBuffEffect(item string) *BuffEffectStat {
 		return nil
 	}
 
+	hasLevelTerm := strings.Contains(formula, "级") ||
+		strings.Contains(formula, "等级") ||
+		strings.Contains(strings.ToLower(formula), "level") ||
+		strings.Contains(strings.ToLower(formula), "lv") ||
+		strings.Contains(formula, "*L") ||
+		strings.Contains(formula, "*l")
+
 	usesMinusOne := strings.Contains(formula, "级-1") ||
 		strings.Contains(formula, "level-1") ||
 		strings.Contains(formula, "lv-1") ||
@@ -521,6 +551,9 @@ func parseSingleBuffEffect(item string) *BuffEffectStat {
 	} else if idx := strings.LastIndex(cleanFormula, "-"); idx > 0 {
 		basePart = strings.TrimSpace(cleanFormula[:idx])
 		growthPart = strings.TrimSpace(cleanFormula[idx:])
+	} else if hasLevelTerm {
+		basePart = "0"
+		growthPart = cleanFormula
 	} else {
 		basePart = cleanFormula
 	}
@@ -593,6 +626,8 @@ func isEffectKeyword(s string) bool {
 		"法术", "物理", "法攻", "法暴", "法伤", "物攻", "物暴", "物伤", "减伤", "暴伤", "暴伤回避", "暴击", "闪避",
 		"回血", "回蓝", "持续伤害", "增伤", "治疗", "中毒", "护盾", "金钟", "聚气", "回春",
 		"冰冻", "冻结", "冰冻率", "反击", "反击率", "反击系数", "反击提成",
+		"法伤回血", "法伤回血率", "魔伤回血",
+		"速度", "减速", "加速",
 		"雷", "火", "水", "风", "冰", "毒":
 		return true
 	}
@@ -696,6 +731,8 @@ func parseSkillEffectType(r SkillConfigRow) (effectType SkillEffectType, recogni
 	// 被动及无伤害类型的门修/通修技能在战斗中不产生直接伤害或治疗
 	case typeStr == "无" || typeStr == "被动":
 		return 0, true
+	case strings.Contains(typeStr, "净化") || strings.Contains(typeStr, "驱散"):
+		return 0, true
 	case strings.Contains(typeStr, "增益") || strings.Contains(typeStr, "buff") || strings.Contains(typeStr, "状态"):
 		return 0, true
 	// 纯减益或控制技能若未配置基础威力与攻击系数，不附加默认法术伤害
@@ -704,7 +741,7 @@ func parseSkillEffectType(r SkillConfigRow) (effectType SkillEffectType, recogni
 			return 0, true
 		}
 		return EffectTypeMagicalDamage, true
-	case strings.Contains(typeStr, "疗") || strings.Contains(typeStr, "血") || strings.EqualFold(typeStr, "Heal"):
+	case strings.Contains(typeStr, "复活") || strings.Contains(typeStr, "疗") || strings.Contains(typeStr, "血") || strings.EqualFold(typeStr, "Heal"):
 		return EffectTypeHealHP, true
 	case strings.Contains(typeStr, "物") || strings.EqualFold(typeStr, "Physical"):
 		return EffectTypePhysicalDamage, true
@@ -715,6 +752,24 @@ func parseSkillEffectType(r SkillConfigRow) (effectType SkillEffectType, recogni
 	}
 }
 
+// inferDefaultSkillElement 根据技能名称推导默认五行元素属性
+func inferDefaultSkillElement(name string) string {
+	switch name {
+	case "天霜落", "玄晶斩":
+		return "水"
+	case "苍云之刃", "风卷残云", "烈风舞":
+		return "风"
+	case "三昧真火", "天火燎原", "火海刀山", "火神护体", "离火攻心":
+		return "火"
+	case "雷霆万钧", "九天神雷", "唤雷咒", "雷神护体":
+		return "雷"
+	case "裂地咒", "飞沙走石":
+		return "土"
+	default:
+		return ""
+	}
+}
+
 // ToSkillLogic 将单行 CSV 配置转为 SkillLogic
 func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 	logic := &SkillLogic{
@@ -722,6 +777,7 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 		Name:          r.Name,
 		CostMP:        r.CostMP,
 		CooldownTurns: r.CooldownTurns,
+		Element:       inferDefaultSkillElement(r.Name),
 	}
 
 	scopeStr := strings.TrimSpace(r.Scope)
@@ -765,6 +821,18 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 			return 5
 		}
 	}
+	if r.Name == "冰心诀" {
+		logic.SelectLowestHPPercent = true
+	}
+	if strings.Contains(strings.TrimSpace(r.EffectType), "复活") || r.Name == "轮回决" {
+		logic.IsRevive = true
+	}
+	if r.Name == "乾坤妙法" {
+		logic.ConsumeAllSP = true
+	}
+	if strings.Contains(strings.TrimSpace(r.EffectType), "净化") || strings.Contains(strings.TrimSpace(r.EffectType), "驱散") || r.Name == "甘泽心法" {
+		logic.IsDispel = true
+	}
 
 	effectType, effectRecognized := parseSkillEffectType(r)
 
@@ -779,7 +847,7 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 		AttackRate:   atkRate,
 		LevelScaling: r.LevelScaling,
 		Variance:     DefaultDamageVariance,
-		CanCrit:      effectType != EffectTypeHealHP && effectType != 0,
+		CanCrit:      effectType != 0 && effectType != EffectTypeHealMP,
 	}
 
 	action, attackerEffect := resolveActionAndCasterEffect(r.ActionType, r.CasterEffect)
@@ -870,9 +938,15 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 			displayVisual = 10
 		} else if targetSkillsStr != "" {
 			switch {
+			case strings.Contains(targetSkillsStr, "法伤回血") || strings.Contains(targetSkillsStr, "魔伤回血"):
+				bType = BuffTypeMagicDamageHeal
+				displayVisual = 44
+				if dispText == "" {
+					dispText = "倒转乾坤"
+				}
 			case strings.Contains(targetSkillsStr, "回血") || strings.Contains(targetSkillsStr, "自动回血") || strings.Contains(targetSkillsStr, "生命恢复") || strings.Contains(targetSkillsStr, "回春") || strings.Contains(targetSkillsStr, "持续回血"):
 				bType = BuffTypeRegenHP
-				displayVisual = 44
+				displayVisual = 10
 				if dispText == "" {
 					if val > 0 {
 						dispText = fmt.Sprintf("回春+%d", val)
@@ -882,7 +956,7 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 				}
 			case strings.Contains(targetSkillsStr, "回蓝") || strings.Contains(targetSkillsStr, "自动回蓝") || strings.Contains(targetSkillsStr, "真气恢复") || strings.Contains(targetSkillsStr, "聚气") || strings.Contains(targetSkillsStr, "持续回蓝"):
 				bType = BuffTypeRegenMP
-				displayVisual = 30
+				displayVisual = 10
 				if dispText == "" {
 					if val > 0 {
 						dispText = fmt.Sprintf("聚气+%d", val)
@@ -918,10 +992,22 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 				if dispText == "" {
 					dispText = "神龙摆尾"
 				}
+			case strings.Contains(targetSkillsStr, "减速") || strings.Contains(targetSkillsStr, "降低速度"):
+				bType = BuffTypeSpeedMod
+				displayVisual = 20
+				if dispText == "" {
+					dispText = "减速"
+				}
+			case strings.Contains(targetSkillsStr, "加速") || strings.Contains(targetSkillsStr, "速度"):
+				bType = BuffTypeSpeedMod
+				displayVisual = 10
+				if dispText == "" {
+					dispText = "加速"
+				}
 			case strings.Contains(targetSkillsStr, "法术暴击") || strings.Contains(targetSkillsStr, "法暴"):
 				bType = BuffTypeMagicalCritRate
 				elem = "法术"
-				displayVisual = 40
+				displayVisual = 10
 				if dispText == "" {
 					if rate > 0 {
 						dispText = fmt.Sprintf("法暴+%.0f%%", rate*100)
@@ -932,7 +1018,7 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 			case strings.Contains(targetSkillsStr, "物理暴击") || strings.Contains(targetSkillsStr, "物暴"):
 				bType = BuffTypePhysicalCritRate
 				elem = "物理"
-				displayVisual = 40
+				displayVisual = 10
 				if dispText == "" {
 					if rate > 0 {
 						dispText = fmt.Sprintf("物暴+%.0f%%", rate*100)
@@ -942,19 +1028,19 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 				}
 			case strings.Contains(targetSkillsStr, "暴伤") || strings.Contains(targetSkillsStr, "暴击伤害"):
 				bType = BuffTypeCritDamageBonus
-				displayVisual = 40
+				displayVisual = 10
 				if dispText == "" && rate > 0 {
 					dispText = fmt.Sprintf("暴伤+%.0f%%", rate*100)
 				}
 			case strings.Contains(targetSkillsStr, "暴"):
 				bType = BuffTypeCritRateBonus
-				displayVisual = 40
+				displayVisual = 10
 				if dispText == "" && rate > 0 {
 					dispText = fmt.Sprintf("暴击+%.0f%%", rate*100)
 				}
 			case strings.Contains(targetSkillsStr, "防") || strings.Contains(targetSkillsStr, "减伤") || strings.Contains(targetSkillsStr, "金钟") || strings.Contains(targetSkillsStr, "护盾"):
 				bType = BuffTypeDefenseBonus
-				displayVisual = 41
+				displayVisual = 10
 				if dispText == "" && rate > 0 {
 					dispText = fmt.Sprintf("减伤+%.0f%%", rate*100)
 				}
@@ -1100,6 +1186,8 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 			hasFreeze := false
 			hasCharm := false
 			hasCounter := false
+			hasSpeedDown := false
+			hasSpeedUp := false
 			for _, eff := range compositeEffects {
 				switch eff.EffectKey {
 				case "法攻", "物攻", "攻击", "增伤":
@@ -1108,7 +1196,7 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 					hasCrit = true
 				case "减伤", "防御":
 					hasDef = true
-				case "回血", "治疗":
+				case "回血", "治疗", "法伤回血率", "法伤回血":
 					hasHeal = true
 				case "回蓝":
 					hasMana = true
@@ -1120,6 +1208,12 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 					hasCharm = true
 				case "反击率", "反击系数", "反击提成":
 					hasCounter = true
+				case "速度":
+					if eff.BaseValue < 0 || eff.LevelGrowth < 0 {
+						hasSpeedDown = true
+					} else {
+						hasSpeedUp = true
+					}
 				}
 			}
 			if r.BuffDisplayVisual > 0 {
@@ -1131,16 +1225,10 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 					displayVisual = 44
 				} else if hasCounter {
 					displayVisual = 41
-				} else if hasAtk {
+				} else if hasSpeedDown {
+					displayVisual = 20
+				} else if hasSpeedUp || hasAtk || hasDef || hasHeal || hasCrit || hasMana {
 					displayVisual = 10
-				} else if hasDef {
-					displayVisual = 41
-				} else if hasHeal {
-					displayVisual = 44
-				} else if hasCrit {
-					displayVisual = 40
-				} else if hasMana {
-					displayVisual = 30
 				} else if hasDot {
 					displayVisual = 23
 				} else {
@@ -1175,10 +1263,14 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 		}
 	}
 
+	if !logic.IsPassive && logic.Visuals.TargetEffect == 0 && (logic.Scope == SkillScopeSelf || logic.Scope == SkillScopeAlly) && (strings.Contains(r.EffectType, "增益") || (logic.Buff != nil && logic.Formula.EffectType == 0)) {
+		logic.Visuals.TargetEffect = VisualCrescent
+	}
+
 	hasUnrecognizedConfig := (scopeStr != "" && !scopeRecognized) ||
 		(modeStr != "" && !modeRecognized) ||
 		!effectRecognized
-	if !logic.IsPassive && (hasUnrecognizedConfig || (logic.Formula.EffectType == 0 && logic.Buff == nil)) {
+	if !logic.IsPassive && (hasUnrecognizedConfig || (logic.Formula.EffectType == 0 && logic.Buff == nil && !logic.IsDispel)) {
 		logic.FallbackToNormalAttack = true
 		logic.Scope = SkillScopeEnemy
 		logic.TargetOwnPet = false
@@ -1241,7 +1333,7 @@ func DeriveSkillVisuals(name string, sect int) (int32, int32) {
 	}
 	if strings.Contains(name, "露") || strings.Contains(name, "春") ||
 		strings.Contains(name, "回魂") || strings.Contains(name, "海纳") {
-		return VisualHeal, 0
+		return VisualHealCross, 0
 	}
 	if strings.Contains(name, "龙") {
 		return VisualGoldDragon, 0
@@ -1412,6 +1504,9 @@ func registerSkillRowLocked(row SkillConfigRow) {
 		if existingLogic != nil && existingLogic.ClientID != 0 && newLogic.ClientID == 0 {
 			newLogic.ClientID = existingLogic.ClientID
 		}
+		if newLogic.Element == "" && existingLogic != nil && existingLogic.Element != "" {
+			newLogic.Element = existingLogic.Element
+		}
 		if newLogic.Buff == nil && existingLogic != nil && existingLogic.Buff != nil {
 			newLogic.Buff = existingLogic.Buff
 		}
@@ -1554,17 +1649,17 @@ var DefaultSectSkillRows = []SkillConfigRow{
 	{Sect: "昆仑", Name: "雷霆万钧", TargetMode: "单体", TargetCount: 1, Scope: "敌方", EffectType: "法术", CostMP: 20, BaseAmount: 300, AttackRate: 1.50, LevelScaling: 30, TargetEffect: 208000, ActionType: "原地"},
 	{Sect: "昆仑", Name: "九天神雷", TargetMode: "多目标", TargetCount: 5, Scope: "敌方", EffectType: "法术", CostMP: 25, BaseAmount: 210, AttackRate: 1.15, LevelScaling: 22, TargetEffect: 208000, ActionType: "原地"},
 	{Sect: "昆仑", Name: "火神护体", TargetMode: "单体", TargetCount: 1, Scope: "自身", EffectType: "治疗", CostMP: 120, BaseAmount: 150, AttackRate: 0.00, LevelScaling: 20, TargetEffect: 216001, ActionType: "原地"},
-	{Sect: "昆仑", Name: "飞仙护体", TargetMode: "全体", TargetCount: 10, Scope: "友方", EffectType: "纯增益", CostMP: 0, BaseAmount: 0, AttackRate: 0.00, LevelScaling: 0, TargetEffect: 216000, TargetEffectStr: "216000-41", BuffDisplayVisual: 41, ActionType: "原地", BuffTarget: "友方", TargetSkills: "复合", BuffRateStr: "减伤:5%+0.2%*级-回血:50+5*级", BuffDurationStr: "永久", BuffText: "飞仙"},
-	{Sect: "昆仑", Name: "雷神护体", TargetMode: "全体", TargetCount: 10, Scope: "友方", EffectType: "纯增益", CostMP: 0, BaseAmount: 0, AttackRate: 0.00, LevelScaling: 0, TargetEffect: 208000, TargetEffectStr: "208000-10", BuffDisplayVisual: 10, ActionType: "原地", BuffTarget: "友方", TargetSkills: "复合", BuffRateStr: "法攻:50+2*级-法暴:10%+0.2%*级", BuffDurationStr: "永久", BuffText: "雷神"},
+	{Sect: "昆仑", Name: "飞仙护体", TargetMode: "全体", TargetCount: 10, Scope: "友方", EffectType: "纯增益", CostMP: 0, BaseAmount: 0, AttackRate: 0.00, LevelScaling: 0, TargetEffect: 207010, TargetEffectStr: "207010-10", BuffDisplayVisual: 10, ActionType: "原地", BuffTarget: "友方", TargetSkills: "复合", BuffRateStr: "减伤:5%+0.2%*级-回血:50+5*级", BuffDurationStr: "永久", BuffText: "仙"},
+	{Sect: "昆仑", Name: "雷神护体", TargetMode: "全体", TargetCount: 10, Scope: "友方", EffectType: "纯增益", CostMP: 0, BaseAmount: 0, AttackRate: 0.00, LevelScaling: 0, TargetEffect: 207010, TargetEffectStr: "207010-10", BuffDisplayVisual: 10, ActionType: "原地", BuffTarget: "友方", TargetSkills: "复合", BuffRateStr: "法攻:50+2*级-法暴:10%+0.2%*级", BuffDurationStr: "永久", BuffText: "雷"},
 	{Sect: "昆仑", Name: "火海刀山", TargetMode: "全体", TargetCount: 10, Scope: "敌方", EffectType: "法术", CostMP: 30, BaseAmount: 150, AttackRate: 0.90, LevelScaling: 15, TargetEffect: 206004, ActionType: "原地"},
 
 	{Sect: "蜀山", Name: "御剑诀", TargetMode: "单体", TargetCount: 1, Scope: "敌方", EffectType: "物理", CostMP: 15, BaseAmount: 200, AttackRate: 1.30, LevelScaling: 20, TargetEffect: 201002, ActionType: "冲刺"},
 	{Sect: "蜀山", Name: "万剑归宗", TargetMode: "多目标", TargetCount: 5, Scope: "敌方", EffectType: "物理", CostMP: 25, BaseAmount: 160, AttackRate: 1.10, LevelScaling: 16, TargetEffect: 207005, ActionType: "原地"},
 
-	{Sect: "蓬莱", Name: "海纳百川", TargetMode: "单体", TargetCount: 1, Scope: "友方", EffectType: "治疗", CostMP: 20, BaseAmount: 300, AttackRate: 1.50, LevelScaling: 35, TargetEffect: 205000, ActionType: "原地"},
+	{Sect: "蓬莱", Name: "海纳百川", TargetMode: "单体", TargetCount: 1, Scope: "友方", EffectType: "治疗", CostMP: 20, BaseAmount: 300, AttackRate: 1.50, LevelScaling: 35, TargetEffect: 207002, ActionType: "原地"},
 	{Sect: "蓬莱", Name: "如沐春风", TargetMode: "多目标", TargetCount: 3, Scope: "友方", EffectType: "治疗", CostMP: 25, BaseAmount: 200, AttackRate: 1.10, LevelScaling: 25, TargetEffect: 203017, ActionType: "原地"},
-	{Sect: "蓬莱", Name: "甘露咒", TargetMode: "单体", TargetCount: 1, Scope: "友方", EffectType: "治疗", CostMP: 15, BaseAmount: 400, AttackRate: 1.80, LevelScaling: 40, TargetEffect: 205000, ActionType: "原地"},
-	{Sect: "蓬莱", Name: "三花聚顶", TargetMode: "全体", TargetCount: 5, Scope: "友方", EffectType: "治疗", CostMP: 30, BaseAmount: 250, AttackRate: 1.20, LevelScaling: 30, TargetEffect: 205001, ActionType: "原地"},
+	{Sect: "蓬莱", Name: "甘露咒", TargetMode: "单体", TargetCount: 1, Scope: "友方", EffectType: "治疗", CostMP: 15, BaseAmount: 400, AttackRate: 1.80, LevelScaling: 40, TargetEffect: 207002, ActionType: "原地"},
+	{Sect: "蓬莱", Name: "三花聚顶", TargetMode: "全体", TargetCount: 5, Scope: "友方", EffectType: "治疗", CostMP: 30, BaseAmount: 250, AttackRate: 1.20, LevelScaling: 30, TargetEffect: 207002, ActionType: "原地"},
 	{Sect: "蓬莱", Name: "烈风舞", TargetMode: "多目标", TargetCount: 5, Scope: "敌方", EffectType: "法术", CostMP: 20, BaseAmount: 240, AttackRate: 1.30, LevelScaling: 22, TargetEffect: 208001, ActionType: "原地"},
 
 	{Sect: "无双", Name: "无双突", TargetMode: "单体", TargetCount: 1, Scope: "敌方", EffectType: "物理", CostMP: 15, BaseAmount: 280, AttackRate: 1.45, LevelScaling: 26, TargetEffect: 207004, ActionType: "冲刺"},
@@ -1589,7 +1684,8 @@ var DefaultSectSkillRows = []SkillConfigRow{
 	{Sect: "天玄", Name: "冥王暴杀", TargetMode: "多目标", TargetCount: 5, Scope: "敌方", EffectType: "法术", CostMP: 25, BaseAmount: 210, AttackRate: 1.25, LevelScaling: 22, TargetEffect: 209003, ActionType: "原地"},
 	{Sect: "天玄", Name: "气冲霄汉", TargetMode: "单体", TargetCount: 1, Scope: "敌方", EffectType: "法术", CostMP: 15, BaseAmount: 230, AttackRate: 1.30, LevelScaling: 22, TargetEffect: 206005, ActionType: "原地"},
 	{Sect: "天玄", Name: "风卷残云", TargetMode: "多目标", TargetCount: 3, Scope: "敌方", EffectType: "法术", CostMP: 20, BaseAmount: 180, AttackRate: 1.15, LevelScaling: 19, TargetEffect: 208001, ActionType: "原地"},
-	{Sect: "天玄", Name: "莹雪追风", TargetMode: "多目标", TargetCount: 4, Scope: "敌方", EffectType: "法术", CostMP: 20, BaseAmount: 165, AttackRate: 1.05, LevelScaling: 17, TargetEffect: 209007, ActionType: "原地"},
+	{Sect: "天玄", Name: "莹雪追风", TargetMode: "全体", TargetCount: 10, Scope: "友方", EffectType: "纯增益", CostMP: 38, TargetEffect: 207010, TargetEffectStr: "207010-10", BuffDisplayVisual: 10, ActionType: "原地", BuffTarget: "友方", TargetSkills: "速度", BuffRateStr: "速度:20*级", BuffDurationStr: "3", BuffText: "速"},
+	{Sect: "天玄", Name: "苍云之刃", TargetMode: "单体", TargetCount: 1, Scope: "敌方", EffectType: "法术", CostMP: 22, BaseAmount: 500, AttackRate: 1.10, LevelScaling: 40, TargetEffect: 206006, ActionType: "冲刺"},
 }
 
 var csvHeaders = []string{

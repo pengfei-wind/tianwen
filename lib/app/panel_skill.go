@@ -274,17 +274,35 @@ func (s *GameSession) toggleSkillSwitch(skillName string) {
 		_ = s.SavePlayer()
 	}
 	s.sendCharacterSkillList()
-	if s.battle != nil && s.battle.active && s.skillUI.activeToggleSkill != "" {
-		if s.battle.spar != nil {
-			if logic := config.GetSkillLogic(s.skillUI.activeToggleSkill); logic != nil {
-				lvl, _ := s.LookupLearnedSkillLevel(s.skillUI.activeToggleSkill, logic.ClientID)
-				if lvl <= 0 {
-					lvl = 1
+	if s.battle != nil && s.battle.active {
+		if s.skillUI.activeToggleSkill != "" {
+			if s.battle.spar != nil {
+				if logic := config.GetSkillLogic(s.skillUI.activeToggleSkill); logic != nil {
+					lvl, _ := s.LookupLearnedSkillLevel(s.skillUI.activeToggleSkill, logic.ClientID)
+					if lvl <= 0 {
+						lvl = 1
+					}
+					s.battle.spar.ApplyToggleSkill(s, s.skillUI.activeToggleSkill, logic, lvl)
 				}
-				s.battle.spar.ApplyToggleSkill(s, s.skillUI.activeToggleSkill, logic, lvl)
+			} else if s.battle.team != nil {
+				if logic := config.GetSkillLogic(s.skillUI.activeToggleSkill); logic != nil {
+					lvl, _ := s.LookupLearnedSkillLevel(s.skillUI.activeToggleSkill, logic.ClientID)
+					if lvl <= 0 {
+						lvl = 1
+					}
+					s.battle.team.ApplyToggleSkill(s, s.skillUI.activeToggleSkill, logic, lvl)
+				}
+			} else {
+				s.applyStartOfBattleToggleSkill()
 			}
 		} else {
-			s.applyStartOfBattleToggleSkill()
+			if s.battle.spar != nil {
+				s.battle.spar.ClearToggleSkill(s)
+			} else if s.battle.team != nil {
+				s.battle.team.ClearToggleSkill(s)
+			} else {
+				s.applyStartOfBattleToggleSkill()
+			}
 		}
 	}
 }

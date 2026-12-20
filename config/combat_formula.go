@@ -43,6 +43,8 @@ type BattleStats struct {
 	FlatDamage           int32   // 附加固定伤害点数
 	EnhanceBonus         float64 // 攻强增伤比例
 	EnhanceReduction     float64 // 防强减伤比例
+	ElementAttack        int32   // 对应技能元素的属性攻击力
+	ElementDefense       int32   // 对应技能元素的属性抗性值
 	Penetrate            float64 // 物理或法术穿透比例（0.0~0.8）
 	MustHit              bool    // 必中：无视目标闪避必定命中
 	MagicCritDamageBonus float64 // 法怒：法术暴击时附加暴击伤害加成比例
@@ -118,6 +120,15 @@ func NormalAttackSpec() HitSpec {
 		Variance:   DefaultDamageVariance,
 		CanCrit:    true,
 	}
+}
+
+// NormalAttackSpecFor 按是否法系职业返回普通攻击的统一结算规格
+func NormalAttackSpecFor(isMagical bool) HitSpec {
+	spec := NormalAttackSpec()
+	if isMagical {
+		spec.EffectType = EffectTypeMagicalDamage
+	}
+	return spec
 }
 
 // CounterAttackSpec 返回被动反击的统一结算规格
@@ -287,6 +298,25 @@ func ResolveDamageHit(caster, target BattleStats, spec HitSpec) SkillHitResult {
 			factor := 1.0 - spec.Variance + skillRandFloat()*(2*spec.Variance)
 			raw *= factor
 		}
+		if spec.EffectType == EffectTypeHealHP {
+			effCrit := EffectiveCritRate(caster.CritRate, 0)
+			if spec.CanCrit && effCrit > 0 && skillRandFloat() < effCrit {
+				res.IsCrit = true
+				critDmgBonus := caster.CritDamageBonus
+				if caster.MagicCritDamageBonus > 0 {
+					critDmgBonus += caster.MagicCritDamageBonus
+				}
+				raw *= EffectiveCritMultiplier(critDmgBonus, 0)
+			}
+			if caster.DamageBonus != 0 {
+				mult := 1.0 + caster.DamageBonus
+				if mult < MinDamageMultiplier {
+					mult = MinDamageMultiplier
+				}
+				raw *= mult
+			}
+			raw = ApplyEnhanceRatio(raw, caster.EnhanceBonus, 0)
+		}
 		amount := int32(math.Round(raw))
 		if amount < 1 {
 			amount = 1
@@ -405,6 +435,9 @@ func ResolveDamageHit(caster, target BattleStats, spec HitSpec) SkillHitResult {
 		dmg = 1
 	}
 	dmg = ApplyLowHPDamageReduce(dmg, target.HP, target.MaxHP, target.LowHPDamageReduce)
+	if elemBonus := caster.ElementAttack - target.ElementDefense; elemBonus > 0 {
+		dmg += elemBonus
+	}
 
 	res.Amount = dmg
 	if dmg >= target.HP {

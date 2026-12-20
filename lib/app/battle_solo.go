@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"sort"
 	"sync"
 	"time"
 
@@ -133,6 +134,8 @@ func (b *BattleSession) addOrRefreshBuff(isAlly bool, targetID int32, buff Activ
 	if isAlly {
 		if targetID == b.playerUnitID {
 			addOrRefreshBuffInSlice(&b.playerBuffs, buff)
+		} else if b.pet != nil && targetID == b.pet.ID {
+			addOrRefreshBuffInSlice(&b.pet.Buffs, buff)
 		}
 		return
 	}
@@ -262,6 +265,15 @@ func (s *GameSession) applyStartOfBattleToggleSkill() {
 	}
 	toggleName := s.resolveToggleSkillNameLocked()
 	if toggleName == "" {
+		clearEffects := applyOrClearToggleBuffInSlice(s.battle.playerUnitID, s.battle.playerUnitID, &s.battle.playerBuffs, nil)
+		if s.battle.pet != nil {
+			clearEffects = append(clearEffects, applyOrClearToggleBuffInSlice(s.battle.pet.ID, s.battle.playerUnitID, &s.battle.pet.Buffs, nil)...)
+		}
+		if len(clearEffects) > 0 {
+			immPkt := newBattleImmediateEffectsPacket(clearEffects...)
+			_ = s.SendPacket(immPkt)
+			s.battle.deliverToSpectators(immPkt)
+		}
 		return
 	}
 
@@ -276,10 +288,31 @@ func (s *GameSession) applyStartOfBattleToggleSkill() {
 	}
 
 	ab := buildActiveBuffFromSkill(logic, toggleName, lvl)
-
-	s.battle.addOrRefreshBuff(true, s.battle.playerUnitID, ab)
-	introEffects := []BattleEffect{
-		buffBattleEffect(s.battle.playerUnitID, ab, ab.DisplayText),
+	introEffects := applyOrClearToggleBuffInSlice(s.battle.playerUnitID, s.battle.playerUnitID, &s.battle.playerBuffs, &ab)
+	if s.battle.pet != nil {
+		if isTeamWideToggleLogic(logic) && s.battle.pet.HP > 0 {
+			introEffects = append(introEffects, applyOrClearToggleBuffInSlice(s.battle.pet.ID, s.battle.playerUnitID, &s.battle.pet.Buffs, &ab)...)
+		} else {
+			introEffects = append(introEffects, applyOrClearToggleBuffInSlice(s.battle.pet.ID, s.battle.playerUnitID, &s.battle.pet.Buffs, nil)...)
+		}
+	}
+	introEffects = append(introEffects, collectStartOfRoundManaRegenEffects(
+		s.battle.playerUnitID,
+		s.player.HP,
+		&s.player.MP,
+		s.player.TotalStats.MaxMP,
+		s.battle.playerBuffs,
+		collectPlayerEquipEffects(s.player),
+	)...)
+	if s.battle.pet != nil && s.battle.pet.HP > 0 {
+		introEffects = append(introEffects, collectStartOfRoundManaRegenEffects(
+			s.battle.pet.ID,
+			s.battle.pet.HP,
+			&s.battle.pet.MP,
+			s.battle.pet.MaxMP,
+			s.battle.pet.Buffs,
+			battleEquipEffects{},
+		)...)
 	}
 
 	immPkt := newBattleImmediateEffectsPacket(introEffects...)
@@ -830,12 +863,13 @@ func (s *GameSession) executePlayerBattleCommand(cmd BattleCommand) (bool, int8)
 			}
 		}
 
+		actType, targetEff := resolveBattleConsumableActionVisual(isRevive)
 		s.sendBattleActionWithEffects(
 			b.playerUnitID,
-			battleActionClientInstant,
+			actType,
 			0,
 			targetID,
-			0,
+			targetEff,
 			item.Name,
 			effects...,
 		)
@@ -844,7 +878,10 @@ func (s *GameSession) executePlayerBattleCommand(cmd BattleCommand) (bool, int8)
 	case battleActionSkill:
 		logic, skillName, skillLevel := s.resolveBattleSkill(cmd)
 		costMP := defaultBattleSkillMPCost
-		if logic != nil && logic.CostMP > 0 {
+		consumeAllSP := logic != nil && !logic.ShouldFallbackToNormalAttack() && logic.ConsumeAllSP
+		if consumeAllSP || (logic != nil && !logic.ShouldFallbackToNormalAttack() && skill.IsToggleable(skillName) && logic.CostMP == 0) {
+			costMP = 0
+		} else if logic != nil && logic.CostMP > 0 {
 			costMP = logic.CostMP
 		}
 		var cooldownRemaining int32
@@ -854,21 +891,32 @@ func (s *GameSession) executePlayerBattleCommand(cmd BattleCommand) (bool, int8)
 				s.SendSystemNotice(fmt.Sprintf("%s冷却中，还需 %d 回合后才能继续使用。", skillName, cooldownRemaining))
 			}
 		}
+		insufficientSP := consumeAllSP && p.SP <= 0
+		if cooldownRemaining == 0 && insufficientSP {
+			s.SendSystemNotice(fmt.Sprintf("怒气不足，无法施放%s，改用普通攻击。", skillName))
+		}
 		missingOwnPet := logic != nil && !logic.ShouldFallbackToNormalAttack() && logic.TargetOwnPet && (b.pet == nil || b.pet.HP <= 0)
 		missingEnemyPet := logic != nil && !logic.ShouldFallbackToNormalAttack() && logic.TargetEnemyPet
-		if cooldownRemaining == 0 && missingOwnPet {
+		if cooldownRemaining == 0 && !insufficientSP && missingOwnPet {
 			s.SendSystemNotice("当前没有存活的出战宠物，改用普通攻击。")
-		} else if cooldownRemaining == 0 && missingEnemyPet {
+		} else if cooldownRemaining == 0 && !insufficientSP && missingEnemyPet {
 			s.SendSystemNotice(fmt.Sprintf("%s仅对敌方宠物生效，改用普通攻击。", skillName))
 		}
-		if cooldownRemaining == 0 && !missingOwnPet && !missingEnemyPet && p.MP >= costMP && logic != nil && !logic.ShouldFallbackToNormalAttack() {
-			p.MP -= costMP
-			p.SP = clampInt16(int32(p.SP)+int32(defaultBattleSkillSPGain), 0, int32(resolvePlayerMaxSP(p)))
+		if cooldownRemaining == 0 && !insufficientSP && !missingOwnPet && !missingEnemyPet && p.MP >= costMP && logic != nil && !logic.ShouldFallbackToNormalAttack() {
+			var spentSP int32
+			if consumeAllSP {
+				spentSP = int32(p.SP)
+				p.SP = 0
+			} else {
+				p.MP -= costMP
+				p.SP = clampInt16(int32(p.SP)+int32(defaultBattleSkillSPGain), 0, int32(resolvePlayerMaxSP(p)))
+			}
 
 			isMagical := logic.Formula.EffectType != config.EffectTypePhysicalDamage
 			casterSnap := capturePlayerCombatantStats(p, b.playerUnitID)
 			caster := buildConfigBattleStats(casterSnap, b.playerBuffs, isMagical)
 			caster.DamageBonus += calcSkillDamageBonusFromBuffs(b.playerBuffs, logic)
+			applySkillElementBonusToCaster(&caster, casterSnap, logic.Element)
 
 			var candidates []config.BattleStats
 			primaryTargetID := cmd.TargetID
@@ -876,8 +924,27 @@ func (s *GameSession) executePlayerBattleCommand(cmd BattleCommand) (bool, int8)
 				primaryTargetID = b.pet.ID
 				candidates = append(candidates, buildPetConfigBattleStats(b.pet, isMagical))
 			} else if logic.Scope == config.SkillScopeAlly || logic.Scope == config.SkillScopeSelf {
-				primaryTargetID = b.playerUnitID
-				candidates = append(candidates, caster)
+				if logic.Scope == config.SkillScopeAlly && logic.IsRevive {
+					candidates = append(candidates, caster)
+					if b.pet != nil {
+						candidates = append(candidates, buildPetConfigBattleStats(b.pet, isMagical))
+					}
+					if b.pet != nil && cmd.TargetID == b.pet.ID {
+						primaryTargetID = b.pet.ID
+					} else if cmd.TargetID == b.playerUnitID {
+						primaryTargetID = b.playerUnitID
+					} else if b.pet != nil && b.pet.HP <= 0 {
+						primaryTargetID = b.pet.ID
+					} else {
+						primaryTargetID = b.playerUnitID
+					}
+				} else {
+					primaryTargetID = b.playerUnitID
+					candidates = append(candidates, caster)
+					if logic.Scope == config.SkillScopeAlly && (logic.SelectLowestHPPercent || logic.TargetMode == config.SkillTargetAll) && b.pet != nil && b.pet.HP > 0 {
+						candidates = append(candidates, buildPetConfigBattleStats(b.pet, isMagical))
+					}
+				}
 			} else {
 				enemy := b.findEnemy(primaryTargetID)
 				if enemy != nil {
@@ -943,24 +1010,58 @@ func (s *GameSession) executePlayerBattleCommand(cmd BattleCommand) (bool, int8)
 			plan := logic.Execute(caster, int32(skillLevel), primaryTargetID, candidates)
 
 			var effects []BattleEffect
+			dodgedTargets := make(map[int32]bool)
 
 			for _, hit := range plan.Hits {
 				if hit.IsHeal {
-					if b.pet != nil && hit.TargetID == b.pet.ID {
-						actual := applyBattleHealToHP(&b.pet.HP, b.pet.MaxHP, hit.Amount)
+					if logic.IsRevive {
+						if b.pet != nil && hit.TargetID == b.pet.ID {
+							revEff, revived := applySkillReviveOrHealEffects(b.pet.ID, &b.pet.HP, b.pet.MaxHP, &b.pet.Buffs, hit.Amount)
+							effects = append(effects, revEff...)
+							if revived {
+								b.pet.defending = false
+								b.pet.guardTargetID = 0
+							}
+						} else {
+							revEff, revived := applySkillReviveOrHealEffects(b.playerUnitID, &p.HP, p.TotalStats.MaxHP, &b.playerBuffs, hit.Amount)
+							effects = append(effects, revEff...)
+							if revived {
+								b.playerDefending = false
+								b.playerGuardPet = false
+							}
+						}
+					} else if b.pet != nil && hit.TargetID == b.pet.ID {
+						actual := applyBattleHealToHP(&b.pet.HP, effectiveBattleMaxHP(b.pet.MaxHP, b.pet.Buffs), hit.Amount)
 						effects = append(effects, healingBattleEffect(b.pet.ID, actual))
 					} else {
-						actual := applyBattleHealToHP(&p.HP, p.TotalStats.MaxHP, hit.Amount)
+						actual := applyBattleHealToHP(&p.HP, effectiveBattleMaxHP(p.TotalStats.MaxHP, b.playerBuffs), hit.Amount)
 						effects = append(effects, healingBattleEffect(b.playerUnitID, actual))
 					}
 				} else if hit.IsDodged {
+					dodgedTargets[hit.TargetID] = true
 					effects = append(effects, textBattleEffect(hit.TargetID, "闪避"))
 				} else if logic.Formula.EffectType != 0 {
 					for i := range b.enemies {
 						if b.enemies[i].ID == hit.TargetID && b.enemies[i].HP > 0 {
 							effects = append(effects, applyBattleDamageToHP(hit.TargetID, &b.enemies[i].HP, hit.Amount))
+							applyTianshuangPostHitDamageAndWeak(logic, b.playerUnitID, b.enemies[i].ID, &b.enemies[i].HP, b.enemies[i].MaxHP, &b.enemies[i].Buffs, int32(skillLevel), &effects)
+							if dispEff, ok := tryDispelRandomPositiveBuffOnHit(logic, b.enemies[i].ID, b.enemies[i].HP, &b.enemies[i].Buffs); ok {
+								effects = append(effects, dispEff)
+							}
 							break
 						}
+					}
+				}
+			}
+
+			if logic.IsDispel && logic.Scope == config.SkillScopeAlly {
+				for _, hit := range plan.Hits {
+					if b.pet != nil && hit.TargetID == b.pet.ID {
+						effects = append(effects, dispelTargetBattleEffect(b.pet.ID))
+						effects = append(effects, dispelNegativeBuffsFromTarget(b.pet.ID, &b.pet.HP, b.pet.MaxHP, &b.pet.Buffs)...)
+					} else {
+						effects = append(effects, dispelTargetBattleEffect(b.playerUnitID))
+						effects = append(effects, dispelNegativeBuffsFromTarget(b.playerUnitID, &p.HP, p.TotalStats.MaxHP, &b.playerBuffs)...)
 					}
 				}
 			}
@@ -983,6 +1084,45 @@ func (s *GameSession) executePlayerBattleCommand(cmd BattleCommand) (bool, int8)
 						}
 						effects = append(effects, applyFreezeBuffToTarget(hit.TargetID, targetBuffs, curseResist, logic, skillName, skillLevel))
 					}
+				} else if logic.Buff.BuffType == config.BuffTypeSpeedMod && logic.Scope == config.SkillScopeEnemy {
+					for _, hit := range plan.Hits {
+						if dodgedTargets[hit.TargetID] {
+							continue
+						}
+						for i := range b.enemies {
+							if b.enemies[i].ID == hit.TargetID && b.enemies[i].HP > 0 {
+								if spdEff, ok := applySpeedDebuffToTarget(hit.TargetID, &b.enemies[i].Buffs, logic, skillName, skillLevel); ok {
+									effects = append(effects, spdEff)
+								}
+								break
+							}
+						}
+					}
+				} else if isToggleBattleSkill(logic, skillName) {
+					ab := buildActiveBuffFromSkill(logic, skillName, skillLevel)
+					ab.IsToggleBuff = true
+					ab.SourceUnitID = b.playerUnitID
+					ab.SkillID = logic.ClientID
+					effects = append(effects, applyActiveToggleBuffInSlice(b.playerUnitID, b.playerUnitID, &b.playerBuffs, &ab)...)
+					if b.pet != nil {
+						if isTeamWideToggleLogic(logic) && b.pet.HP > 0 {
+							effects = append(effects, applyActiveToggleBuffInSlice(b.pet.ID, b.playerUnitID, &b.pet.Buffs, &ab)...)
+						} else {
+							effects = append(effects, applyOrClearToggleBuffInSlice(b.pet.ID, b.playerUnitID, &b.pet.Buffs, nil)...)
+						}
+					}
+					s.syncActiveToggleSkillLocked(skillName)
+					if plan.TargetEffect <= 0 {
+						plan.TargetEffect = config.VisualCrescent
+					}
+				} else if logic.Scope == config.SkillScopeAlly && !logic.Buff.IsPermanent && (logic.Buff.BuffType == config.BuffTypeSpeedMod || logic.Buff.BuffType == config.BuffTypeDamageBonus) {
+					for _, hit := range plan.Hits {
+						if b.pet != nil && hit.TargetID == b.pet.ID {
+							effects = append(effects, applyAllyTimedBuffToTarget(b.pet.ID, &b.pet.Buffs, logic, skillName, skillLevel))
+						} else if hit.TargetID == b.playerUnitID {
+							effects = append(effects, applyAllyTimedBuffToTarget(b.playerUnitID, &b.playerBuffs, logic, skillName, skillLevel))
+						}
+					}
 				} else {
 					ab := buildActiveBuffFromSkill(logic, skillName, skillLevel)
 
@@ -1003,6 +1143,9 @@ func (s *GameSession) executePlayerBattleCommand(cmd BattleCommand) (bool, int8)
 				}
 			}
 
+			if spEffect, ok := resourceBattleEffect(b.playerUnitID, "SP", spentSP); ok {
+				effects = append(effects, spEffect)
+			}
 			if mpEffect, ok := resourceBattleEffect(b.playerUnitID, "MP", costMP); ok {
 				effects = append(effects, mpEffect)
 			}
@@ -1037,9 +1180,10 @@ func (s *GameSession) executePlayerBattleCommand(cmd BattleCommand) (bool, int8)
 			return false, BattleOutcomeVictory
 		}
 		snap := capturePlayerCombatantStats(p, b.playerUnitID)
-		buffed := buildConfigBattleStats(snap, b.playerBuffs, false)
-		enemyStats := buildEnemyConfigBattleStats(*enemy, false)
-		hit := config.ResolveDamageHit(buffed, enemyStats, config.NormalAttackSpec())
+		isMagical := config.IsMagicSect(p.SectCode)
+		buffed := buildConfigBattleStats(snap, b.playerBuffs, isMagical)
+		enemyStats := buildEnemyConfigBattleStats(*enemy, isMagical)
+		hit := config.ResolveDamageHit(buffed, enemyStats, config.NormalAttackSpecFor(isMagical))
 		var dmgEff BattleEffect
 		if hit.IsDodged {
 			dmgEff = textBattleEffect(enemy.ID, "闪避")
@@ -1189,12 +1333,13 @@ func (s *GameSession) executePetBattleCommand(petCmd *BattleCommand) int8 {
 				b.playerGuardPet = false
 			}
 		}
+		actType, targetEff := resolveBattleConsumableActionVisual(isRevive)
 		s.sendBattleActionWithEffects(
 			pet.ID,
-			battleActionClientInstant,
+			actType,
 			0,
 			resolvedTarget,
-			0,
+			targetEff,
 			item.Name,
 			effects...,
 		)
@@ -1251,12 +1396,15 @@ func (s *GameSession) executeEnemySkillInSoloBattle(enemy *BattleEnemyCombatant,
 		playerSnap := capturePlayerCombatantStats(p, b.playerUnitID)
 		playerEquipEffects = playerSnap.EquipEffects
 		buffedPlayer := buildConfigBattleStats(playerSnap, b.playerBuffs, isMagical)
+		applySkillElementResistToTarget(&buffedPlayer, playerSnap, logic.Element)
 		candidates = append(candidates, buffedPlayer)
 	} else if b.pet != nil && b.pet.HP > 0 {
 		primaryTargetID = b.pet.ID
 	}
 	if b.pet != nil && b.pet.HP > 0 {
-		candidates = append(candidates, buildPetConfigBattleStats(b.pet, isMagical))
+		buffedPet := buildPetConfigBattleStats(b.pet, isMagical)
+		applySkillElementResistToTarget(&buffedPet, petCombatantStatsSnap(b.pet), logic.Element)
+		candidates = append(candidates, buffedPet)
 	}
 	if len(candidates) == 0 {
 		return BattleOutcomeDefeat
@@ -1272,6 +1420,8 @@ func (s *GameSession) executeEnemySkillInSoloBattle(enemy *BattleEnemyCombatant,
 	}
 	var guardBlocks []guardBlockPair
 	var effects []BattleEffect
+	playerTookMagicDamage := false
+	isMagicDamage := logic.Formula.EffectType == config.EffectTypeMagicalDamage
 	for _, hit := range plan.Hits {
 		tid := hit.TargetID
 		if tid == 0 {
@@ -1289,8 +1439,20 @@ func (s *GameSession) executeEnemySkillInSoloBattle(enemy *BattleEnemyCombatant,
 				guardBlocks = append(guardBlocks, guardBlockPair{guardID: b.playerUnitID, targetID: b.pet.ID})
 				effects = append(effects, applyBattleDamageToHP(b.pet.ID, &b.pet.HP, petDmg))
 				effects = append(effects, s.applySoloPlayerDamageLocked(guardDmg, playerEquipEffects, true)...)
+				if isMagicDamage {
+					playerTookMagicDamage = true
+				}
 			} else {
 				effects = append(effects, applyBattleDamageToHP(b.pet.ID, &b.pet.HP, petDmg))
+			}
+			applyTianshuangPostHitDamageAndWeak(logic, enemy.ID, b.pet.ID, &b.pet.HP, b.pet.MaxHP, &b.pet.Buffs, 1, &effects)
+			if dispEff, ok := tryDispelRandomPositiveBuffOnHit(logic, b.pet.ID, b.pet.HP, &b.pet.Buffs); ok {
+				effects = append(effects, dispEff)
+			}
+			if logic.Buff != nil && logic.Buff.BuffType == config.BuffTypeSpeedMod && logic.Scope == config.SkillScopeEnemy && b.pet.HP > 0 {
+				if spdEff, ok := applySpeedDebuffToTarget(b.pet.ID, &b.pet.Buffs, logic, logic.Name, 1); ok {
+					effects = append(effects, spdEff)
+				}
 			}
 			continue
 		}
@@ -1304,6 +1466,18 @@ func (s *GameSession) executeEnemySkillInSoloBattle(enemy *BattleEnemyCombatant,
 			effects = append(effects, applyBattleDamageToHP(b.pet.ID, &b.pet.HP, guardDmg))
 		} else {
 			effects = append(effects, s.applySoloPlayerDamageLocked(playerDmg, playerEquipEffects, false)...)
+		}
+		if isMagicDamage {
+			playerTookMagicDamage = true
+		}
+		applyTianshuangPostHitDamageAndWeak(logic, enemy.ID, b.playerUnitID, &p.HP, p.TotalStats.MaxHP, &b.playerBuffs, 1, &effects)
+		if dispEff, ok := tryDispelRandomPositiveBuffOnHit(logic, b.playerUnitID, p.HP, &b.playerBuffs); ok {
+			effects = append(effects, dispEff)
+		}
+		if logic.Buff != nil && logic.Buff.BuffType == config.BuffTypeSpeedMod && logic.Scope == config.SkillScopeEnemy && p.HP > 0 {
+			if spdEff, ok := applySpeedDebuffToTarget(b.playerUnitID, &b.playerBuffs, logic, logic.Name, 1); ok {
+				effects = append(effects, spdEff)
+			}
 		}
 	}
 
@@ -1323,6 +1497,19 @@ func (s *GameSession) executeEnemySkillInSoloBattle(enemy *BattleEnemyCombatant,
 		logic.Name,
 		effects...,
 	)
+	if playerTookMagicDamage && p.HP > 0 {
+		if healAmt, healName, healVis, triggered := tryTriggerMagicDamageHeal(p, nil, b.playerBuffs, &p.HP, p.TotalStats.MaxHP); triggered {
+			s.sendBattleActionWithEffects(
+				b.playerUnitID,
+				battleActionSkill,
+				0,
+				b.playerUnitID,
+				healVis,
+				healName,
+				healingBattleEffect(b.playerUnitID, healAmt),
+			)
+		}
+	}
 	if s.soloSideAllDead() {
 		return BattleOutcomeDefeat
 	}
@@ -1345,6 +1532,10 @@ func (s *GameSession) executeEnemyBattleTurn(playerDefending bool) int8 {
 	if len(livingEnemies) == 0 {
 		return BattleOutcomeVictory
 	}
+	sort.SliceStable(livingEnemies, func(i, j int) bool {
+		return effectiveBattleSpeed(int32(livingEnemies[i].Speed), livingEnemies[i].Buffs) >
+			effectiveBattleSpeed(int32(livingEnemies[j].Speed), livingEnemies[j].Buffs)
+	})
 
 	collectEndOfTurnTickEffects := func() []BattleEffect {
 		var tickEffects []BattleEffect
@@ -1375,8 +1566,13 @@ func (s *GameSession) executeEnemyBattleTurn(playerDefending bool) int8 {
 			}
 			tickEffects = append(tickEffects, tickBuffsEndOfRound(&b.enemies[ei].Buffs, buffTickOptions{
 				UnitID:          b.enemies[ei].ID,
+				HP:              &b.enemies[ei].HP,
+				MaxHP:           b.enemies[ei].MaxHP,
 				SkipEffectRegen: true,
 			})...)
+		}
+		if len(tickEffects) > 0 {
+			b.syncPrimaryEnemy()
 		}
 		return tickEffects
 	}
@@ -2114,6 +2310,29 @@ func (s *GameSession) handleBattleTurnAck() []*spectateSession {
 	b.pendingPetCmd = nil
 	b.turnOpenedAt = time.Now()
 	s.player.State = StateWaitingCommand
+	startEffects := collectStartOfRoundManaRegenEffects(
+		b.playerUnitID,
+		s.player.HP,
+		&s.player.MP,
+		s.player.TotalStats.MaxMP,
+		b.playerBuffs,
+		collectPlayerEquipEffects(s.player),
+	)
+	if b.pet != nil && b.pet.HP > 0 {
+		startEffects = append(startEffects, collectStartOfRoundManaRegenEffects(
+			b.pet.ID,
+			b.pet.HP,
+			&b.pet.MP,
+			b.pet.MaxMP,
+			b.pet.Buffs,
+			battleEquipEffects{},
+		)...)
+	}
+	if len(startEffects) > 0 {
+		immPkt := newBattleImmediateEffectsPacket(startEffects...)
+		_ = s.SendPacket(immPkt)
+		b.deliverToSpectators(immPkt)
+	}
 	_ = s.SendPacket(newBattleEnterTurnPacket(b.playerUnitID, b.round))
 	b.deliverEnterTurnToSpectators(b.round)
 	if b.autoBattle {
@@ -2183,6 +2402,14 @@ func (s *GameSession) onBattleAutoSkillUpdated(clientID int32, enabled bool) {
 					lvl = 1
 				}
 				b.team.ApplyToggleSkill(s, logic.Name, logic, lvl)
+			} else {
+				s.applyStartOfBattleToggleSkill()
+			}
+		} else {
+			if b.spar != nil {
+				b.spar.ClearToggleSkill(s)
+			} else if b.team != nil {
+				b.team.ClearToggleSkill(s)
 			} else {
 				s.applyStartOfBattleToggleSkill()
 			}
