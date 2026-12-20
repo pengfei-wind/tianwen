@@ -107,6 +107,9 @@ func ComputePlayerPowerBreakdown(p *Player) PlayerPowerBreakdown {
 	if p.Level > 0 {
 		pb.LevelPower = int(p.Level) * 2
 	}
+	if p.PotentialPoints > 0 {
+		pb.PotentialPower = int(p.PotentialPoints) / 5
+	}
 
 	var equippedWingItem *Item
 	totalEquipExtraAttrs := 0
@@ -321,7 +324,12 @@ func FormatAdvancedTabBody(p *Player, tab int) string {
 		if titleText == "" {
 			titleText = "无"
 		}
+		vipText := "*0无"
+		if ClampVipLevel(p.VipLevel) > 0 {
+			vipText = "*6" + FormatVipLabel(p.VipLevel)
+		}
 		return strings.Join([]string{
+			fmt.Sprintf("*9VIP等级：%s", vipText),
 			fmt.Sprintf("*9体力：*3%d/%d", p.Wealth.Stamina, p.Wealth.MaxStamina),
 			fmt.Sprintf("*9活力：*3%d/%d", p.Wealth.VitalityEnergy, p.Wealth.MaxVitalityEnergy),
 			fmt.Sprintf("*9人气(功德)：*0%d", p.Wealth.Popularity),
@@ -344,17 +352,17 @@ func FormatAdvancedTabBody(p *Player, tab int) string {
 			lines = append(lines, equipLines...)
 		}
 		if p.AutoHeal.AutoHPPool > 0 {
+			hpTotal := p.AutoHeal.AutoHPPool + p.AutoHeal.AutoHPUsed
 			lines = append(lines,
 				"*9大红药包",
-				fmt.Sprintf("*3      已用: %d", p.AutoHeal.AutoHPUsed),
-				fmt.Sprintf("*3      剩余: %d", p.AutoHeal.AutoHPPool),
+				fmt.Sprintf("*3      %d/%d", p.AutoHeal.AutoHPPool, hpTotal),
 			)
 		}
 		if p.AutoHeal.AutoMPPool > 0 {
+			mpTotal := p.AutoHeal.AutoMPPool + p.AutoHeal.AutoMPUsed
 			lines = append(lines,
 				"*9大蓝药包",
-				fmt.Sprintf("*3      已用: %d", p.AutoHeal.AutoMPUsed),
-				fmt.Sprintf("*3      剩余: %d", p.AutoHeal.AutoMPPool),
+				fmt.Sprintf("*3      %d/%d", p.AutoHeal.AutoMPPool, mpTotal),
 			)
 		}
 		return strings.Join(lines, "_")

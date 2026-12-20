@@ -25,6 +25,7 @@ func (s *GameSession) OpenWingExpertMenu(npcID int32) {
 	s.synthUI.pendingDialog = synthDialogNone
 	s.synthUI.pendingBatchConsumableID = 0
 	s.warehouseUI.reset()
+	s.yunyouUI.reset()
 	s.forgeUI.pendingDialog = forgeDialogNone
 	s.equipCraftUI.pendingDialog = equipCraftDialogNone
 	s.equipAppendUI.clearPendingDialog()

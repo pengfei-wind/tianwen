@@ -12,6 +12,7 @@ import (
 
 const (
 	CatalogCategoryEquip      = "equip"
+	CatalogCategoryFeather    = "feather"
 	CatalogCategoryConsumable = "consumable"
 	CatalogCategoryMaterial   = "material"
 )
@@ -73,6 +74,14 @@ func SearchCatalogItems(category, keyword string, limit int) []CatalogItem {
 
 	if cat == "all" || cat == CatalogCategoryEquip {
 		for _, entry := range listEquipmentCatalog() {
+			if appendMatch(entry) {
+				return items
+			}
+		}
+	}
+
+	if cat == "all" || cat == CatalogCategoryFeather {
+		for _, entry := range listCraftedFeatherCatalog() {
 			if appendMatch(entry) {
 				return items
 			}
@@ -205,6 +214,26 @@ func listMaterialCatalog() []CatalogItem {
 	return out
 }
 
+func listCraftedFeatherCatalog() []CatalogItem {
+	specs := config.AllCraftedFeatherSpecs()
+	out := make([]CatalogItem, 0, len(specs))
+	for _, spec := range specs {
+		if spec == nil {
+			continue
+		}
+		stats := config.ComputeCraftedFeatherBaseStats(spec, 5, config.QualityImmortal)
+		attrText := strings.Join(stats.FormatDetailLines(), " ")
+		out = append(out, CatalogItem{
+			Category:   CatalogCategoryFeather,
+			TemplateID: spec.TemplateID,
+			Name:       spec.Name,
+			Detail:     fmt.Sprintf("成品羽毛 | 满额: %s", attrText),
+			MaxStack:   1,
+		})
+	}
+	return out
+}
+
 func listEquipmentCatalog() []CatalogItem {
 	equips := config.GetAllEquipmentTemplates()
 	sort.Slice(equips, func(i, j int) bool {
@@ -270,6 +299,39 @@ func BuildCatalogItem(category string, templateID int32, count int32, bind bool)
 		item.IsBind = bind
 		return item, MailAttachBag, nil
 
+	case CatalogCategoryFeather:
+		if count != 1 {
+			return nil, MailAttachNone, fmt.Errorf("单根成品羽毛不可堆叠，数量必须为 1")
+		}
+		spec, ok := config.GetCraftedFeatherSpec(templateID)
+		if !ok || spec == nil {
+			return nil, MailAttachNone, fmt.Errorf("未找到成品羽毛模板 %d", templateID)
+		}
+		quals := config.RollCraftedFeatherQualifications(spec, config.QualityImmortal, nil)
+		finalStats := config.ComputeCraftedFeatherFinalStats(spec, 5, config.QualityImmortal, quals)
+		item := &app.Item{
+			InstanceID:     app.NextItemInstanceID(),
+			TemplateID:     spec.TemplateID,
+			Name:           spec.Name,
+			Type:           app.ItemTypeGeneral,
+			Slot:           app.EquipSlotNone,
+			Quality:        config.QualityImmortal,
+			FeatherTier:    5,
+			IsIdentified:   true,
+			Qualifications: quals,
+			Count:          1,
+			MaxStack:       1,
+			IsBind:         bind,
+			Stats: app.CombatStats{
+				PhysAtk: finalStats.PhysAtk,
+				MagAtk:  finalStats.MagAtk,
+				PhysDef: finalStats.PhysDef,
+				MagDef:  finalStats.MagDef,
+				MaxHP:   finalStats.MaxHP,
+			},
+		}
+		return item, MailAttachBag, nil
+
 	case CatalogCategoryConsumable:
 		if count > catalogDefaultMaxStack {
 			return nil, MailAttachNone, fmt.Errorf("单组消耗品数量不能超过 %d", catalogDefaultMaxStack)
@@ -302,6 +364,9 @@ func BuildCatalogItem(category string, templateID int32, count int32, bind bool)
 }
 
 func inferCatalogCategory(templateID int32) string {
+	if config.IsCraftedFeatherTemplateID(templateID) {
+		return CatalogCategoryFeather
+	}
 	if _, ok := config.GetEquipmentTemplate(templateID); ok {
 		return CatalogCategoryEquip
 	}

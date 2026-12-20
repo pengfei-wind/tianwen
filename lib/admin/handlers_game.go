@@ -20,18 +20,21 @@ const (
 	maxAccountUsernameRunes = 32
 	maxAccountPasswordBytes = 128
 	maxSecurityPwdBytes     = 64
-	maxAccountVipLevel      = 20
+	maxAccountVipLevel      = int64(app.MaxVipLevel)
 	maxCharNameRunes        = 32
 	maxCharTitleRunes       = 32
 	maxCharLevel            = 125
 	maxCharReincarnation    = 10
 	maxRealmBadge           = 13
+	maxCultivationLevel     = 25
 	maxEquipGrantBatch      = 20
 	maxStackGrantBatch      = 999
 	maxMailSenderRunes      = 24
 	maxMailTitleRunes       = 64
 	maxMailContentRunes     = 500
 	maxTransferNoteRunes    = 200
+	maxBroadcastMsgRunes    = 200
+	maxKickReasonRunes      = 120
 )
 
 type accountCharacterDTO struct {
@@ -46,8 +49,49 @@ type accountCharacterDTO struct {
 	MapID         int32  `json:"map_id"`
 	Reincarnation int8   `json:"reincarnation"`
 	Status        int8   `json:"status"`
+	IsOnline      bool   `json:"is_online"`
 	CreatedAt     int64  `json:"created_at"`
 	UpdatedAt     int64  `json:"updated_at"`
+}
+
+type accountListItemDTO struct {
+	AccountID           int64  `json:"account_id"`
+	Username            string `json:"username"`
+	VipLevel            int8   `json:"vip_level"`
+	Status              int8   `json:"status"`
+	HasSecurityPassword bool   `json:"has_security_password"`
+	CharCount           int    `json:"char_count"`
+	IsOnline            bool   `json:"is_online"`
+	OnlineCharID        int32  `json:"online_char_id,omitempty"`
+	OnlineCharName      string `json:"online_char_name,omitempty"`
+	OnlineMapID         int32  `json:"online_map_id,omitempty"`
+	OnlineMapName       string `json:"online_map_name,omitempty"`
+	CreatedAt           int64  `json:"created_at"`
+	LastLoginAt         int64  `json:"last_login_at"`
+}
+
+func buildAccountListItemDTO(sum *storage.AccountAdminSummary, snap *app.OnlinePlayerSnapshot) accountListItemDTO {
+	if sum == nil {
+		return accountListItemDTO{}
+	}
+	dto := accountListItemDTO{
+		AccountID:           sum.AccountID,
+		Username:            sum.Username,
+		VipLevel:            sum.VipLevel,
+		Status:              sum.Status,
+		HasSecurityPassword: sum.HasSecurityPassword,
+		CharCount:           sum.CharCount,
+		CreatedAt:           sum.CreatedAt,
+		LastLoginAt:         sum.LastLoginAt,
+	}
+	if snap != nil {
+		dto.IsOnline = true
+		dto.OnlineCharID = snap.CharID
+		dto.OnlineCharName = snap.CharName
+		dto.OnlineMapID = snap.MapID
+		dto.OnlineMapName = snap.MapName
+	}
+	return dto
 }
 
 type characterDetailDTO struct {
@@ -92,6 +136,11 @@ type inventoryItemDTO struct {
 	Quality        int8                        `json:"quality,omitempty"`
 	IsWing         bool                        `json:"is_wing,omitempty"`
 	WingLayer      int8                        `json:"wing_layer,omitempty"`
+	IsFeather      bool                        `json:"is_feather,omitempty"`
+	FeatherTier    int8                        `json:"feather_tier,omitempty"`
+	FeatherStats   *CraftedFeatherStatsDTO     `json:"feather_stats,omitempty"`
+	InlaidFeathers []InlaidFeatherDTO          `json:"inlaid_feathers,omitempty"`
+	InlaidGems     []InlaidGemDTO              `json:"inlaid_gems,omitempty"`
 	IsIdentified   bool                        `json:"is_identified,omitempty"`
 	Qualifications []config.QualificationEntry `json:"qualifications,omitempty"`
 	AppendStatKey  string                      `json:"append_stat_key,omitempty"`
@@ -112,6 +161,15 @@ type characterExtendedDTO struct {
 	RechargePoints    int32              `json:"recharge_points"`
 	Cultivation       int32              `json:"cultivation"`
 	Aura              int32              `json:"aura"`
+	PotentialPoints   int16              `json:"potential_points"`
+	MaxPotential      int16              `json:"max_potential_points"`
+	UnassignedPoints  int16              `json:"unassigned_points"`
+	SpecUnlocked      bool               `json:"spec_unlocked"`
+	Build2Unassigned  int16              `json:"build2_unassigned_points"`
+	CultAttackLevel   int8               `json:"cult_attack_level"`
+	CultDefenseLevel  int8               `json:"cult_defense_level"`
+	CultMagDefLevel   int8               `json:"cult_mag_def_level"`
+	CultSealResLevel  int8               `json:"cult_seal_res_level"`
 	Stamina           int16              `json:"stamina"`
 	VitalityEnergy    int16              `json:"vitality_energy"`
 	SectContribution  int32              `json:"sect_contribution"`
@@ -129,6 +187,8 @@ type characterExtendedDTO struct {
 	WingLevel         int16              `json:"wing_level"`
 	SoulName          string             `json:"soul_name"`
 	SoulStage         int16              `json:"soul_stage"`
+	Wuhun             *CharacterWuhunDTO `json:"wuhun,omitempty"`
+	Mohun             *CharacterMohunDTO `json:"mohun,omitempty"`
 }
 
 type mailDTO struct {
@@ -172,6 +232,8 @@ func (s *Server) registerGameRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/characters/{id}", s.guard.Protect(RoleReadOnly, s.handleGetCharacter))
 	mux.Handle("PATCH /api/characters/{id}", s.guard.Protect(RoleOperator, s.handleUpdateCharacter))
 	mux.Handle("POST /api/characters/{id}/items", s.guard.Protect(RoleOperator, s.handleCharacterItems))
+	mux.Handle("POST /api/characters/{id}/wuhun", s.guard.Protect(RoleOperator, s.handleUpdateCharacterWuhun))
+	mux.Handle("POST /api/characters/{id}/mohun", s.guard.Protect(RoleOperator, s.handleManageCharacterMohun))
 	mux.Handle("POST /api/characters/{id}/raw-json", s.guard.Protect(RoleSuperAdmin, s.handleCharacterRawJSON))
 	mux.Handle("POST /api/characters/{id}/transfer", s.guard.Protect(RoleOperator, s.handleTransferCharacter))
 	mux.Handle("DELETE /api/characters/{id}", s.guard.Protect(RoleSuperAdmin, s.handleDeleteCharacter))
@@ -179,6 +241,17 @@ func (s *Server) registerGameRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/mails", s.guard.Protect(RoleReadOnly, s.handleListMails))
 	mux.Handle("POST /api/mails/send", s.guard.Protect(RoleOperator, s.handleSendMail))
 	mux.Handle("DELETE /api/mails/{id}", s.guard.Protect(RoleOperator, s.handleDeleteMail))
+
+	mux.Handle("POST /api/system/broadcast", s.guard.Protect(RoleOperator, s.handleSystemBroadcast))
+	mux.Handle("GET /api/system/login-announcement", s.guard.Protect(RoleReadOnly, s.handleGetLoginAnnouncement))
+	mux.Handle("PUT /api/system/login-announcement", s.guard.Protect(RoleOperator, s.handleUpdateLoginAnnouncement))
+	mux.Handle("GET /api/system/announcements", s.guard.Protect(RoleReadOnly, s.handleListAnnouncementTasks))
+	mux.Handle("POST /api/system/announcements", s.guard.Protect(RoleOperator, s.handleCreateAnnouncementTask))
+	mux.Handle("PUT /api/system/announcements/{id}", s.guard.Protect(RoleOperator, s.handleUpdateAnnouncementTask))
+	mux.Handle("POST /api/system/announcements/{id}/run", s.guard.Protect(RoleOperator, s.handleRunAnnouncementTask))
+	mux.Handle("DELETE /api/system/announcements/{id}", s.guard.Protect(RoleOperator, s.handleDeleteAnnouncementTask))
+	mux.Handle("POST /api/online/kick", s.guard.Protect(RoleOperator, s.handleKickOnlinePlayer))
+	mux.Handle("POST /api/online/kick-all", s.guard.Protect(RoleSuperAdmin, s.handleKickAllOnlinePlayers))
 
 	mux.Handle("GET /api/transfers", s.guard.Protect(RoleReadOnly, s.handleListTransfers))
 }
@@ -260,28 +333,81 @@ func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var onlineFilter *bool
+	switch strings.ToLower(strings.TrimSpace(r.URL.Query().Get("online"))) {
+	case "":
+	case "1", "true":
+		v := true
+		onlineFilter = &v
+	case "0", "false":
+		v := false
+		onlineFilter = &v
+	default:
+		WriteError(w, http.StatusBadRequest, "invalid_query", "在线状态筛选值仅允许 0、1、true、false")
+		return
+	}
+
 	page := parseQueryInt(r, "page", 1, 1, 100000)
 	pageSize := parseQueryInt(r, "page_size", 20, 1, 200)
 
-	items, total, err := s.gameStore.ListAccounts(storage.AccountListFilter{
+	snaps := app.OnlinePlayers.SnapshotOnlinePlayers()
+	onlineByAcc := make(map[int64]app.OnlinePlayerSnapshot, len(snaps))
+	onlineIDs := make([]int64, 0, len(snaps))
+	for _, snap := range snaps {
+		onlineByAcc[snap.AccountID] = snap
+		onlineIDs = append(onlineIDs, snap.AccountID)
+	}
+
+	if onlineFilter != nil && *onlineFilter && len(onlineIDs) == 0 {
+		WriteJSON(w, http.StatusOK, map[string]any{
+			"items":        make([]accountListItemDTO, 0),
+			"total":        0,
+			"online_count": 0,
+			"page":         page,
+			"page_size":    pageSize,
+		})
+		return
+	}
+
+	filter := storage.AccountListFilter{
 		Keyword:  strings.TrimSpace(r.URL.Query().Get("keyword")),
 		Status:   status,
 		Page:     page,
 		PageSize: pageSize,
-	})
+	}
+	if onlineFilter != nil {
+		if *onlineFilter {
+			filter.IncludeAccountIDs = onlineIDs
+		} else if len(onlineIDs) > 0 {
+			filter.ExcludeAccountIDs = onlineIDs
+		}
+	}
+
+	rawItems, total, err := s.gameStore.ListAccounts(filter)
 	if err != nil {
 		WriteError(w, http.StatusInternalServerError, "account_list_error", "查询账号列表失败")
 		return
 	}
-	if items == nil {
-		items = make([]*storage.AccountAdminSummary, 0)
+
+	items := make([]accountListItemDTO, 0, len(rawItems))
+	for _, sum := range rawItems {
+		if sum == nil {
+			continue
+		}
+		var snapPtr *app.OnlinePlayerSnapshot
+		if snap, ok := onlineByAcc[sum.AccountID]; ok {
+			snapCopy := snap
+			snapPtr = &snapCopy
+		}
+		items = append(items, buildAccountListItemDTO(sum, snapPtr))
 	}
 
 	WriteJSON(w, http.StatusOK, map[string]any{
-		"items":     items,
-		"total":     total,
-		"page":      page,
-		"page_size": pageSize,
+		"items":        items,
+		"total":        total,
+		"online_count": len(onlineByAcc),
+		"page":         page,
+		"page_size":    pageSize,
 	})
 }
 
@@ -311,7 +437,7 @@ func (s *Server) handleCreateAccount(w http.ResponseWriter, r *http.Request) {
 	vipLevel := int8(1)
 	if req.VipLevel != nil {
 		if *req.VipLevel < 0 || *req.VipLevel > maxAccountVipLevel {
-			WriteError(w, http.StatusBadRequest, "invalid_vip_level", "VIP 等级必须在 0 到 20 之间")
+			WriteError(w, http.StatusBadRequest, "invalid_vip_level", "VIP 等级必须在 0 至 9（无 VIP 至 V9）之间")
 			return
 		}
 		vipLevel = int8(*req.VipLevel)
@@ -379,15 +505,24 @@ func (s *Server) handleGetAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	snap, isOnline := app.OnlinePlayers.GetOnlineSnapshot(accountID)
+	var snapPtr *app.OnlinePlayerSnapshot
+	if isOnline {
+		snapCopy := snap
+		snapPtr = &snapCopy
+	}
+
 	charDTOs := make([]accountCharacterDTO, 0, len(chars))
 	for _, c := range chars {
 		if c != nil {
-			charDTOs = append(charDTOs, toAccountCharacterDTO(c))
+			dto := toAccountCharacterDTO(c)
+			dto.IsOnline = isOnline && snap.CharID == c.CharID
+			charDTOs = append(charDTOs, dto)
 		}
 	}
 
 	WriteJSON(w, http.StatusOK, map[string]any{
-		"account":    accountSummaryFromAccount(acc, len(charDTOs)),
+		"account":    buildAccountListItemDTO(accountSummaryFromAccount(acc, len(charDTOs)), snapPtr),
 		"characters": charDTOs,
 	})
 }
@@ -426,7 +561,7 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 	newVip := acc.VipLevel
 	if req.VipLevel != nil {
 		if *req.VipLevel < 0 || *req.VipLevel > maxAccountVipLevel {
-			WriteError(w, http.StatusBadRequest, "invalid_vip_level", "VIP 等级必须在 0 到 20 之间")
+			WriteError(w, http.StatusBadRequest, "invalid_vip_level", "VIP 等级必须在 0 至 9（无 VIP 至 V9）之间")
 			return
 		}
 		newVip = int8(*req.VipLevel)
@@ -457,6 +592,8 @@ func (s *Server) handleUpdateAccount(w http.ResponseWriter, r *http.Request) {
 
 	if newStatus == 2 {
 		app.OnlinePlayers.KickExistingSession(accountID, nil)
+	} else {
+		app.OnlinePlayers.UpdateAccountVipLevel(accountID, newVip)
 	}
 
 	chars, _ := s.gameStore.GetAccountCharacters(accountID)
@@ -774,6 +911,11 @@ func exportInventoryDTOs(inv *app.Inventory) []inventoryItemDTO {
 			dto.AppendLevel = it.AppendLevel
 			dto.SocketCount = it.SocketCount
 			dto.InlaidCount = len(it.InlaidGems)
+			if dto.IsWing {
+				dto.InlaidFeathers = exportWingInlaidFeathers(it)
+			} else {
+				dto.InlaidGems = exportEquipInlaidGems(it)
+			}
 			bp := it.GetTotalBonusPoints()
 			dto.BonusPoints = &EquipBonusPointsSpec{
 				Strength:  bp.Strength,
@@ -783,6 +925,24 @@ func exportInventoryDTOs(inv *app.Inventory) []inventoryItemDTO {
 				Agility:   bp.Agility,
 			}
 			dto.CreatorName = it.CreatorName
+		} else if config.IsCraftedFeatherTemplateID(it.TemplateID) {
+			dto.IsFeather = true
+			tier := it.FeatherTier
+			if tier <= 0 {
+				tier = 5
+			}
+			qual := it.Quality
+			if qual < config.QualityGood {
+				qual = config.QualityGood
+			}
+			dto.FeatherTier = tier
+			dto.Quality = qual
+			dto.IsIdentified = true
+			if len(it.Qualifications) > 0 {
+				dto.Qualifications = it.Qualifications
+			}
+			dto.FeatherStats = exportItemFeatherStats(it)
+			dto.CreatorName = it.CreatorName
 		}
 		out = append(out, dto)
 	}
@@ -790,6 +950,11 @@ func exportInventoryDTOs(inv *app.Inventory) []inventoryItemDTO {
 }
 
 func buildCharacterExtendedDTO(p *app.Player) characterExtendedDTO {
+	activeSP := p.ActiveStatPoints()
+	var unassigned int16
+	if activeSP != nil {
+		unassigned = activeSP.UnassignedPoints
+	}
 	dto := characterExtendedDTO{
 		Exp:               p.Exp,
 		NextLevelExp:      p.NextLevelExp,
@@ -800,6 +965,15 @@ func buildCharacterExtendedDTO(p *app.Player) characterExtendedDTO {
 		RechargePoints:    p.Wealth.RechargePoints,
 		Cultivation:       p.Wealth.Cultivation,
 		Aura:              p.Wealth.Aura,
+		PotentialPoints:   p.PotentialPoints,
+		MaxPotential:      app.MaxPotentialPointsForLevel(p.Level),
+		UnassignedPoints:  unassigned,
+		SpecUnlocked:      p.Build.SpecUnlocked,
+		Build2Unassigned:  p.Build.BuildTwo.UnassignedPoints,
+		CultAttackLevel:   p.Cultivations.AttackLevel,
+		CultDefenseLevel:  p.Cultivations.DefenseLevel,
+		CultMagDefLevel:   p.Cultivations.MagDefLevel,
+		CultSealResLevel:  p.Cultivations.SealResLevel,
 		Stamina:           p.Wealth.Stamina,
 		VitalityEnergy:    p.Wealth.VitalityEnergy,
 		SectContribution:  p.Wealth.SectContribution,
@@ -828,6 +1002,8 @@ func buildCharacterExtendedDTO(p *app.Player) characterExtendedDTO {
 		dto.SoulName = p.Soul.Name
 		dto.SoulStage = p.Soul.Stage
 	}
+	dto.Wuhun = exportCharacterWuhun(p)
+	dto.Mohun = exportCharacterMohun(p)
 	return dto
 }
 
@@ -889,6 +1065,45 @@ type updateCharacterRequest struct {
 	RechargePoints   *int64           `json:"recharge_points"`
 	Cultivation      *int64           `json:"cultivation"`
 	Aura             *int64           `json:"aura"`
+	PotentialPoints  *int64           `json:"potential_points"`
+	UnassignedPoints *int64           `json:"unassigned_points"`
+	CultAttackLevel  *int64           `json:"cult_attack_level"`
+	CultDefenseLevel *int64           `json:"cult_defense_level"`
+	CultMagDefLevel  *int64           `json:"cult_mag_def_level"`
+	CultSealResLevel *int64           `json:"cult_seal_res_level"`
+}
+
+func adjustSpecPointsByDelta(sp *app.StatPoints, delta int16) {
+	if sp == nil || delta == 0 {
+		return
+	}
+	if delta > 0 {
+		sp.UnassignedPoints += delta
+		return
+	}
+	need := -delta
+	if sp.UnassignedPoints >= need {
+		sp.UnassignedPoints -= need
+		return
+	}
+	need -= sp.UnassignedPoints
+	sp.UnassignedPoints = 0
+
+	// 剩余未分配点数不足以扣减时，按当前最高项逐步从已分配五维中扣回
+	fields := []*int16{&sp.Strength, &sp.Defense, &sp.Vitality, &sp.Intellect, &sp.Agility}
+	for need > 0 {
+		var maxPtr *int16
+		for _, f := range fields {
+			if *f > 0 && (maxPtr == nil || *f > *maxPtr) {
+				maxPtr = f
+			}
+		}
+		if maxPtr == nil {
+			break
+		}
+		*maxPtr--
+		need--
+	}
 }
 
 func parseRealmBadgeValue(raw json.RawMessage) (int8, error) {
@@ -990,6 +1205,25 @@ func validateUpdateCharacterRequest(req *updateCharacterRequest) (*int8, error) 
 	}
 	if req.Aura != nil && (*req.Aura < 0 || *req.Aura > math.MaxInt32) {
 		return nil, errors.New("灵气必须在 0 至 2147483647 之间")
+	}
+	if req.PotentialPoints != nil && (*req.PotentialPoints < 0 || *req.PotentialPoints > maxCharLevel) {
+		return nil, fmt.Errorf("潜能点必须在 0 至 %d 之间", maxCharLevel)
+	}
+	if req.UnassignedPoints != nil && (*req.UnassignedPoints < 0 || *req.UnassignedPoints > math.MaxInt16) {
+		return nil, errors.New("剩余自由属性点必须在 0 至 32767 之间")
+	}
+	for _, pair := range []struct {
+		label string
+		val   *int64
+	}{
+		{"攻击修炼", req.CultAttackLevel},
+		{"防御修炼", req.CultDefenseLevel},
+		{"法防修炼", req.CultMagDefLevel},
+		{"抗封修炼", req.CultSealResLevel},
+	} {
+		if pair.val != nil && (*pair.val < 0 || *pair.val > maxCultivationLevel) {
+			return nil, fmt.Errorf("%s等级必须在 0 至 %d 之间", pair.label, maxCultivationLevel)
+		}
 	}
 
 	var parsedBadge *int8
@@ -1111,6 +1345,49 @@ func (s *Server) handleUpdateCharacter(w http.ResponseWriter, r *http.Request) {
 		p.Wealth.Aura = int32(*req.Aura)
 		changedFields = append(changedFields, "aura")
 	}
+	if req.PotentialPoints != nil {
+		maxPot := app.MaxPotentialPointsForLevel(p.Level)
+		newPot := int16(*req.PotentialPoints)
+		if newPot > maxPot {
+			WriteError(w, http.StatusBadRequest, "invalid_field", fmt.Sprintf("当前 %d 级潜能点不能超过上限 %d", p.Level, maxPot))
+			return
+		}
+		oldPot := p.PotentialPoints
+		if oldPot < 0 {
+			oldPot = 0
+		}
+		p.PotentialPoints = newPot
+		if req.UnassignedPoints == nil && newPot != oldPot {
+			delta := newPot - oldPot
+			adjustSpecPointsByDelta(&p.Build.BuildOne, delta)
+			if p.Build.SpecUnlocked {
+				adjustSpecPointsByDelta(&p.Build.BuildTwo, delta)
+			}
+		}
+		changedFields = append(changedFields, "potential_points")
+	}
+	if req.UnassignedPoints != nil {
+		if activeSP := p.ActiveStatPoints(); activeSP != nil {
+			activeSP.UnassignedPoints = int16(*req.UnassignedPoints)
+		}
+		changedFields = append(changedFields, "unassigned_points")
+	}
+	if req.CultAttackLevel != nil {
+		p.Cultivations.AttackLevel = int8(*req.CultAttackLevel)
+		changedFields = append(changedFields, "cult_attack_level")
+	}
+	if req.CultDefenseLevel != nil {
+		p.Cultivations.DefenseLevel = int8(*req.CultDefenseLevel)
+		changedFields = append(changedFields, "cult_defense_level")
+	}
+	if req.CultMagDefLevel != nil {
+		p.Cultivations.MagDefLevel = int8(*req.CultMagDefLevel)
+		changedFields = append(changedFields, "cult_mag_def_level")
+	}
+	if req.CultSealResLevel != nil {
+		p.Cultivations.SealResLevel = int8(*req.CultSealResLevel)
+		changedFields = append(changedFields, "cult_seal_res_level")
+	}
 
 	p.RecalculateStats()
 
@@ -1175,15 +1452,16 @@ func (s *Server) handleUpdateCharacter(w http.ResponseWriter, r *http.Request) {
 }
 
 type characterItemsRequest struct {
-	Revision   int64            `json:"revision"`
-	Action     string           `json:"action"`
-	Container  string           `json:"container"`
-	Category   string           `json:"category"`
-	TemplateID int32            `json:"template_id"`
-	Count      int32            `json:"count"`
-	Bind       bool             `json:"bind"`
-	Slot       *int16           `json:"slot"`
-	EquipSpec  *EquipCustomSpec `json:"equip_spec,omitempty"`
+	Revision    int64              `json:"revision"`
+	Action      string             `json:"action"`
+	Container   string             `json:"container"`
+	Category    string             `json:"category"`
+	TemplateID  int32              `json:"template_id"`
+	Count       int32              `json:"count"`
+	Bind        bool               `json:"bind"`
+	Slot        *int16             `json:"slot"`
+	EquipSpec   *EquipCustomSpec   `json:"equip_spec,omitempty"`
+	FeatherSpec *FeatherCustomSpec `json:"feather_spec,omitempty"`
 }
 
 func (s *Server) handleCatalogEquipmentMeta(w http.ResponseWriter, r *http.Request) {
@@ -1198,6 +1476,14 @@ func (s *Server) handleCatalogEquipmentMeta(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	WriteJSON(w, http.StatusOK, meta)
+}
+
+func (s *Server) handleCatalogFeathers(w http.ResponseWriter, r *http.Request) {
+	WriteJSON(w, http.StatusOK, GetFeatherCatalogMeta())
+}
+
+func (s *Server) handleCatalogGems(w http.ResponseWriter, r *http.Request) {
+	WriteJSON(w, http.StatusOK, GetGemCatalogMeta())
 }
 
 func selectPlayerInventory(p *app.Player, container string) (*app.Inventory, int16, error) {
@@ -1235,7 +1521,7 @@ func cloneItemForEdit(src *app.Item) (*app.Item, error) {
 	return &dst, nil
 }
 
-func grantItemsToInventory(inv *app.Inventory, defaultCap int16, container, category string, templateID, count int32, bind bool, equipSpec *EquipCustomSpec) (string, error) {
+func grantItemsToInventory(inv *app.Inventory, defaultCap int16, container, category string, templateID, count int32, bind bool, equipSpec *EquipCustomSpec, featherSpec *FeatherCustomSpec) (string, error) {
 	if inv == nil {
 		return "", errors.New("目标容器尚未初始化")
 	}
@@ -1277,6 +1563,40 @@ func grantItemsToInventory(inv *app.Inventory, defaultCap int16, container, cate
 			}
 			if equipSpec != nil {
 				if err := ApplyEquipCustomSpec(item, equipSpec); err != nil {
+					return "", err
+				}
+			}
+			itemName = item.Name
+			inv.Slots[freeSlots[i]] = item
+		}
+		return itemName, nil
+	}
+
+	if cat == CatalogCategoryFeather {
+		if strings.EqualFold(container, "material") {
+			return "", errors.New("成品羽毛不能发放到材料背包，请选择随身背包或仓库")
+		}
+		if count < 1 || count > maxEquipGrantBatch {
+			return "", fmt.Errorf("单次成品羽毛发放数量必须在 1 至 %d 之间", maxEquipGrantBatch)
+		}
+		freeSlots := make([]int16, 0, capacity)
+		for slot := int16(1); slot <= capacity; slot++ {
+			if it := inv.Slots[slot]; it == nil {
+				freeSlots = append(freeSlots, slot)
+			}
+		}
+		if len(freeSlots) < int(count) {
+			return "", fmt.Errorf("目标容器空位不足（需要 %d 格，当前仅余 %d 格）", count, len(freeSlots))
+		}
+
+		var itemName string
+		for i := 0; i < int(count); i++ {
+			item, _, err := BuildCatalogItem(CatalogCategoryFeather, templateID, 1, bind)
+			if err != nil {
+				return "", err
+			}
+			if featherSpec != nil {
+				if err := ApplyFeatherCustomSpec(item, featherSpec); err != nil {
 					return "", err
 				}
 			}
@@ -1429,7 +1749,7 @@ func (s *Server) handleCharacterItems(w http.ResponseWriter, r *http.Request) {
 
 	switch action {
 	case "grant":
-		itemName, grantErr := grantItemsToInventory(inv, defaultCap, container, req.Category, req.TemplateID, req.Count, req.Bind, req.EquipSpec)
+		itemName, grantErr := grantItemsToInventory(inv, defaultCap, container, req.Category, req.TemplateID, req.Count, req.Bind, req.EquipSpec, req.FeatherSpec)
 		if grantErr != nil {
 			WriteError(w, http.StatusBadRequest, "item_grant_failed", grantErr.Error())
 			return
@@ -1442,18 +1762,17 @@ func (s *Server) handleCharacterItems(w http.ResponseWriter, r *http.Request) {
 		if req.EquipSpec != nil {
 			auditDetail["equip_spec"] = req.EquipSpec
 		}
+		if req.FeatherSpec != nil {
+			auditDetail["feather_spec"] = req.FeatherSpec
+		}
 
 	case "edit":
 		if container == "material" {
-			WriteError(w, http.StatusBadRequest, "invalid_container", "材料背包不支持编辑装备属性")
+			WriteError(w, http.StatusBadRequest, "invalid_container", "材料背包不支持编辑装备或羽毛属性")
 			return
 		}
 		if req.Slot == nil || *req.Slot <= 0 {
-			WriteError(w, http.StatusBadRequest, "invalid_slot", "编辑装备时必须提供有效的槽位编号")
-			return
-		}
-		if req.EquipSpec == nil {
-			WriteError(w, http.StatusBadRequest, "invalid_equip_spec", "编辑装备时必须提供 equip_spec 属性参数")
+			WriteError(w, http.StatusBadRequest, "invalid_slot", "编辑时必须提供有效的槽位编号")
 			return
 		}
 		slot := *req.Slot
@@ -1464,28 +1783,50 @@ func (s *Server) handleCharacterItems(w http.ResponseWriter, r *http.Request) {
 		}
 		candidate, cloneErr := cloneItemForEdit(target)
 		if cloneErr != nil {
-			WriteError(w, http.StatusInternalServerError, "item_clone_failed", "复制装备实例失败")
+			WriteError(w, http.StatusInternalServerError, "item_clone_failed", "复制物品实例失败")
 			return
 		}
-		if editErr := ApplyEquipCustomSpec(candidate, req.EquipSpec); editErr != nil {
-			WriteError(w, http.StatusBadRequest, "item_edit_failed", editErr.Error())
-			return
-		}
-		if container == "equipment" {
-			if reqErr := p.ValidateEquipRequirements(candidate); reqErr != nil {
-				WriteError(w, http.StatusBadRequest, "equip_requirement_failed", "已穿戴装备不满足当前角色穿戴要求: "+reqErr.Error())
+		if config.IsCraftedFeatherTemplateID(target.TemplateID) {
+			if req.FeatherSpec == nil {
+				WriteError(w, http.StatusBadRequest, "invalid_feather_spec", "编辑成品羽毛时必须提供 feather_spec 参数")
 				return
 			}
+			if editErr := ApplyFeatherCustomSpec(candidate, req.FeatherSpec); editErr != nil {
+				WriteError(w, http.StatusBadRequest, "item_edit_failed", editErr.Error())
+				return
+			}
+			inv.Slots[slot] = candidate
+			auditDetail["slot"] = slot
+			auditDetail["is_feather"] = true
+			auditDetail["template_id"] = candidate.TemplateID
+			auditDetail["item_name"] = candidate.Name
+			auditDetail["feather_tier"] = candidate.FeatherTier
+			auditDetail["quality"] = candidate.Quality
+		} else {
+			if req.EquipSpec == nil {
+				WriteError(w, http.StatusBadRequest, "invalid_equip_spec", "编辑装备时必须提供 equip_spec 属性参数")
+				return
+			}
+			if editErr := ApplyEquipCustomSpec(candidate, req.EquipSpec); editErr != nil {
+				WriteError(w, http.StatusBadRequest, "item_edit_failed", editErr.Error())
+				return
+			}
+			if container == "equipment" {
+				if reqErr := p.ValidateEquipRequirements(candidate); reqErr != nil {
+					WriteError(w, http.StatusBadRequest, "equip_requirement_failed", "已穿戴装备不满足当前角色穿戴要求: "+reqErr.Error())
+					return
+				}
+			}
+			inv.Slots[slot] = candidate
+			auditDetail["slot"] = slot
+			auditDetail["template_id"] = candidate.TemplateID
+			auditDetail["item_name"] = candidate.Name
+			auditDetail["quality"] = candidate.Quality
+			auditDetail["required_level"] = candidate.RequiredLevel
+			auditDetail["append_stat_key"] = candidate.AppendStatKey
+			auditDetail["append_level"] = candidate.AppendLevel
+			auditDetail["socket_count"] = candidate.SocketCount
 		}
-		inv.Slots[slot] = candidate
-		auditDetail["slot"] = slot
-		auditDetail["template_id"] = candidate.TemplateID
-		auditDetail["item_name"] = candidate.Name
-		auditDetail["quality"] = candidate.Quality
-		auditDetail["required_level"] = candidate.RequiredLevel
-		auditDetail["append_stat_key"] = candidate.AppendStatKey
-		auditDetail["append_level"] = candidate.AppendLevel
-		auditDetail["socket_count"] = candidate.SocketCount
 
 	case "remove":
 		if req.Slot == nil || *req.Slot <= 0 {
@@ -1505,6 +1846,7 @@ func (s *Server) handleCharacterItems(w http.ResponseWriter, r *http.Request) {
 		delete(inv.Slots, slot)
 	}
 
+	p.SyncMartialSoulSummary()
 	p.RecalculateStats()
 	outRec, err := p.ToRecord()
 	if err != nil {
@@ -1974,14 +2316,17 @@ func (s *Server) handleListMails(w http.ResponseWriter, r *http.Request) {
 }
 
 type sendMailAttachmentRequest struct {
-	Category   string           `json:"category"`
-	TemplateID int32            `json:"template_id"`
-	Count      int32            `json:"count"`
-	Bind       bool             `json:"bind"`
-	EquipSpec  *EquipCustomSpec `json:"equip_spec,omitempty"`
+	Category    string             `json:"category"`
+	TemplateID  int32              `json:"template_id"`
+	Count       int32              `json:"count"`
+	Bind        bool               `json:"bind"`
+	EquipSpec   *EquipCustomSpec   `json:"equip_spec,omitempty"`
+	FeatherSpec *FeatherCustomSpec `json:"feather_spec,omitempty"`
 }
 
 type sendMailRequest struct {
+	TargetScope    string                     `json:"target_scope"`
+	MinLevel       *int8                      `json:"min_level,omitempty"`
 	ReceiverCharID int32                      `json:"receiver_char_id"`
 	ReceiverName   string                     `json:"receiver_name"`
 	SenderName     string                     `json:"sender_name"`
@@ -1997,35 +2342,22 @@ func (s *Server) handleSendMail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	receiverNameInput := strings.TrimSpace(req.ReceiverName)
-	if req.ReceiverCharID <= 0 && receiverNameInput == "" {
-		WriteError(w, http.StatusBadRequest, "invalid_receiver", "请提供收件角色 ID 或收件角色名")
+	scope := strings.ToLower(strings.TrimSpace(req.TargetScope))
+	if scope == "" {
+		scope = "single"
+	}
+	if scope != "single" && scope != "all" && scope != "online" {
+		WriteError(w, http.StatusBadRequest, "invalid_target_scope", "发送范围仅支持 single、all 或 online")
 		return
 	}
-
-	var receiver *storage.CharacterRecord
-	var err error
-	if req.ReceiverCharID > 0 {
-		receiver, err = s.gameStore.GetCharacter(req.ReceiverCharID)
-	} else {
-		receiver, err = s.gameStore.GetCharacterByName(receiverNameInput)
-	}
-	if err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			WriteError(w, http.StatusNotFound, "receiver_not_found", "未找到指定的收件人角色")
-			return
-		}
-		WriteError(w, http.StatusInternalServerError, "receiver_lookup_error", "查询收件人角色失败")
-		return
-	}
-	if req.ReceiverCharID > 0 && receiverNameInput != "" && !strings.EqualFold(receiver.Name, receiverNameInput) {
-		WriteError(w, http.StatusBadRequest, "receiver_mismatch", "收件角色 ID 与角色名不一致")
+	if req.MinLevel != nil && (*req.MinLevel < 1 || *req.MinLevel > maxCharLevel) {
+		WriteError(w, http.StatusBadRequest, "invalid_min_level", fmt.Sprintf("最低等级必须在 1 至 %d 之间", maxCharLevel))
 		return
 	}
 
 	senderName := strings.TrimSpace(req.SenderName)
 	if senderName == "" {
-		senderName = "系统GM"
+		senderName = "系统"
 	}
 	if utf8.RuneCountInString(senderName) > maxMailSenderRunes {
 		WriteError(w, http.StatusBadRequest, "invalid_sender", "发件人名称不能超过 24 个字符")
@@ -2055,6 +2387,7 @@ func (s *Server) handleSendMail(w http.ResponseWriter, r *http.Request) {
 
 	var (
 		attachType  int8 = MailAttachNone
+		attachItem  *app.Item
 		attachData  []byte
 		attachName  string
 		attachCount int32
@@ -2081,18 +2414,165 @@ func (s *Server) handleSendMail(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if req.Attachment.FeatherSpec != nil {
+			if !config.IsCraftedFeatherTemplateID(item.TemplateID) {
+				WriteError(w, http.StatusBadRequest, "invalid_attachment", "该附件不是成品羽毛，不可设置 feather_spec")
+				return
+			}
+			if specErr := ApplyFeatherCustomSpec(item, req.Attachment.FeatherSpec); specErr != nil {
+				WriteError(w, http.StatusBadRequest, "invalid_attachment", specErr.Error())
+				return
+			}
+		}
 		rawItem, marshalErr := json.Marshal(item)
 		if marshalErr != nil {
 			WriteError(w, http.StatusInternalServerError, "attachment_encode_error", "序列化邮件附件失败")
 			return
 		}
 		attachType = resolvedType
+		attachItem = item
 		attachData = rawItem
 		attachName = item.Name
 		attachCount = item.Count
 		if attachCount <= 0 {
 			attachCount = 1
 		}
+	}
+
+	if scope == "all" || scope == "online" {
+		var targets []storage.MailRecipientTarget
+		if scope == "all" {
+			var err error
+			targets, err = s.gameStore.ListMailRecipients(req.MinLevel)
+			if err != nil {
+				WriteError(w, http.StatusInternalServerError, "receiver_lookup_error", "查询全服收件角色失败")
+				return
+			}
+		} else {
+			snaps := app.OnlinePlayers.SnapshotOnlinePlayers()
+			targets = make([]storage.MailRecipientTarget, 0, len(snaps))
+			seenChar := make(map[int32]struct{}, len(snaps))
+			for _, snap := range snaps {
+				if snap.CharID <= 0 {
+					continue
+				}
+				if _, dup := seenChar[snap.CharID]; dup {
+					continue
+				}
+				if req.MinLevel != nil && snap.Level < *req.MinLevel {
+					continue
+				}
+				seenChar[snap.CharID] = struct{}{}
+				targets = append(targets, storage.MailRecipientTarget{
+					CharID: snap.CharID,
+					Name:   snap.CharName,
+					Level:  snap.Level,
+				})
+			}
+		}
+		if len(targets) == 0 {
+			WriteError(w, http.StatusBadRequest, "no_recipients", "当前没有符合条件的收件角色")
+			return
+		}
+
+		records := make([]*storage.MailRecord, 0, len(targets))
+		for idx, target := range targets {
+			rowAttachData := attachData
+			if attachItem != nil {
+				// 群发附件为每位收件人分配独立物品实例 ID
+				cloned, cloneErr := cloneItemForEdit(attachItem)
+				if cloneErr != nil {
+					WriteError(w, http.StatusInternalServerError, "attachment_encode_error", "克隆邮件附件失败")
+					return
+				}
+				if idx > 0 {
+					cloned.InstanceID = app.NextItemInstanceID()
+				}
+				rawCloned, marshalErr := json.Marshal(cloned)
+				if marshalErr != nil {
+					WriteError(w, http.StatusInternalServerError, "attachment_encode_error", "序列化邮件附件失败")
+					return
+				}
+				rowAttachData = rawCloned
+			}
+			records = append(records, &storage.MailRecord{
+				SenderCharID:    0,
+				SenderName:      senderName,
+				ReceiverCharID:  target.CharID,
+				ReceiverName:    target.Name,
+				Title:           title,
+				Content:         content,
+				SilverCoins:     req.SilverCoins,
+				AttachmentType:  attachType,
+				AttachmentData:  rowAttachData,
+				AttachmentName:  attachName,
+				AttachmentCount: attachCount,
+			})
+		}
+
+		sentCount, firstMailID, err := s.gameStore.CreateMailsBatch(records)
+		if err != nil {
+			WriteError(w, http.StatusInternalServerError, "mail_send_error", "批量发送系统邮件失败")
+			return
+		}
+
+		onlineNotified := 0
+		for _, target := range targets {
+			unread := 1
+			if c, cErr := s.gameStore.CountUnreadMails(target.CharID); cErr == nil && c > 0 {
+				unread = c
+			}
+			if app.OnlinePlayers.NotifyNewMail(target.CharID, senderName, title, unread) {
+				onlineNotified++
+			}
+		}
+
+		s.recordAudit(r, "mail.broadcast", "mail", scope, map[string]any{
+			"target_scope":     scope,
+			"min_level":        req.MinLevel,
+			"sent_count":       sentCount,
+			"online_notified":  onlineNotified,
+			"first_mail_id":    firstMailID,
+			"title":            title,
+			"silver_coins":     req.SilverCoins,
+			"attachment_type":  attachType,
+			"attachment_name":  attachName,
+			"attachment_count": attachCount,
+		})
+
+		WriteJSON(w, http.StatusCreated, map[string]any{
+			"target_scope":    scope,
+			"sent_count":      sentCount,
+			"online_notified": onlineNotified,
+			"first_mail_id":   firstMailID,
+		})
+		return
+	}
+
+	receiverNameInput := strings.TrimSpace(req.ReceiverName)
+	if req.ReceiverCharID <= 0 && receiverNameInput == "" {
+		WriteError(w, http.StatusBadRequest, "invalid_receiver", "请提供收件角色 ID 或收件角色名")
+		return
+	}
+
+	var receiver *storage.CharacterRecord
+	var err error
+	if req.ReceiverCharID > 0 {
+		receiver, err = s.gameStore.GetCharacter(req.ReceiverCharID)
+	} else {
+		receiver, err = s.gameStore.GetCharacterByName(receiverNameInput)
+	}
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			WriteError(w, http.StatusNotFound, "receiver_not_found", "未找到指定的收件人角色")
+			return
+		}
+		WriteError(w, http.StatusInternalServerError, "receiver_lookup_error", "查询收件人角色失败")
+		return
+	}
+	if req.ReceiverCharID > 0 && receiverNameInput != "" && !strings.EqualFold(receiver.Name, receiverNameInput) {
+		WriteError(w, http.StatusBadRequest, "receiver_mismatch", "收件角色 ID 与角色名不一致")
+		return
 	}
 
 	created, err := s.gameStore.CreateMail(&storage.MailRecord{
@@ -2113,6 +2593,12 @@ func (s *Server) handleSendMail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	unread := 1
+	if c, cErr := s.gameStore.CountUnreadMails(created.ReceiverCharID); cErr == nil && c > 0 {
+		unread = c
+	}
+	app.OnlinePlayers.NotifyNewMail(created.ReceiverCharID, senderName, created.Title, unread)
+
 	s.recordAudit(r, "mail.send", "mail", strconv.FormatInt(created.MailID, 10), map[string]any{
 		"receiver_char_id": created.ReceiverCharID,
 		"receiver_name":    created.ReceiverName,
@@ -2125,6 +2611,364 @@ func (s *Server) handleSendMail(w http.ResponseWriter, r *http.Request) {
 
 	WriteJSON(w, http.StatusCreated, map[string]any{
 		"mail": toMailDTO(created),
+	})
+}
+
+type systemBroadcastRequest struct {
+	Message string `json:"message"`
+	Mode    string `json:"mode"`
+}
+
+func (s *Server) handleSystemBroadcast(w http.ResponseWriter, r *http.Request) {
+	var req systemBroadcastRequest
+	if !s.decodeJSON(w, r, &req) {
+		return
+	}
+
+	msg := strings.TrimSpace(req.Message)
+	if msg == "" {
+		WriteError(w, http.StatusBadRequest, "invalid_message", "公告内容不能为空")
+		return
+	}
+	if utf8.RuneCountInString(msg) > maxBroadcastMsgRunes {
+		WriteError(w, http.StatusBadRequest, "invalid_message", fmt.Sprintf("公告内容不能超过 %d 个字符", maxBroadcastMsgRunes))
+		return
+	}
+
+	mode, ok := app.NormalizeAnnouncementMode(req.Mode)
+	if !ok {
+		WriteError(w, http.StatusBadRequest, "invalid_mode", "公告发送方式仅支持 trumpet、marquee、both、floating 或 system")
+		return
+	}
+
+	notified := app.OnlinePlayers.BroadcastNotice(msg, mode)
+	s.recordAudit(r, "system.broadcast", "system", mode, map[string]any{
+		"message":         msg,
+		"mode":            mode,
+		"online_notified": notified,
+	})
+
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":              true,
+		"online_notified": notified,
+	})
+}
+
+type loginAnnouncementRequest struct {
+	Enabled bool   `json:"enabled"`
+	Message string `json:"message"`
+	Mode    string `json:"mode"`
+}
+
+func (s *Server) handleGetLoginAnnouncement(w http.ResponseWriter, r *http.Request) {
+	cfg, err := app.LoadLoginAnnouncement(s.gameStore)
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "login_announcement_error", "读取登录自动传音配置失败")
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"login_announcement": cfg,
+	})
+}
+
+func (s *Server) handleUpdateLoginAnnouncement(w http.ResponseWriter, r *http.Request) {
+	var req loginAnnouncementRequest
+	if !s.decodeJSON(w, r, &req) {
+		return
+	}
+
+	msg := strings.TrimSpace(req.Message)
+	if utf8.RuneCountInString(msg) > maxBroadcastMsgRunes {
+		WriteError(w, http.StatusBadRequest, "invalid_message", fmt.Sprintf("公告内容不能超过 %d 个字符", maxBroadcastMsgRunes))
+		return
+	}
+	if req.Enabled && msg == "" {
+		WriteError(w, http.StatusBadRequest, "invalid_message", "开启登录自动传音时公告内容不能为空")
+		return
+	}
+
+	mode, ok := app.NormalizeAnnouncementMode(req.Mode)
+	if !ok {
+		WriteError(w, http.StatusBadRequest, "invalid_mode", "公告发送方式仅支持 trumpet、marquee、both、floating 或 system")
+		return
+	}
+
+	saved, err := app.SaveLoginAnnouncement(s.gameStore, app.LoginAnnouncementConfig{
+		Enabled: req.Enabled,
+		Message: msg,
+		Mode:    mode,
+	})
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "login_announcement_save_error", "保存登录自动传音配置失败")
+		return
+	}
+
+	s.recordAudit(r, "system.login_announcement", "system", "login_announcement", map[string]any{
+		"enabled": saved.Enabled,
+		"mode":    saved.Mode,
+		"message": saved.Message,
+	})
+
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":                 true,
+		"login_announcement": saved,
+	})
+}
+
+type announcementTaskRequest struct {
+	Name            string `json:"name"`
+	TriggerType     string `json:"trigger_type"`
+	ScheduleTime    string `json:"schedule_time"`
+	IntervalMinutes int    `json:"interval_minutes"`
+	Mode            string `json:"mode"`
+	Message         string `json:"message"`
+	Enabled         *bool  `json:"enabled"`
+}
+
+func (s *Server) handleListAnnouncementTasks(w http.ResponseWriter, r *http.Request) {
+	tasks, err := s.gameStore.ListAnnouncementTasks()
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "announcement_list_error", "读取定时公告任务失败")
+		return
+	}
+	if tasks == nil {
+		tasks = make([]*storage.AnnouncementTaskRecord, 0)
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"items": tasks,
+	})
+}
+
+func (s *Server) handleCreateAnnouncementTask(w http.ResponseWriter, r *http.Request) {
+	var req announcementTaskRequest
+	if !s.decodeJSON(w, r, &req) {
+		return
+	}
+
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	rec := &storage.AnnouncementTaskRecord{
+		Name:            req.Name,
+		TriggerType:     req.TriggerType,
+		ScheduleTime:    req.ScheduleTime,
+		IntervalMinutes: req.IntervalMinutes,
+		Mode:            req.Mode,
+		Message:         req.Message,
+		Enabled:         enabled,
+	}
+	if err := app.ValidateAnnouncementTask(rec); err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_announcement_task", err.Error())
+		return
+	}
+
+	created, err := s.gameStore.CreateAnnouncementTask(rec)
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "announcement_create_error", "创建定时公告任务失败")
+		return
+	}
+
+	s.recordAudit(r, "system.announcement.create", "announcement_task", strconv.FormatInt(created.TaskID, 10), map[string]any{
+		"trigger_type":     created.TriggerType,
+		"schedule_time":    created.ScheduleTime,
+		"interval_minutes": created.IntervalMinutes,
+		"mode":             created.Mode,
+		"enabled":          created.Enabled,
+		"message":          created.Message,
+	})
+
+	WriteJSON(w, http.StatusCreated, map[string]any{
+		"task": created,
+	})
+}
+
+func (s *Server) handleUpdateAnnouncementTask(w http.ResponseWriter, r *http.Request) {
+	taskID, err := parsePathInt64(r, "id")
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_id", err.Error())
+		return
+	}
+
+	existing, err := s.gameStore.GetAnnouncementTask(taskID)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			WriteError(w, http.StatusNotFound, "announcement_not_found", "指定公告任务不存在")
+			return
+		}
+		WriteError(w, http.StatusInternalServerError, "announcement_get_error", "查询公告任务失败")
+		return
+	}
+
+	var req announcementTaskRequest
+	if !s.decodeJSON(w, r, &req) {
+		return
+	}
+
+	enabled := existing.Enabled
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	next := &storage.AnnouncementTaskRecord{
+		TaskID:          existing.TaskID,
+		Name:            req.Name,
+		TriggerType:     req.TriggerType,
+		ScheduleTime:    req.ScheduleTime,
+		IntervalMinutes: req.IntervalMinutes,
+		Mode:            req.Mode,
+		Message:         req.Message,
+		Enabled:         enabled,
+		LastTriggeredAt: existing.LastTriggeredAt,
+		CreatedAt:       existing.CreatedAt,
+	}
+	if err := app.ValidateAnnouncementTask(next); err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_announcement_task", err.Error())
+		return
+	}
+
+	if next.TriggerType == app.AnnouncementTriggerOnce && (next.ScheduleTime != existing.ScheduleTime || (next.Enabled && !existing.Enabled)) {
+		next.LastTriggeredAt = 0
+	} else if next.TriggerType == app.AnnouncementTriggerDaily && next.ScheduleTime != existing.ScheduleTime {
+		next.LastTriggeredAt = 0
+	} else if next.TriggerType != existing.TriggerType {
+		next.LastTriggeredAt = 0
+	}
+
+	updated, err := s.gameStore.UpdateAnnouncementTask(next)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			WriteError(w, http.StatusNotFound, "announcement_not_found", "指定公告任务不存在")
+			return
+		}
+		WriteError(w, http.StatusInternalServerError, "announcement_update_error", "更新定时公告任务失败")
+		return
+	}
+
+	s.recordAudit(r, "system.announcement.update", "announcement_task", strconv.FormatInt(updated.TaskID, 10), map[string]any{
+		"trigger_type":     updated.TriggerType,
+		"schedule_time":    updated.ScheduleTime,
+		"interval_minutes": updated.IntervalMinutes,
+		"mode":             updated.Mode,
+		"enabled":          updated.Enabled,
+		"message":          updated.Message,
+	})
+
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"task": updated,
+	})
+}
+
+func (s *Server) handleRunAnnouncementTask(w http.ResponseWriter, r *http.Request) {
+	taskID, err := parsePathInt64(r, "id")
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_id", err.Error())
+		return
+	}
+
+	task, err := s.gameStore.GetAnnouncementTask(taskID)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			WriteError(w, http.StatusNotFound, "announcement_not_found", "指定公告任务不存在")
+			return
+		}
+		WriteError(w, http.StatusInternalServerError, "announcement_get_error", "查询公告任务失败")
+		return
+	}
+
+	notified := app.OnlinePlayers.BroadcastNotice(task.Message, task.Mode)
+	s.recordAudit(r, "system.announcement.run", "announcement_task", strconv.FormatInt(task.TaskID, 10), map[string]any{
+		"mode":            task.Mode,
+		"message":         task.Message,
+		"online_notified": notified,
+	})
+
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":              true,
+		"online_notified": notified,
+	})
+}
+
+func (s *Server) handleDeleteAnnouncementTask(w http.ResponseWriter, r *http.Request) {
+	taskID, err := parsePathInt64(r, "id")
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_id", err.Error())
+		return
+	}
+
+	if err := s.gameStore.DeleteAnnouncementTask(taskID); err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			WriteError(w, http.StatusNotFound, "announcement_not_found", "指定公告任务不存在")
+			return
+		}
+		WriteError(w, http.StatusInternalServerError, "announcement_delete_error", "删除定时公告任务失败")
+		return
+	}
+
+	s.recordAudit(r, "system.announcement.delete", "announcement_task", strconv.FormatInt(taskID, 10), nil)
+	WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+type kickOnlineRequest struct {
+	AccountID int64  `json:"account_id"`
+	Reason    string `json:"reason"`
+}
+
+func (s *Server) handleKickOnlinePlayer(w http.ResponseWriter, r *http.Request) {
+	var req kickOnlineRequest
+	if !s.decodeJSON(w, r, &req) {
+		return
+	}
+	if req.AccountID <= 0 {
+		WriteError(w, http.StatusBadRequest, "invalid_account_id", "账号 ID 必须为正整数")
+		return
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if utf8.RuneCountInString(reason) > maxKickReasonRunes {
+		WriteError(w, http.StatusBadRequest, "invalid_reason", fmt.Sprintf("踢下线提示不能超过 %d 个字符", maxKickReasonRunes))
+		return
+	}
+
+	kicked := app.OnlinePlayers.KickAccountWithReason(req.AccountID, reason)
+	s.recordAudit(r, "online.kick", "account", strconv.FormatInt(req.AccountID, 10), map[string]any{
+		"kicked": kicked,
+		"reason": reason,
+	})
+
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"kicked": kicked,
+	})
+}
+
+type kickAllOnlineRequest struct {
+	Confirm string `json:"confirm"`
+	Reason  string `json:"reason"`
+}
+
+func (s *Server) handleKickAllOnlinePlayers(w http.ResponseWriter, r *http.Request) {
+	var req kickAllOnlineRequest
+	if !s.decodeJSON(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.Confirm) != "KICK_ALL" {
+		WriteError(w, http.StatusBadRequest, "confirm_mismatch", "二次确认口令必须填写 KICK_ALL")
+		return
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if utf8.RuneCountInString(reason) > maxKickReasonRunes {
+		WriteError(w, http.StatusBadRequest, "invalid_reason", fmt.Sprintf("踢下线提示不能超过 %d 个字符", maxKickReasonRunes))
+		return
+	}
+
+	count := app.OnlinePlayers.KickAllWithReason(reason)
+	s.recordAudit(r, "online.kick_all", "system", "all", map[string]any{
+		"kicked_count": count,
+		"reason":       reason,
+	})
+
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"kicked_count": count,
 	})
 }
 

@@ -153,11 +153,14 @@ func RunWithHooks(hooks RunHooks) error {
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	stopScheduler := StartAnnouncementScheduler(sigCtx, store)
+
 	var cleanup func()
 	if hooks.OnReady != nil {
 		var hookErr error
 		cleanup, hookErr = hooks.OnReady(sigCtx, dbPath, store)
 		if hookErr != nil {
+			stopScheduler()
 			_ = tcpLn.Close()
 			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -170,6 +173,7 @@ func RunWithHooks(hooks RunHooks) error {
 	<-sigCtx.Done()
 
 	log.Println("[app] 收到停服信号，正在保存角色并关闭服务...")
+	stopScheduler()
 	if cleanup != nil {
 		cleanup()
 	}

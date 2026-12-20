@@ -130,6 +130,18 @@ func NewPlayerFromRecord(rec *storage.CharacterRecord) (*Player, error) {
 	if p.AutoHeal.AutoMPUsed < 0 {
 		p.AutoHeal.AutoMPUsed = 0
 	}
+	if p.PotentialPoints < 0 {
+		p.PotentialPoints = 0
+	}
+	if p.Build.ActiveSpec != 0 && p.Build.ActiveSpec != 1 {
+		p.Build.ActiveSpec = 0
+	}
+	if !p.Build.SpecUnlocked && p.Build.ActiveSpec != 0 {
+		p.Build.ActiveSpec = 0
+	}
+	if p.Build.SpecUnlocked && p.Build.BuildTwo.TotalPoints() <= 0 {
+		p.Build.BuildTwo.UnassignedPoints = p.ExpectedSpecTotalPoints()
+	}
 	p.Revision = rec.Revision
 	p.Team = TeamInfo{}
 

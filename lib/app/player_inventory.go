@@ -328,6 +328,370 @@ type MoveBagItemResult struct {
 	RemovedID    int64
 }
 
+// SplitBagItemResult 拆分背包或材料背包堆叠物品的结果
+type SplitBagItemResult struct {
+	FromMaterial bool
+	Source       ConsumableSlotSync
+	Created      ConsumableSlotSync
+}
+
+func cloneItemForSplit(src *Item, newInstanceID int64, count int32) *Item {
+	if src == nil {
+		return nil
+	}
+	dup := *src
+	dup.InstanceID = newInstanceID
+	dup.Count = count
+	dup.MaxStack = effectiveMaxStack(src)
+
+	if len(src.Qualifications) > 0 {
+		dup.Qualifications = make([]config.QualificationEntry, len(src.Qualifications))
+		copy(dup.Qualifications, src.Qualifications)
+	} else {
+		dup.Qualifications = nil
+	}
+	if len(src.InlaidGems) > 0 {
+		dup.InlaidGems = make([]InlaidGem, len(src.InlaidGems))
+		copy(dup.InlaidGems, src.InlaidGems)
+		for i := range dup.InlaidGems {
+			if len(src.InlaidGems[i].Qualifications) > 0 {
+				dup.InlaidGems[i].Qualifications = make([]config.QualificationEntry, len(src.InlaidGems[i].Qualifications))
+				copy(dup.InlaidGems[i].Qualifications, src.InlaidGems[i].Qualifications)
+			}
+		}
+	} else {
+		dup.InlaidGems = nil
+	}
+	if len(src.SpecialSkills) > 0 {
+		dup.SpecialSkills = make([]int32, len(src.SpecialSkills))
+		copy(dup.SpecialSkills, src.SpecialSkills)
+	} else {
+		dup.SpecialSkills = nil
+	}
+	if len(src.SpecialEffects) > 0 {
+		dup.SpecialEffects = make([]int32, len(src.SpecialEffects))
+		copy(dup.SpecialEffects, src.SpecialEffects)
+	} else {
+		dup.SpecialEffects = nil
+	}
+	if src.Ext != nil {
+		dup.Ext = make(map[string]any, len(src.Ext))
+		for k, v := range src.Ext {
+			dup.Ext[k] = v
+		}
+	} else {
+		dup.Ext = nil
+	}
+	return &dup
+}
+
+// SplitBagItem 拆分随身背包或材料背包中的可堆叠物品到指定空位或首个可用空位
+func (p *Player) SplitBagItem(instanceID int64, splitCount int32, targetGridSlot int16) (SplitBagItemResult, error) {
+	if p == nil || instanceID <= 0 || splitCount <= 0 {
+		return SplitBagItemResult{}, fmt.Errorf("拆分参数无效")
+	}
+
+	var (
+		inv        *Inventory
+		srcSlot    int16
+		gridOffset int16
+		defaultCap int16
+		bagName    string
+		isMatBag   bool
+	)
+
+	if p.Bag != nil {
+		p.Bag.mu.RLock()
+		if _, slot, ok := findItemInInventoryLocked(p.Bag, instanceID); ok {
+			inv = p.Bag
+			srcSlot = slot
+			gridOffset = 0
+			defaultCap = DefaultBagCapacity
+			bagName = "随身背包"
+		}
+		p.Bag.mu.RUnlock()
+	}
+
+	if inv == nil {
+		if matBag := p.EnsureMaterialBag(); matBag != nil {
+			matBag.mu.RLock()
+			if _, slot, ok := findItemInInventoryLocked(matBag, instanceID); ok {
+				inv = matBag
+				srcSlot = slot
+				gridOffset = MaterialBagGridSlotOffset
+				defaultCap = p.expectedMaterialBagCapacity()
+				bagName = "材料背包"
+				isMatBag = true
+			}
+			matBag.mu.RUnlock()
+		}
+	}
+
+	if inv == nil {
+		return SplitBagItemResult{}, fmt.Errorf("未找到要拆分的物品")
+	}
+
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
+
+	if inv.Slots == nil {
+		inv.Slots = make(map[int16]*Item)
+	}
+	capacity := inv.Capacity
+	if capacity <= 0 {
+		capacity = defaultCap
+	}
+
+	srcItem := inv.Slots[srcSlot]
+	if srcItem == nil || (srcItem.InstanceID != instanceID && int32(srcItem.InstanceID) != int32(instanceID)) {
+		var found bool
+		srcItem, srcSlot, found = findItemInInventoryLocked(inv, instanceID)
+		if !found || srcItem == nil {
+			return SplitBagItemResult{}, fmt.Errorf("未找到要拆分的物品")
+		}
+	}
+
+	if !isStackableItem(srcItem) {
+		return SplitBagItemResult{}, fmt.Errorf("该物品不可拆分")
+	}
+	if srcItem.Count <= 1 {
+		return SplitBagItemResult{}, fmt.Errorf("数量不足，无法拆分")
+	}
+	if splitCount >= srcItem.Count {
+		return SplitBagItemResult{}, fmt.Errorf("拆分数量必须小于当前堆叠数量")
+	}
+
+	candidate := int16(0)
+	if isMatBag {
+		if targetGridSlot >= MaterialBagGridSlotOffset {
+			candidate = targetGridSlot - MaterialBagGridSlotOffset + 1
+		} else if targetGridSlot >= 0 {
+			candidate = targetGridSlot + 1
+		}
+	} else {
+		if targetGridSlot >= 0 && targetGridSlot < MaterialBagGridSlotOffset {
+			candidate = targetGridSlot + 1
+		}
+	}
+
+	var dstSlot int16
+	if candidate >= 1 && candidate <= capacity && inv.Slots[candidate] == nil {
+		dstSlot = candidate
+	} else {
+		var hasFree bool
+		dstSlot, hasFree = findLowestFreeSlot(inv, capacity)
+		if !hasFree {
+			return SplitBagItemResult{}, fmt.Errorf("%s空间不足，无法拆分", bagName)
+		}
+	}
+
+	maxStack := effectiveMaxStack(srcItem)
+	srcItem.MaxStack = maxStack
+	srcItem.Count -= splitCount
+	newItem := cloneItemForSplit(srcItem, NextItemInstanceID(), splitCount)
+	inv.Slots[dstSlot] = newItem
+
+	return SplitBagItemResult{
+		FromMaterial: isMatBag,
+		Source: ConsumableSlotSync{
+			Item:     srcItem,
+			GridSlot: gridOffset + srcSlot - 1,
+		},
+		Created: ConsumableSlotSync{
+			Item:     newItem,
+			GridSlot: gridOffset + dstSlot - 1,
+		},
+	}, nil
+}
+
+type inventoryItemSortKey struct {
+	category    int
+	subGroup    int
+	tier        int32
+	subTier     int32
+	templateU32 uint32
+	count       int32
+	bindRank    int
+	instanceID  int64
+}
+
+func materialFamilyOrder(family string) int {
+	switch family {
+	case "纯银":
+		return 1
+	case "玄铁":
+		return 2
+	case "灵木":
+		return 3
+	case "云锦":
+		return 4
+	case "兽皮":
+		return 5
+	case "青铜":
+		return 6
+	case "火精":
+		return 7
+	default:
+		return 99
+	}
+}
+
+func gemStatOrder(statKey string) int {
+	switch statKey {
+	case "speed":
+		return 1
+	case "phys_atk":
+		return 2
+	case "mag_atk":
+		return 3
+	case "max_hp":
+		return 4
+	case "phys_def":
+		return 5
+	case "mag_def":
+		return 6
+	case "hit":
+		return 7
+	case "dodge":
+		return 8
+	default:
+		return 99
+	}
+}
+
+// buildInventoryItemSortKey 生成背包与仓库整理共用的升序排序键，值小在前、值大在后
+func buildInventoryItemSortKey(item *Item) inventoryItemSortKey {
+	if item == nil {
+		return inventoryItemSortKey{category: 999}
+	}
+	normID := normalizeStackTemplateID(item.TemplateID)
+	cnt := item.Count
+	if cnt <= 0 {
+		cnt = 1
+	}
+	bindRank := 0
+	if item.IsBind {
+		bindRank = 1
+	}
+	key := inventoryItemSortKey{
+		category:    7,
+		templateU32: uint32(normID),
+		count:       cnt,
+		bindRank:    bindRank,
+		instanceID:  item.InstanceID,
+	}
+
+	if spec, ok := config.GetPotionSpec(normID); ok && spec != nil {
+		key.category = 1
+		switch {
+		case spec.IsRevive:
+			key.subGroup = 3
+		case spec.AutoHPPool > 0:
+			key.subGroup = 4
+			key.tier = 1
+		case spec.AutoMPPool > 0:
+			key.subGroup = 4
+			key.tier = 2
+		case spec.GainCultivation > 0:
+			key.subGroup = 5
+			key.tier = 1
+		case spec.GainAura > 0:
+			key.subGroup = 5
+			key.tier = 2
+		case spec.RestoreHP > 0:
+			key.subGroup = 1
+			key.tier = spec.RestoreHP
+		case spec.RestoreMP > 0:
+			key.subGroup = 2
+			key.tier = spec.RestoreMP
+		default:
+			key.subGroup = 8
+		}
+		return key
+	}
+
+	if normID == StatRespecPillTemplateID {
+		key.category = 1
+		key.subGroup = 6
+		return key
+	}
+	if config.IsWingWutongCrystalID(normID) {
+		key.category = 1
+		key.subGroup = 7
+		return key
+	}
+
+	if matTpl, ok := config.GetMaterialTemplate(normID); ok && matTpl != nil {
+		key.category = 2
+		key.subGroup = materialFamilyOrder(matTpl.Family)
+		key.tier = int32(matTpl.Tier)
+		return key
+	}
+
+	if gemTpl, ok := config.GetGemTemplate(normID); ok && gemTpl != nil {
+		key.category = 3
+		key.subGroup = gemStatOrder(gemTpl.StatKey)
+		key.tier = int32(gemTpl.Level)
+		return key
+	}
+
+	if featherTpl, ok := config.GetFeatherTemplate(normID); ok && featherTpl != nil {
+		key.category = 4
+		key.subGroup = 1
+		key.tier = int32(featherTpl.Tier)
+		return key
+	}
+
+	if craftedSpec, ok := config.GetCraftedFeatherSpec(normID); ok && craftedSpec != nil {
+		key.category = 5
+		key.subGroup = craftedSpec.FrameIndex
+		key.tier = int32(item.FeatherTier)
+		key.subTier = int32(item.Quality)
+		return key
+	}
+
+	if isEquipmentItem(item) {
+		key.category = 6
+		key.subGroup = int(item.Slot)
+		key.tier = int32(item.RequiredLevel)
+		key.subTier = int32(effectiveEquipQuality(item))*10000 + int32(item.EnhanceLevel)*100 + int32(item.AppendLevel)
+		return key
+	}
+
+	if item.Type == ItemTypeConsumable {
+		key.category = 1
+		key.subGroup = 8
+	}
+	return key
+}
+
+func compareInventoryItems(a, b *Item) bool {
+	ka := buildInventoryItemSortKey(a)
+	kb := buildInventoryItemSortKey(b)
+	if ka.category != kb.category {
+		return ka.category < kb.category
+	}
+	if ka.subGroup != kb.subGroup {
+		return ka.subGroup < kb.subGroup
+	}
+	if ka.tier != kb.tier {
+		return ka.tier < kb.tier
+	}
+	if ka.subTier != kb.subTier {
+		return ka.subTier < kb.subTier
+	}
+	if ka.templateU32 != kb.templateU32 {
+		return ka.templateU32 < kb.templateU32
+	}
+	if ka.count != kb.count {
+		return ka.count < kb.count
+	}
+	if ka.bindRank != kb.bindRank {
+		return ka.bindRank < kb.bindRank
+	}
+	return ka.instanceID < kb.instanceID
+}
+
 // OrganizeInventoryResult 整理背包或仓库（含同类堆叠合并）后的同步结果
 type OrganizeInventoryResult struct {
 	Synced     []ConsumableSlotSync
@@ -577,6 +941,13 @@ func organizeInventoryToEndWithMerge(inv *Inventory, defaultCap int16, gridOffse
 			maxStack = defaultSynthMaxStack
 		}
 
+		sort.Slice(grp.items, func(i, j int) bool {
+			if grp.items[i].Count != grp.items[j].Count {
+				return grp.items[i].Count > grp.items[j].Count
+			}
+			return grp.items[i].InstanceID < grp.items[j].InstanceID
+		})
+
 		remain := total
 		for _, it := range grp.items {
 			if remain <= 0 {
@@ -596,6 +967,10 @@ func organizeInventoryToEndWithMerge(inv *Inventory, defaultCap int16, gridOffse
 			items = append(items, it)
 		}
 	}
+
+	sort.Slice(items, func(i, j int) bool {
+		return compareInventoryItems(items[i], items[j])
+	})
 
 	effectiveCap := capacity
 	if int16(len(items)) > effectiveCap {

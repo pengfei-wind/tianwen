@@ -52,6 +52,7 @@ const (
 	OpAnnouncementResp             = 1527 // 系统公告与传音响应
 	OpAnnouncementQuery            = 1528 // 公告与信道查询请求
 	OpActivityPoll                 = 1529 // 活动公告轮询
+	OpBulletinBoard                = 1533 // 登录公告弹窗与系统公告面板（Form 87）
 	OpHeartbeat                    = 1074 // 心跳保活
 	OpSystemNotice                 = 1044 // 系统公告通知
 	OpUIForm                       = 1608 // 动态 UI 窗体交互

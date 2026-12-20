@@ -78,6 +78,7 @@ func (s *GameSession) handleTicketAuth(pkt *protocol.Packet) {
 
 	s.accountID = acc.AccountID
 	s.accountStatus = acc.Status
+	s.vipLevel = ClampVipLevel(acc.VipLevel)
 	s.username = acc.Username
 	s.stage = StageRoleSelect
 
@@ -333,6 +334,13 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 		return
 	}
 
+	vipLevel := ClampVipLevel(s.vipLevel)
+	if acc, accErr := store.GetAccountByID(s.accountID); accErr == nil && acc != nil {
+		vipLevel = ClampVipLevel(acc.VipLevel)
+		s.vipLevel = vipLevel
+	}
+	player.VipLevel = vipLevel
+	player.Username = s.username
 	player.Conn = s.conn
 	OnlinePlayers.RegisterSession(s.accountID, s, player)
 

@@ -31,6 +31,7 @@ func (s *GameSession) OpenForgeMenu(npcID int32) {
 	s.synthUI.pendingDialog = synthDialogNone
 	s.synthUI.pendingBatchConsumableID = 0
 	s.warehouseUI.reset()
+	s.yunyouUI.reset()
 	s.wingExpertUI.pendingDialog = wingExpertDialogNone
 	s.equipCraftUI.pendingDialog = equipCraftDialogNone
 	s.equipAppendUI.clearPendingDialog()

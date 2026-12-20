@@ -198,8 +198,15 @@ func (s *GameSession) handleCameraAnchor(pkt *protocol.Packet) {
 			s.loginNoticeSent = true
 		}
 		s.mu.Unlock()
+		if shouldBroadcastLogin {
+			s.sendActiveSetActivationNotice()
+			s.sendLoginBulletinPopup()
+		}
 		if shouldBroadcastLogin && playerName != "" {
 			broadcastGeneralSystemNotice(FormatLoginBroadcastMessage(playerName), s)
+		}
+		if shouldBroadcastLogin {
+			s.deliverLoginAutoAnnouncement()
 		}
 		return
 	}
@@ -582,13 +589,18 @@ func (s *GameSession) sendCharacterAttributesPanel() {
 	for _, tabStr := range tabStrings {
 		uiResp.AddString(tabStr)
 	}
+	uiResp.AddInt(8028) // 剩余点数右侧潜能红字提示
+	uiResp.AddShort(1)
+	uiResp.AddString(fmt.Sprintf("2(潜能：%d)", p.PotentialPoints))
 	uiResp.AddInt(8021)
 	uiResp.AddShort(1)
 	uiResp.AddString(headerText)
 	_ = s.SendPacket(uiResp)
 }
 
-// handlePlayerBaseDataQuery 处理属性面板查询（OpCode 1006）
+const playerBaseSubCmdSpecSwitch int8 = 36
+
+// handlePlayerBaseDataQuery 处理属性面板查询与双属性方案开启/切换（OpCode 1006）
 func (s *GameSession) handlePlayerBaseDataQuery(pkt *protocol.Packet) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -606,6 +618,11 @@ func (s *GameSession) handlePlayerBaseDataQuery(pkt *protocol.Packet) {
 		}
 	}
 
+	if subCmd == playerBaseSubCmdSpecSwitch {
+		s.handleStatSpecSwitch(pkt)
+		return
+	}
+
 	if subCmd == 1 || subCmd == 0 || len(pkt.Elements) == 0 {
 		s.sendCharacterAttributesPanel()
 		return
@@ -614,6 +631,74 @@ func (s *GameSession) handlePlayerBaseDataQuery(pkt *protocol.Packet) {
 	// 这里只能刷新面板，不能下发 sendPlayerBaseData (1006 SubCmd 2)，否则客户端会误判为切图并重发 1617 导致黑屏重载
 	s.player.RecalculateStats()
 	s.sendCharacterAttributesPanel()
+}
+
+// handleStatSpecSwitch 处理 Form 332 第二套属性方案开启与切换请求（OpCode 1006 SubCmd 36）
+func (s *GameSession) handleStatSpecSwitch(pkt *protocol.Packet) {
+	if s.battle != nil && s.battle.active {
+		msg := "战斗中无法开启或切换属性方案！"
+		s.SendFloatingNotice(msg)
+		s.SendSystemNotice(msg)
+		s.sendCharacterAttributesPanel()
+		return
+	}
+
+	targetSpec := int8(0)
+	if len(pkt.Elements) >= 2 {
+		if b, ok := pkt.GetByte(1); ok {
+			targetSpec = b
+		} else if val, ok := pkt.GetInteger(1); ok {
+			targetSpec = int8(val)
+		}
+	}
+
+	if !s.player.Build.SpecUnlocked {
+		if targetSpec != 0 {
+			s.SendFloatingNotice("第二套属性方案尚未开启，请先点击开启。")
+			s.sendCharacterAttributesPanel()
+			return
+		}
+		pts, err := s.player.UnlockSecondBuild()
+		if err != nil {
+			s.SendFloatingNotice(err.Error())
+			s.sendCharacterAttributesPanel()
+			return
+		}
+		_ = s.SavePlayer()
+		s.sendCharacterAttributesPanel()
+		msg := fmt.Sprintf("第二套属性方案已开启，获得 %d 点可分配潜能点！", pts)
+		s.SendFloatingNotice(msg)
+		s.SendSystemNotice(msg)
+		return
+	}
+
+	if targetSpec != 0 && targetSpec != 1 {
+		s.SendFloatingNotice("无效的属性方案编号。")
+		s.sendCharacterAttributesPanel()
+		return
+	}
+
+	changed, err := s.player.SwitchActiveSpec(targetSpec)
+	if err != nil {
+		s.SendFloatingNotice(err.Error())
+		s.sendCharacterAttributesPanel()
+		return
+	}
+	if !changed {
+		s.sendCharacterAttributesPanel()
+		s.SendFloatingNotice("当前属性方案已经生效。")
+		return
+	}
+
+	_ = s.SavePlayer()
+	s.sendCharacterAttributesPanel()
+	s.SyncVitals()
+	msg := "已切换至第一套属性方案！"
+	if targetSpec == 1 {
+		msg = "已切换至第二套属性方案！"
+	}
+	s.SendFloatingNotice(msg)
+	s.SendSystemNotice(msg)
 }
 
 // handleNPCInteract 处理点击 NPC 交互（OpCode 2405）

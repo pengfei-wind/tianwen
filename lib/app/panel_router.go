@@ -314,6 +314,7 @@ func (s *GameSession) closeMutuallyExclusivePanels() {
 	s.clearMohunInspectState()
 	s.clearPetMountOwnState()
 	s.warehouseUI.reset()
+	s.yunyouUI.reset()
 	s.bulkAllocUI.close()
 	s.mailSendUI.close()
 	s.mailInboxUI.close()

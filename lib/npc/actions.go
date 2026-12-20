@@ -50,6 +50,11 @@ type EquipCraftBridge interface {
 	OpenEquipCraftMenu(npcID int32)
 }
 
+// YunyouPotentialBridge 打开云游真人潜能兑换菜单的会话扩展接口
+type YunyouPotentialBridge interface {
+	OpenYunyouPotentialMenu(npcID int32)
+}
+
 // ForgeMenuBridge 打开天工铸造师功能选择菜单的会话扩展接口
 type ForgeMenuBridge interface {
 	OpenForgeMenu(npcID int32)
@@ -882,6 +887,41 @@ func (h *EquipCraftActionHandler) OnClick(ctx *ActionContext) error {
 	}
 	if prompt == "" {
 		prompt = "炉火燃千载，青铜铸神兵！少侠可在此消耗青铜亲手锻造各部位神装！"
+	}
+	ctx.Session.SendNotice(prompt)
+	return nil
+}
+
+// YunyouActionHandler 云游真人处理器，打开经验兑换潜能点菜单
+type YunyouActionHandler struct {
+	BaseHandler
+}
+
+func NewYunyouActionHandler() *YunyouActionHandler {
+	return &YunyouActionHandler{BaseHandler: BaseHandler{cat: CategoryFunction}}
+}
+
+func (h *YunyouActionHandler) Category() Category {
+	return CategoryFunction
+}
+
+// OnClick 发送交互确认并打开云游真人潜能兑换菜单
+func (h *YunyouActionHandler) OnClick(ctx *ActionContext) error {
+	if err := sendInteractionReceipt(ctx.Session); err != nil {
+		return err
+	}
+
+	if bridge, ok := ctx.Session.(YunyouPotentialBridge); ok {
+		bridge.OpenYunyouPotentialMenu(ctx.NPC.ID)
+		return nil
+	}
+
+	prompt := ""
+	if ctx.NPC != nil {
+		prompt = ctx.NPC.Greeting
+	}
+	if prompt == "" {
+		prompt = "闲看庭前花开花落，漫随天外云卷云舒。"
 	}
 	ctx.Session.SendNotice(prompt)
 	return nil

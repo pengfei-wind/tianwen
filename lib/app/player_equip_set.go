@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	"tw_wind/config"
 )
@@ -167,4 +168,94 @@ func FormatEquipmentSetStatusLines(entries []config.EquipSetEntry) []string {
 		}
 	}
 	return lines
+}
+
+// FormatActiveSetActivationNotice 格式化登录或穿戴激活时的套装浮动提示；未激活任何套装时返回空串
+func FormatActiveSetActivationNotice(p *Player) string {
+	if p == nil {
+		return ""
+	}
+	equipSets := EvaluateEquipmentSets(p.Equipment)
+	var wuhunTier int16
+	if p.Soul != nil {
+		wuhunTier = WuhunSetTier(p.Soul.SlotStars)
+	}
+	if len(equipSets) == 0 && wuhunTier < WuhunSetStep {
+		return ""
+	}
+
+	var lines []string
+	if len(equipSets) > 0 {
+		lines = append(lines, "*3受当前套装效果影响")
+		bonus := ComputeEquipmentSetBonus(p.Equipment)
+		if bonus.MaxHP > 0 {
+			lines = append(lines, fmt.Sprintf("*3生命+%d", bonus.MaxHP))
+		}
+		if bonus.PhysAtk > 0 {
+			lines = append(lines, fmt.Sprintf("*3攻击+%d", bonus.PhysAtk))
+		}
+		if bonus.MagAtk > 0 {
+			lines = append(lines, fmt.Sprintf("*3法攻+%d", bonus.MagAtk))
+		}
+		if bonus.PhysDef > 0 {
+			lines = append(lines, fmt.Sprintf("*3防御+%d", bonus.PhysDef))
+		}
+		if bonus.MagDef > 0 {
+			lines = append(lines, fmt.Sprintf("*3法防+%d", bonus.MagDef))
+		}
+		if bonus.PhysCrit > 0 {
+			lines = append(lines, fmt.Sprintf("*3暴击几率+%.1f%%", float64(bonus.PhysCrit)/100.0))
+		}
+		if bonus.CritDamage > 0 {
+			lines = append(lines, fmt.Sprintf("*3暴击伤害+%.1f%%", float64(bonus.CritDamage)/100.0))
+		}
+		if wuhunTier >= WuhunSetStep {
+			pct := WuhunSetBonusPercent(wuhunTier)
+			lines = append(lines, fmt.Sprintf("*3武魂套装(%d星) 五维+%.1f%%", wuhunTier, pct))
+		}
+	} else {
+		pct := WuhunSetBonusPercent(wuhunTier)
+		lines = append(lines, fmt.Sprintf("*3受武魂套装(%d星)效果影响", wuhunTier))
+		lines = append(lines, fmt.Sprintf("*3生命+%.1f%%", pct))
+		lines = append(lines, fmt.Sprintf("*3攻击+%.1f%%", pct))
+		lines = append(lines, fmt.Sprintf("*3法攻+%.1f%%", pct))
+		lines = append(lines, fmt.Sprintf("*3防御+%.1f%%", pct))
+		lines = append(lines, fmt.Sprintf("*3法防+%.1f%%", pct))
+	}
+
+	return strings.Join(lines, "_")
+}
+
+type equipSetActivationKey struct {
+	category config.EquipSetCategory
+	reqLevel int16
+	tier     int8
+	quality  int8
+}
+
+func hasNewEquipSetActivated(before, after []config.EquipSetEntry) bool {
+	if len(after) == 0 {
+		return false
+	}
+	seen := make(map[equipSetActivationKey]struct{}, len(before))
+	for _, entry := range before {
+		seen[equipSetActivationKey{
+			category: entry.Category,
+			reqLevel: entry.RequiredLevel,
+			tier:     entry.Tier,
+			quality:  entry.Quality,
+		}] = struct{}{}
+	}
+	for _, entry := range after {
+		k := equipSetActivationKey{
+			category: entry.Category,
+			reqLevel: entry.RequiredLevel,
+			tier:     entry.Tier,
+			quality:  entry.Quality,
+		}
+		if _, ok := seen[k]; !ok {
+			return true
+		}
+	}
+	return false
 }

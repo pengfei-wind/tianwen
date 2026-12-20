@@ -35,10 +35,12 @@ type DashboardStats struct {
 
 // AccountListFilter 后台账号分页查询过滤条件
 type AccountListFilter struct {
-	Keyword  string
-	Status   *int8
-	Page     int
-	PageSize int
+	Keyword           string
+	Status            *int8
+	IncludeAccountIDs []int64
+	ExcludeAccountIDs []int64
+	Page              int
+	PageSize          int
 }
 
 // AccountAdminSummary 后台展示用账号摘要，不包含密码哈希与明文安全密码
@@ -235,6 +237,22 @@ func (s *SQLiteStore) ListAccounts(filter AccountListFilter) ([]*AccountAdminSum
 	if filter.Status != nil {
 		conds = append(conds, `a.status = ?`)
 		args = append(args, *filter.Status)
+	}
+	if len(filter.IncludeAccountIDs) > 0 {
+		placeholders := make([]string, len(filter.IncludeAccountIDs))
+		for i, id := range filter.IncludeAccountIDs {
+			placeholders[i] = "?"
+			args = append(args, id)
+		}
+		conds = append(conds, `a.account_id IN (`+strings.Join(placeholders, ",")+`)`)
+	}
+	if len(filter.ExcludeAccountIDs) > 0 {
+		placeholders := make([]string, len(filter.ExcludeAccountIDs))
+		for i, id := range filter.ExcludeAccountIDs {
+			placeholders[i] = "?"
+			args = append(args, id)
+		}
+		conds = append(conds, `a.account_id NOT IN (`+strings.Join(placeholders, ",")+`)`)
 	}
 
 	whereClause := ""
@@ -801,6 +819,119 @@ func (s *SQLiteStore) ListTransfers(filter TransferListFilter) ([]*TransferRecor
 		list = append(list, &item)
 	}
 	return list, total, rows.Err()
+}
+
+// MailRecipientTarget 群发邮件时的收件角色简要信息
+type MailRecipientTarget struct {
+	CharID int32
+	Name   string
+	Level  int8
+}
+
+// ListMailRecipients 查询符合最低等级要求的全部角色列表（按角色 ID 升序）
+func (s *SQLiteStore) ListMailRecipients(minLevel *int8) ([]MailRecipientTarget, error) {
+	if s == nil || s.readDB == nil {
+		return nil, ErrNotFound
+	}
+	query := `SELECT char_id, name, level FROM characters`
+	args := make([]any, 0, 1)
+	if minLevel != nil {
+		query += ` WHERE level >= ?`
+		args = append(args, *minLevel)
+	}
+	query += ` ORDER BY char_id ASC`
+
+	rows, err := s.readDB.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	targets := make([]MailRecipientTarget, 0)
+	for rows.Next() {
+		var t MailRecipientTarget
+		if err := rows.Scan(&t.CharID, &t.Name, &t.Level); err != nil {
+			return nil, err
+		}
+		targets = append(targets, t)
+	}
+	return targets, rows.Err()
+}
+
+// CreateMailsBatch 在单事务内批量写入群发邮件记录
+func (s *SQLiteStore) CreateMailsBatch(records []*MailRecord) (int, int64, error) {
+	if s == nil || s.writeDB == nil {
+		return 0, 0, ErrNotFound
+	}
+	if len(records) == 0 {
+		return 0, 0, nil
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.writeDB.Begin()
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.Prepare(`
+	INSERT INTO mails (
+		sender_char_id, sender_name, receiver_char_id, receiver_name,
+		title, content, silver_coins, attachment_type, attachment_data,
+		attachment_name, attachment_count, is_read, is_claimed, created_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer stmt.Close()
+
+	nowMs := time.Now().UnixMilli()
+	inserted := 0
+	var firstID int64
+
+	for _, mail := range records {
+		if mail == nil || mail.ReceiverCharID <= 0 {
+			continue
+		}
+		createdAt := mail.CreatedAt
+		if createdAt <= 0 {
+			createdAt = nowMs
+		}
+		isClaimed := mail.SilverCoins <= 0 && len(mail.AttachmentData) == 0
+		res, execErr := stmt.Exec(
+			mail.SenderCharID,
+			mail.SenderName,
+			mail.ReceiverCharID,
+			mail.ReceiverName,
+			mail.Title,
+			mail.Content,
+			mail.SilverCoins,
+			mail.AttachmentType,
+			mail.AttachmentData,
+			mail.AttachmentName,
+			mail.AttachmentCount,
+			boolToSQLiteInt(mail.IsRead),
+			boolToSQLiteInt(isClaimed),
+			createdAt,
+		)
+		if execErr != nil {
+			return 0, 0, execErr
+		}
+		if firstID == 0 {
+			if id, idErr := res.LastInsertId(); idErr == nil {
+				firstID = id
+			}
+		}
+		inserted++
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, 0, err
+	}
+	return inserted, firstID, nil
 }
 
 // BackupToFile 执行 VACUUM INTO 生成单文件备份

@@ -261,6 +261,7 @@ func (s *GameSession) OpenEquipCraftMenu(npcID int32) {
 	s.synthUI.pendingDialog = synthDialogNone
 	s.synthUI.pendingBatchConsumableID = 0
 	s.warehouseUI.reset()
+	s.yunyouUI.reset()
 	s.wingExpertUI.pendingDialog = wingExpertDialogNone
 	s.forgeUI.pendingDialog = forgeDialogNone
 	s.equipAppendUI.clearPendingDialog()

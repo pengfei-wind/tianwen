@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"tw_wind/lib/app"
 	"tw_wind/lib/storage"
 )
 
@@ -191,6 +192,9 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/audit-logs", s.guard.Protect(RoleReadOnly, s.handleListAuditLogs))
 	mux.Handle("GET /api/catalog/items", s.guard.Protect(RoleReadOnly, s.handleCatalogItems))
 	mux.Handle("GET /api/catalog/equipment/{id}", s.guard.Protect(RoleReadOnly, s.handleCatalogEquipmentMeta))
+	mux.Handle("GET /api/catalog/feathers", s.guard.Protect(RoleReadOnly, s.handleCatalogFeathers))
+	mux.Handle("GET /api/catalog/gems", s.guard.Protect(RoleReadOnly, s.handleCatalogGems))
+	mux.Handle("GET /api/catalog/souls", s.guard.Protect(RoleReadOnly, s.handleCatalogSouls))
 
 	s.registerGameRoutes(mux)
 }
@@ -501,12 +505,29 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		recentAudits = make([]*AuditLogRecord, 0)
 	}
 
+	onlinePlayers := app.OnlinePlayers.SnapshotOnlinePlayers()
+	for i := range onlinePlayers {
+		if strings.TrimSpace(onlinePlayers[i].Username) == "" {
+			onlinePlayers[i].Username = s.resolveAccountUsername(onlinePlayers[i].AccountID)
+		}
+	}
+
+	loginAnnounce, _ := app.LoadLoginAnnouncement(s.gameStore)
+	announcementTasks, _ := s.gameStore.ListAnnouncementTasks()
+	if announcementTasks == nil {
+		announcementTasks = make([]*storage.AnnouncementTaskRecord, 0)
+	}
+
 	WriteJSON(w, http.StatusOK, map[string]any{
-		"stats":             stats,
-		"security":          s.cfg.SecuritySummary(),
-		"audit_chain_valid": chainValid,
-		"audit_chain_error": chainErr,
-		"recent_audits":     recentAudits,
+		"stats":              stats,
+		"online_count":       len(onlinePlayers),
+		"online_players":     onlinePlayers,
+		"login_announcement": loginAnnounce,
+		"announcement_tasks": announcementTasks,
+		"security":           s.cfg.SecuritySummary(),
+		"audit_chain_valid":  chainValid,
+		"audit_chain_error":  chainErr,
+		"recent_audits":      recentAudits,
 	})
 }
 

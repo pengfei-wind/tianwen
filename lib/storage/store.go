@@ -61,6 +61,18 @@ type Store interface {
 	DeleteMail(mailID int64, receiverCharID int32) error
 	DeleteClaimedMails(receiverCharID int32) (int64, error)
 	CountUnreadMails(receiverCharID int32) (int, error)
+
+	// 服务端运行配置键值读写
+	GetServerSetting(key string) (value string, updatedAt int64, err error)
+	SetServerSetting(key, value string) error
+
+	// 定时与登录触发公告任务操作
+	ListAnnouncementTasks() ([]*AnnouncementTaskRecord, error)
+	GetAnnouncementTask(taskID int64) (*AnnouncementTaskRecord, error)
+	CreateAnnouncementTask(task *AnnouncementTaskRecord) (*AnnouncementTaskRecord, error)
+	UpdateAnnouncementTask(task *AnnouncementTaskRecord) (*AnnouncementTaskRecord, error)
+	DeleteAnnouncementTask(taskID int64) error
+	MarkAnnouncementTaskTriggered(taskID int64, triggeredAt int64, disable bool) error
 }
 
 // GenerateSalt 生成随机十六进制盐值

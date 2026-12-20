@@ -392,6 +392,7 @@ func (s *GameSession) OpenWarehouseMenu(npcID int32) {
 	}
 	s.synthUI.pendingDialog = synthDialogNone
 	s.synthUI.pendingBatchConsumableID = 0
+	s.yunyouUI.reset()
 	s.wingExpertUI.pendingDialog = wingExpertDialogNone
 	s.equipCraftUI.pendingDialog = equipCraftDialogNone
 	s.equipAppendUI.clearPendingDialog()

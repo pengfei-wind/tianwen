@@ -24,10 +24,9 @@ var MaterialSynthUnlockDelay = 1100 * time.Millisecond
 var MaterialSynthRollFunc func() int
 
 const (
-	synthDialogNone     int8 = 0
-	synthDialogMain     int8 = 1
-	synthDialogHelp     int8 = 2
-	synthDialogExchange int8 = 3
+	synthDialogNone int8 = 0
+	synthDialogMain int8 = 1
+	synthDialogHelp int8 = 2
 
 	materialSynthFormID      int32 = 51
 	materialSynthToastFormID int32 = 50
@@ -44,70 +43,6 @@ const (
 	synthSubCmdDecomp int8 = 7
 	synthSubCmdClear  int8 = 9
 )
-
-type materialSynthExchangeOption struct {
-	idx           int8
-	label         string
-	templateID    int32
-	name          string
-	count         int32
-	isMaterialBag bool
-	isBind        bool
-	cost          int64
-}
-
-var materialSynthExchangeOptions = []materialSynthExchangeOption{
-	{
-		idx:           1,
-		label:         "5000 储备金/银两兑换 一等纯银 x10（材料背包）",
-		templateID:    config.MaterialSilverTier1ID,
-		name:          "一等纯银",
-		count:         10,
-		isMaterialBag: true,
-		isBind:        false,
-		cost:          5000,
-	},
-	{
-		idx:           2,
-		label:         "5000 储备金/银两兑换 一等玄铁 x10（材料背包）",
-		templateID:    config.MaterialIronTier1ID,
-		name:          "一等玄铁",
-		count:         10,
-		isMaterialBag: true,
-		isBind:        false,
-		cost:          5000,
-	},
-	{
-		idx:           3,
-		label:         "5000 储备金/银两兑换 一等灵木 x10（材料背包）",
-		templateID:    config.MaterialWoodTier1ID,
-		name:          "一等灵木",
-		count:         10,
-		isMaterialBag: true,
-		isBind:        false,
-		cost:          5000,
-	},
-	{
-		idx:           4,
-		label:         "5000 储备金/银两兑换 绑定一等攻击石 x5（测试绑定合成）",
-		templateID:    config.GemPhysAtkLevel1ID,
-		name:          "一等攻击石",
-		count:         5,
-		isMaterialBag: false,
-		isBind:        true,
-		cost:          5000,
-	},
-	{
-		idx:           5,
-		label:         "5000 储备金/银两兑换 绑定一等法攻石 x5（测试绑定合成）",
-		templateID:    config.GemMagAtkLevel1ID,
-		name:          "一等法攻石",
-		count:         5,
-		isMaterialBag: false,
-		isBind:        true,
-		cost:          5000,
-	},
-}
 
 func rollMaterialSynthChance() int {
 	if MaterialSynthRollFunc != nil {
@@ -143,6 +78,7 @@ func (s *GameSession) OpenMaterialSynthMenu(npcID int32) {
 	}
 	s.synthUI.pendingBatchConsumableID = 0
 	s.warehouseUI.reset()
+	s.yunyouUI.reset()
 	s.wingExpertUI.pendingDialog = wingExpertDialogNone
 	s.equipCraftUI.pendingDialog = equipCraftDialogNone
 	s.equipAppendUI.clearPendingDialog()
@@ -155,9 +91,8 @@ func (s *GameSession) OpenMaterialSynthMenu(npcID int32) {
 	s.sendTaskDialogPacket(0, 1, 2, "我想合成物品。")
 	s.sendTaskDialogPacket(0, 2, 2, "我想快速合成物品。")
 	s.sendTaskDialogPacket(0, 3, 2, "什么是合成物品？")
-	s.sendTaskDialogPacket(0, 4, 2, "我要兑换材料。")
-	s.sendTaskDialogPacket(0, 5, 2, "我要分解材料。")
-	s.sendTaskDialogPacket(0, 6, 2, "再见。")
+	s.sendTaskDialogPacket(0, 4, 2, "我要分解材料。")
+	s.sendTaskDialogPacket(0, 5, 2, "再见。")
 	s.sendTaskDialogPacket(0, 0, 100, "")
 }
 
@@ -171,22 +106,6 @@ func (s *GameSession) openMaterialSynthHelpMenu() {
 	s.sendTaskDialogPacket(0, 0, 1, "放入 3/4/5 个同等级材料或灵石合成更高一等，成功率分别为 60%/80%/100%；随身背包灵石可由 1~8 等逐级合成至 9 等，材料背包普通材料可由 1~6 等合成至 7 等，青铜可由 1~5 等合成至 6 等，且均支持高阶材料 1 拆 3 分解为低一等材料。")
 	s.sendTaskDialogPacket(0, 1, 2, "返回上一页")
 	s.sendTaskDialogPacket(0, 2, 2, "再见。")
-	s.sendTaskDialogPacket(0, 0, 100, "")
-}
-
-func (s *GameSession) openMaterialSynthExchangeMenu() {
-	if s == nil || s.player == nil {
-		return
-	}
-	s.synthUI.pendingBatchConsumableID = 0
-	s.synthUI.pendingDialog = synthDialogExchange
-
-	s.sendTaskDialogPacket(0, 0, 1, "请选择需要兑换的打造材料或绑定灵石（优先扣除储备金，不足时可确认使用银两补足）：")
-	for _, opt := range materialSynthExchangeOptions {
-		s.sendTaskDialogPacket(0, opt.idx, 2, opt.label)
-	}
-	s.sendTaskDialogPacket(0, 6, 2, "返回上一页")
-	s.sendTaskDialogPacket(0, 7, 2, "再见。")
 	s.sendTaskDialogPacket(0, 0, 100, "")
 }
 
@@ -209,8 +128,6 @@ func (s *GameSession) handleMaterialSynthDialog(idxTask int8, _ string) {
 		case 3:
 			s.openMaterialSynthHelpMenu()
 		case 4:
-			s.openMaterialSynthExchangeMenu()
-		case 5:
 			s.synthUI.quickMode = false
 			s.synthUI.pendingDialog = synthDialogNone
 			s.sendOpenMaterialSynthForm(materialSynthModeDecomp)
@@ -225,79 +142,9 @@ func (s *GameSession) handleMaterialSynthDialog(idxTask int8, _ string) {
 		}
 		s.synthUI.pendingDialog = synthDialogNone
 
-	case synthDialogExchange:
-		switch idxTask {
-		case 1, 2, 3, 4, 5:
-			s.handleMaterialSynthExchange(idxTask)
-		case 6:
-			s.OpenMaterialSynthMenu(s.synthUI.pendingNPCID)
-		default:
-			s.synthUI.pendingDialog = synthDialogNone
-		}
-
 	default:
 		s.synthUI.pendingDialog = synthDialogNone
 	}
-}
-
-func (s *GameSession) handleMaterialSynthExchange(idxTask int8) {
-	var target *materialSynthExchangeOption
-	for i := range materialSynthExchangeOptions {
-		if materialSynthExchangeOptions[i].idx == idxTask {
-			target = &materialSynthExchangeOptions[i]
-			break
-		}
-	}
-	if target == nil {
-		s.synthUI.pendingDialog = synthDialogNone
-		return
-	}
-
-	if !s.player.CanFitSynthOutput(target.templateID, target.isMaterialBag, target.count, target.isBind) {
-		if target.isMaterialBag {
-			s.SendNotice("材料背包空间不足，无法兑换该材料")
-		} else {
-			s.SendNotice("随身背包空间不足，无法兑换该物品")
-		}
-		s.openMaterialSynthExchangeMenu()
-		return
-	}
-
-	actionKey := fmt.Sprintf("synth:exchange:%d", target.idx)
-	usedReserve, usedSilver, coinOK := s.trySpendCoins(actionKey, target.cost, fmt.Sprintf("兑换 %s x%d", target.name, target.count))
-	if !coinOK {
-		s.openMaterialSynthExchangeMenu()
-		return
-	}
-
-	var (
-		synced []ConsumableSlotSync
-		err    error
-	)
-	if target.isMaterialBag {
-		synced, err = s.player.AddMaterialStack(target.templateID, target.name, target.count, target.isBind)
-	} else {
-		synced, err = s.player.AddBagStackWithBind(target.templateID, target.name, target.count, target.isBind)
-	}
-	if err != nil {
-		s.player.RefundCoins(usedReserve, usedSilver)
-		s.SendNotice(err.Error())
-		s.openMaterialSynthExchangeMenu()
-		return
-	}
-
-	for _, entry := range synced {
-		s.sendItemSyncPacket(entry.Item, 0, entry.GridSlot)
-	}
-	s.SyncWealth()
-	s.SyncVitals()
-
-	bindPrefix := ""
-	if target.isBind {
-		bindPrefix = "绑定"
-	}
-	s.SendNotice(fmt.Sprintf("兑换成功！获得【%s%s】x%d（%s）", bindPrefix, target.name, target.count, formatCoinSpendDesc(usedReserve, usedSilver)))
-	s.openMaterialSynthExchangeMenu()
 }
 
 // sendOpenMaterialSynthForm 下发 OpCode 1010 SubCmd 186 打开 Form 51 合成/分解界面

@@ -413,6 +413,28 @@ func (s *GameSession) handleInventoryAction(pkt *protocol.Packet) {
 		// 客户端请求整理随身仓库（SubCmd 150: [Short 150, Byte 201]）
 		s.handleWarehouseOrganize()
 
+	case 135:
+		// 客户端拆分背包或材料背包堆叠物品（SubCmd 135: [Short 135, Int instanceID, Byte splitCount, Short targetGridSlot]）
+		if len(pkt.Elements) < 3 {
+			return
+		}
+		instanceIDVal, ok1 := pkt.GetInteger(1)
+		rawCount, ok2 := pkt.GetInteger(2)
+		if !ok1 || !ok2 {
+			return
+		}
+		splitCount := int32(rawCount)
+		if rawCount < 0 {
+			splitCount = int32(uint8(rawCount))
+		}
+		targetGridSlot := int16(-1)
+		if len(pkt.Elements) >= 4 {
+			if slotVal, ok := pkt.GetInteger(3); ok {
+				targetGridSlot = int16(slotVal)
+			}
+		}
+		s.handleSplitBagItem(int64(instanceIDVal), splitCount, targetGridSlot)
+
 	case 61:
 		// 客户端请求背包扩容（SubCmd 61: [Short 61, Byte bagTabType]）
 		bagTabType := BagTabMain
@@ -776,6 +798,7 @@ func (s *GameSession) handleNativeWingFeatherAction(wingID, featherID int64, slo
 
 // handleEquipItem 穿戴背包装备
 func (s *GameSession) handleEquipItem(instanceID int64) {
+	beforeSets := EvaluateEquipmentSets(s.player.Equipment)
 	equippedItem, oldItem, err := s.player.EquipItemFromBag(instanceID)
 	if err != nil {
 		s.SendSystemNotice(err.Error())
@@ -807,6 +830,11 @@ func (s *GameSession) handleEquipItem(instanceID int64) {
 	s.SyncWealth()
 	s.SyncVitals()
 	_ = s.SavePlayer()
+
+	afterSets := EvaluateEquipmentSets(s.player.Equipment)
+	if hasNewEquipSetActivated(beforeSets, afterSets) {
+		s.sendActiveSetActivationNotice()
+	}
 
 	power := s.player.CalculateCombatPower()
 	s.SendSystemNotice(fmt.Sprintf("穿戴【%s】成功，当前战斗力：%d", equippedItem.Name, power))
@@ -852,11 +880,15 @@ func (s *GameSession) handleUnequipItem(slot int8, instanceID int64) {
 	s.SendSystemNotice(fmt.Sprintf("已卸下【%s】放回随身背包", unequippedItem.Name))
 }
 
-// handleDropBagItem 丢弃背包物品并发送 1009 SubCmd 3 通知客户端移除
+// handleDropBagItem 丢弃随身背包或材料背包物品并发送 1009 SubCmd 3 通知客户端移除
 func (s *GameSession) handleDropBagItem(instanceID int64) {
 	droppedItem, _, err := s.player.RemoveBagItem(instanceID)
 	if err != nil {
-		s.SendSystemNotice(err.Error())
+		droppedItem, _, err = s.player.RemoveMaterialBagItem(instanceID)
+	}
+	if err != nil {
+		s.SendFloatingNotice("背包中未找到该物品")
+		s.SendSystemNotice("背包中未找到该物品")
 		return
 	}
 
@@ -876,7 +908,9 @@ func (s *GameSession) handleDropBagItem(instanceID int64) {
 	_ = s.SendPacket(ackPkt)
 
 	_ = s.SavePlayer()
-	s.SendSystemNotice(fmt.Sprintf("已丢弃【%s】", droppedItem.Name))
+	notice := fmt.Sprintf("已丢弃【%s】", droppedItem.Name)
+	s.SendFloatingNotice(notice)
+	s.SendSystemNotice(notice)
 	log.Printf("[inv] 玩家 %s 丢弃物品: %s (ID:%d)", s.player.Name, droppedItem.Name, droppedItem.InstanceID)
 }
 
@@ -900,6 +934,7 @@ func (s *GameSession) handleUseConsumableItem(instanceID int64) {
 			totalCount := s.player.CountBagConsumableByTemplate(item.TemplateID)
 			if totalCount > 1 {
 				s.synthUI.pendingDialog = synthDialogNone
+				s.yunyouUI.reset()
 				s.synthUI.pendingBatchConsumableID = item.InstanceID
 				s.openBatchConsumableDialog(item, totalCount)
 				return
@@ -963,6 +998,12 @@ func (s *GameSession) handleTaskDialog(pkt *protocol.Packet) {
 
 	if s.warehouseUI.menuOpen {
 		s.handleWarehouseDialog(int8(idxTaskVal))
+		return
+	}
+
+	if s.yunyouUI.pendingDialog != yunyouDialogNone {
+		rawInput, _ := pkt.GetString(6)
+		s.handleYunyouPotentialDialog(int8(idxTaskVal), rawInput)
 		return
 	}
 
@@ -1175,6 +1216,28 @@ func (s *GameSession) handleExpandBag(bagTabType int8) {
 	_ = s.SavePlayer()
 	s.SendSystemNotice(fmt.Sprintf("%s扩容成功！消耗 %d 仙晶，当前容量 %d 格。", tabName, cost, newCap))
 	log.Printf("[inv] 玩家 %s 扩容%s: tab=%d cost=%d cap=%d code=%d", s.player.Name, tabName, bagTabType, cost, newCap, s.player.BagExpandCode())
+}
+
+// handleSplitBagItem 拆分随身背包或材料背包中的可堆叠物品（OpCode 1009 SubCmd 135）
+func (s *GameSession) handleSplitBagItem(instanceID int64, splitCount int32, targetGridSlot int16) {
+	if s.player == nil {
+		return
+	}
+	res, err := s.player.SplitBagItem(instanceID, splitCount, targetGridSlot)
+	if err != nil {
+		s.SendSystemNotice(err.Error())
+		return
+	}
+	if res.Source.Item != nil {
+		s.sendItemSyncPacket(res.Source.Item, 0, res.Source.GridSlot)
+	}
+	if res.Created.Item != nil {
+		s.sendItemSyncPacket(res.Created.Item, 0, res.Created.GridSlot)
+	}
+	_ = s.SavePlayer()
+	log.Printf("[inv] 玩家 %s 拆分物品: src=%d(%d) -> new=%d(%d) grid=%d mat=%v",
+		s.player.Name, res.Source.Item.InstanceID, res.Source.Item.Count,
+		res.Created.Item.InstanceID, res.Created.Item.Count, res.Created.GridSlot, res.FromMaterial)
 }
 
 // handleOrganizeBag 整理背包，合并同类堆叠并将物品靠后排列（OpCode 1009 SubCmd 56）

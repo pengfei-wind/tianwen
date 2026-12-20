@@ -82,6 +82,7 @@ type GameSession struct {
 	stage             SessionStage
 	accountID         int64
 	accountStatus     int8
+	vipLevel          int8
 	username          string
 	player            *Player
 	scene             *tw_map.MapScene
@@ -115,6 +116,7 @@ type GameSession struct {
 	synthUI      synthPanelState
 	shopConfirm  shopConfirmState
 	warehouseUI  warehousePanelState
+	yunyouUI     yunyouPotentialPanelState
 	bulkAllocUI  bulkAllocPanelState
 	mailSendUI     mailSendPanelState
 	mailInboxUI    mailInboxPanelState
@@ -453,6 +455,9 @@ func (s *GameSession) Dispatch(pkt *protocol.Packet) {
 	case protocol.OpAnnouncementQuery:
 		s.handleAnnouncementQuery(pkt)
 
+	case protocol.OpBulletinBoard:
+		s.handleBulletinBoardPacket(pkt)
+
 	case protocol.OpNPCInteract:
 		s.handleNPCInteract(pkt)
 
@@ -537,6 +542,7 @@ func (s *GameSession) Close() {
 		s.stage = StageClosed
 		s.cancelPendingSynth()
 		s.warehouseUI.reset()
+		s.yunyouUI.reset()
 		s.mailSendUI.reset()
 		s.mailInboxUI.reset()
 		s.mailClaimAllUI.reset()

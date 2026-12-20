@@ -343,6 +343,32 @@ func (p *StatPoints) ToCombatStats(raceCode int8, level int8) CombatStats {
 	return s
 }
 
+// TotalPoints 返回该属性方案已分配与未分配的总潜能点数
+func (sp StatPoints) TotalPoints() int16 {
+	return sp.Strength + sp.Defense + sp.Vitality + sp.Intellect + sp.Agility + sp.UnassignedPoints
+}
+
+// ExpectedSpecTotalPoints 计算当前角色每套属性方案应有的总潜能点数
+func (p *Player) ExpectedSpecTotalPoints() int16 {
+	if p == nil {
+		return 0
+	}
+	lvl := int16(p.Level)
+	if lvl < 1 {
+		lvl = 1
+	}
+	potential := p.PotentialPoints
+	if potential < 0 {
+		potential = 0
+	}
+	base := lvl*5 + potential
+	oneTotal := p.Build.BuildOne.TotalPoints()
+	if oneTotal > base {
+		return oneTotal
+	}
+	return base
+}
+
 // DualBuild 双心法加点方案
 type DualBuild struct {
 	BuildOne       StatPoints

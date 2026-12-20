@@ -268,8 +268,13 @@ func formatSeePlayerDeedsText(target *Player) string {
 	}
 	pb := ComputePlayerPowerBreakdown(target)
 	badgeName := StrengthBadgeName(StrengthBadgeFromPower(pb.GrandTotal))
+	vipText := "*0无"
+	if ClampVipLevel(target.VipLevel) > 0 {
+		vipText = "*6" + FormatVipLabel(target.VipLevel)
+	}
 	lines := []string{
 		fmt.Sprintf("*9【%s】人物事迹", target.Name),
+		fmt.Sprintf("*9VIP等级：%s", vipText),
 		fmt.Sprintf("*9当前等级：*0%d 级（%d转）", target.Level, target.Reincarnation),
 		fmt.Sprintf("*9门派出身：*0%s · %s", target.RaceName(), target.SectName()),
 		fmt.Sprintf("*9综合实力：*6%d（%s阶）", pb.GrandTotal, badgeName),

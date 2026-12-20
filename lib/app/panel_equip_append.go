@@ -476,6 +476,7 @@ func (s *GameSession) clearOtherNPCPendingDialogs() {
 	s.equipCraftUI.pendingDialog = equipCraftDialogNone
 	s.synthUI.pendingDialog = synthDialogNone
 	s.warehouseUI.reset()
+	s.yunyouUI.reset()
 }
 
 func (s *GameSession) ensureEquipAppendSelectFormOpen() {

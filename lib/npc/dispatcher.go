@@ -15,6 +15,9 @@ const WarehouseNPCID int32 = 70039
 // EquipCraftNPCID 装备锻造大师 NPC ID
 const EquipCraftNPCID int32 = 70052
 
+// YunyouNPCID 云游真人 NPC ID
+const YunyouNPCID int32 = 70033
+
 // Dispatcher 分发 NPC 点击、确认与购买事件
 type Dispatcher struct {
 	mu              sync.RWMutex
@@ -45,6 +48,7 @@ func NewDispatcher() *Dispatcher {
 	d.npcHandlers[70038] = NewCraftMasterActionHandler()                // 天工铸造师
 	d.npcHandlers[WarehouseNPCID] = NewWarehouseActionHandler()         // 仓库管理员
 	d.npcHandlers[EquipCraftNPCID] = NewEquipCraftActionHandler()       // 装备锻造大师
+	d.npcHandlers[YunyouNPCID] = NewYunyouActionHandler()               // 云游真人
 
 	return d
 }

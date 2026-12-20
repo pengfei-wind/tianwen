@@ -243,6 +243,29 @@ const (
 	StateBattleEnded     BattleState = 4 // 战斗结束
 )
 
+// MaxVipLevel 客户端 6141616.png 对应的 VIP 等级上限（0 为无 VIP，1..9 为 V1..V9）
+const MaxVipLevel int8 = 9
+
+// ClampVipLevel 将 VIP 等级裁剪至客户端支持的 0..9 范围
+func ClampVipLevel(v int8) int8 {
+	if v < 0 {
+		return 0
+	}
+	if v > MaxVipLevel {
+		return MaxVipLevel
+	}
+	return v
+}
+
+// FormatVipLabel 格式化 VIP 等级展示文本
+func FormatVipLabel(v int8) string {
+	clamped := ClampVipLevel(v)
+	if clamped <= 0 {
+		return "无"
+	}
+	return fmt.Sprintf("V%d", clamped)
+}
+
 // Player 玩家角色数据
 type Player struct {
 	mu sync.RWMutex `json:"-"`
@@ -283,9 +306,10 @@ type Player struct {
 
 	TotalStats CombatStats
 
-	Level        int8
-	Exp          int64
-	NextLevelExp int64
+	Level           int8
+	Exp             int64
+	NextLevelExp    int64
+	PotentialPoints int16 // 已通过经验兑换获得的潜能点数（上限等于当前等级）
 
 	MapID        int32
 	X            int16
@@ -457,6 +481,12 @@ func NewPlayer(conn net.Conn, accountID int64, slotIndex int8, charID int32, nam
 
 // AllocatePoints 分配心法潜能点（OpCode 1128）
 func (p *Player) AllocatePoints(spec int8, str, def, vit, intel, agi int16) error {
+	if spec != 0 && spec != 1 {
+		return errors.New("无效的属性方案编号")
+	}
+	if str < 0 || def < 0 || vit < 0 || intel < 0 || agi < 0 {
+		return errors.New("分配点数不能为负数")
+	}
 	totalCost := str + def + vit + intel + agi
 	if totalCost <= 0 {
 		return errors.New("分配点数必须大于零")
@@ -484,6 +514,49 @@ func (p *Player) AllocatePoints(spec int8, str, def, vit, intel, agi int16) erro
 
 	p.RecalculateStats()
 	return nil
+}
+
+// UnlockSecondBuild 开启第二套属性方案并补足对应的初始可分配潜能点
+func (p *Player) UnlockSecondBuild() (int16, error) {
+	if p == nil {
+		return 0, errors.New("角色实例为空")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.Build.SpecUnlocked {
+		return p.Build.BuildTwo.UnassignedPoints, errors.New("第二套属性方案已经开启")
+	}
+	if p.Build.BuildTwo.TotalPoints() <= 0 {
+		p.Build.BuildTwo = StatPoints{UnassignedPoints: p.ExpectedSpecTotalPoints()}
+	}
+	p.Build.SpecUnlocked = true
+	return p.Build.BuildTwo.UnassignedPoints, nil
+}
+
+// SwitchActiveSpec 在已开启的第一套与第二套属性方案之间切换并重算属性
+func (p *Player) SwitchActiveSpec(targetSpec int8) (bool, error) {
+	if p == nil {
+		return false, errors.New("角色实例为空")
+	}
+	if targetSpec != 0 && targetSpec != 1 {
+		return false, errors.New("无效的属性方案编号")
+	}
+
+	p.mu.Lock()
+	if targetSpec == 1 && !p.Build.SpecUnlocked {
+		p.mu.Unlock()
+		return false, errors.New("第二套属性方案尚未开启")
+	}
+	if p.Build.ActiveSpec == targetSpec {
+		p.mu.Unlock()
+		return false, nil
+	}
+	p.Build.ActiveSpec = targetSpec
+	p.mu.Unlock()
+
+	p.RecalculateStats()
+	return true, nil
 }
 
 // LevelUp 角色升级，发放 5 点潜能并回满气血法力

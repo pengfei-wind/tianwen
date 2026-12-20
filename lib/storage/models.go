@@ -91,3 +91,18 @@ type MailRecord struct {
 	IsClaimed       bool
 	CreatedAt       int64
 }
+
+// AnnouncementTaskRecord 定时与登录触发公告任务记录
+type AnnouncementTaskRecord struct {
+	TaskID          int64  `json:"task_id"`
+	Name            string `json:"name"`
+	TriggerType     string `json:"trigger_type"`
+	ScheduleTime    string `json:"schedule_time"`
+	IntervalMinutes int    `json:"interval_minutes"`
+	Mode            string `json:"mode"`
+	Message         string `json:"message"`
+	Enabled         bool   `json:"enabled"`
+	LastTriggeredAt int64  `json:"last_triggered_at"`
+	CreatedAt       int64  `json:"created_at"`
+	UpdatedAt       int64  `json:"updated_at"`
+}

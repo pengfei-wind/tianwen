@@ -1480,7 +1480,232 @@ body {
 }
 
 .modal-wide {
-  max-width: 660px;
+  max-width: 780px;
+}
+
+.wing-feather-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wing-feather-row {
+  display: grid;
+  grid-template-columns: 42px minmax(120px, 1.3fr) minmax(80px, 0.8fr) minmax(76px, 0.8fr) minmax(84px, 0.85fr) 68px;
+  gap: 6px;
+  align-items: center;
+  padding: 5px 8px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.wing-feather-slot-label {
+  font-size: 11.5px;
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.wing-feather-row .select,
+.wing-feather-row .input {
+  padding: 4px 7px;
+  font-size: 12px;
+  min-width: 0;
+}
+
+.equip-qual-box,
+.equip-gem-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.equip-qual-head,
+.equip-gem-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.equip-qual-quick,
+.equip-gem-quick {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.equip-qual-quick .select,
+.equip-qual-quick .input,
+.equip-gem-quick .select {
+  padding: 3px 7px;
+  font-size: 12px;
+  width: auto;
+  min-width: 88px;
+}
+
+.equip-qual-quick .input {
+  width: 68px;
+  min-width: 60px;
+}
+
+.equip-qual-list,
+.equip-gem-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.equip-qual-row {
+  display: grid;
+  grid-template-columns: minmax(92px, 1fr) minmax(120px, 1.3fr) 78px;
+  gap: 6px;
+  align-items: center;
+  padding: 4px 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.equip-gem-row {
+  display: grid;
+  grid-template-columns: 78px minmax(120px, 1.4fr) minmax(110px, 1fr);
+  gap: 6px;
+  align-items: center;
+  padding: 4px 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.equip-gem-row.is-locked {
+  opacity: 0.65;
+}
+
+.equip-qual-row .select,
+.equip-qual-row .input,
+.equip-gem-row .select {
+  padding: 4px 7px;
+  font-size: 12px;
+  min-width: 0;
+}
+
+.wuhun-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.wuhun-cell {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.wuhun-cell-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.wuhun-cell-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
+.mohun-slot-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mohun-slot-row {
+  display: grid;
+  grid-template-columns: 44px minmax(130px, 1.4fr) minmax(88px, 0.9fr) 68px minmax(100px, 1fr);
+  gap: 6px;
+  align-items: center;
+  padding: 5px 8px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.mohun-slot-row .select,
+.mohun-slot-row .input {
+  padding: 4px 7px;
+  font-size: 12px;
+  min-width: 0;
+}
+
+.mohun-stat-preview {
+  font-size: 11.5px;
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.soul-section-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.soul-section-bar .input {
+  width: 96px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.soul-grant-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 1.5fr) minmax(88px, 0.8fr) 72px 72px auto;
+  gap: 6px;
+  align-items: end;
+}
+
+.dashboard-online-card {
+  margin-bottom: 14px;
+}
+
+.online-status-cell {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.btn-link-inline {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.btn-link-inline:hover {
+  color: var(--accent-hover);
+  text-decoration: underline;
 }
 
 @media (max-width: 600px) {
@@ -1489,6 +1714,14 @@ body {
   }
 
   .equip-bonus-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .wing-feather-row,
+  .equip-qual-row,
+  .equip-gem-row,
+  .mohun-slot-row,
+  .soul-grant-row {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 

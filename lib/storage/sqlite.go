@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -184,6 +185,28 @@ func (s *SQLiteStore) initDatabase() error {
 	);
 
 	CREATE INDEX IF NOT EXISTS idx_mails_receiver_created ON mails(receiver_char_id, created_at DESC, mail_id DESC);
+
+	CREATE TABLE IF NOT EXISTS server_settings (
+		key TEXT PRIMARY KEY,
+		value TEXT NOT NULL DEFAULT '',
+		updated_at INTEGER NOT NULL DEFAULT 0
+	);
+
+	CREATE TABLE IF NOT EXISTS announcement_tasks (
+		task_id INTEGER PRIMARY KEY AUTOINCREMENT,
+		name TEXT NOT NULL DEFAULT '',
+		trigger_type TEXT NOT NULL,
+		schedule_time TEXT NOT NULL DEFAULT '',
+		interval_minutes INTEGER NOT NULL DEFAULT 0,
+		mode TEXT NOT NULL DEFAULT 'trumpet',
+		message TEXT NOT NULL,
+		enabled INTEGER NOT NULL DEFAULT 1,
+		last_triggered_at INTEGER NOT NULL DEFAULT 0,
+		created_at INTEGER NOT NULL,
+		updated_at INTEGER NOT NULL
+	);
+
+	CREATE INDEX IF NOT EXISTS idx_announcement_tasks_enabled_type ON announcement_tasks(enabled, trigger_type);
 	`
 	if _, err := s.writeDB.Exec(schema); err != nil {
 		return fmt.Errorf("创建数据库初始表结构失败: %w", err)
@@ -939,4 +962,217 @@ func (s *SQLiteStore) CountUnreadMails(receiverCharID int32) (int, error) {
 		return 0, err
 	}
 	return count, nil
+}
+
+// GetServerSetting 按键读取服务端持久化配置
+func (s *SQLiteStore) GetServerSetting(key string) (string, int64, error) {
+	k := strings.TrimSpace(key)
+	if k == "" {
+		return "", 0, ErrNotFound
+	}
+	var value string
+	var updatedAt int64
+	err := s.readDB.QueryRow(
+		`SELECT value, updated_at FROM server_settings WHERE key = ?`,
+		k,
+	).Scan(&value, &updatedAt)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", 0, ErrNotFound
+		}
+		return "", 0, err
+	}
+	return value, updatedAt, nil
+}
+
+// SetServerSetting 写入或更新服务端持久化配置
+func (s *SQLiteStore) SetServerSetting(key, value string) error {
+	k := strings.TrimSpace(key)
+	if k == "" {
+		return fmt.Errorf("配置键不能为空")
+	}
+	now := time.Now().UnixMilli()
+	_, err := s.writeDB.Exec(
+		`INSERT INTO server_settings (key, value, updated_at)
+		 VALUES (?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+		k, value, now,
+	)
+	return err
+}
+
+func scanAnnouncementTask(scanner interface{ Scan(...any) error }) (*AnnouncementTaskRecord, error) {
+	var rec AnnouncementTaskRecord
+	var enabledInt int
+	if err := scanner.Scan(
+		&rec.TaskID,
+		&rec.Name,
+		&rec.TriggerType,
+		&rec.ScheduleTime,
+		&rec.IntervalMinutes,
+		&rec.Mode,
+		&rec.Message,
+		&enabledInt,
+		&rec.LastTriggeredAt,
+		&rec.CreatedAt,
+		&rec.UpdatedAt,
+	); err != nil {
+		return nil, err
+	}
+	rec.Enabled = enabledInt != 0
+	return &rec, nil
+}
+
+// ListAnnouncementTasks 查询所有公告任务，按 task_id 升序排列
+func (s *SQLiteStore) ListAnnouncementTasks() ([]*AnnouncementTaskRecord, error) {
+	rows, err := s.readDB.Query(
+		`SELECT task_id, name, trigger_type, schedule_time, interval_minutes, mode, message, enabled, last_triggered_at, created_at, updated_at
+		 FROM announcement_tasks
+		 ORDER BY task_id ASC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	tasks := make([]*AnnouncementTaskRecord, 0)
+	for rows.Next() {
+		rec, err := scanAnnouncementTask(rows)
+		if err != nil {
+			return nil, err
+		}
+		tasks = append(tasks, rec)
+	}
+	return tasks, rows.Err()
+}
+
+// GetAnnouncementTask 按任务 ID 查询公告任务
+func (s *SQLiteStore) GetAnnouncementTask(taskID int64) (*AnnouncementTaskRecord, error) {
+	row := s.readDB.QueryRow(
+		`SELECT task_id, name, trigger_type, schedule_time, interval_minutes, mode, message, enabled, last_triggered_at, created_at, updated_at
+		 FROM announcement_tasks
+		 WHERE task_id = ?`,
+		taskID,
+	)
+	rec, err := scanAnnouncementTask(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return rec, nil
+}
+
+// CreateAnnouncementTask 新增公告任务记录
+func (s *SQLiteStore) CreateAnnouncementTask(task *AnnouncementTaskRecord) (*AnnouncementTaskRecord, error) {
+	if task == nil {
+		return nil, fmt.Errorf("公告任务不能为空")
+	}
+	now := time.Now().UnixMilli()
+	enabledInt := 0
+	if task.Enabled {
+		enabledInt = 1
+	}
+	res, err := s.writeDB.Exec(
+		`INSERT INTO announcement_tasks (name, trigger_type, schedule_time, interval_minutes, mode, message, enabled, last_triggered_at, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		task.Name,
+		task.TriggerType,
+		task.ScheduleTime,
+		task.IntervalMinutes,
+		task.Mode,
+		task.Message,
+		enabledInt,
+		task.LastTriggeredAt,
+		now,
+		now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return nil, err
+	}
+	out := *task
+	out.TaskID = id
+	out.CreatedAt = now
+	out.UpdatedAt = now
+	return &out, nil
+}
+
+// UpdateAnnouncementTask 更新公告任务配置与状态
+func (s *SQLiteStore) UpdateAnnouncementTask(task *AnnouncementTaskRecord) (*AnnouncementTaskRecord, error) {
+	if task == nil || task.TaskID <= 0 {
+		return nil, ErrNotFound
+	}
+	now := time.Now().UnixMilli()
+	enabledInt := 0
+	if task.Enabled {
+		enabledInt = 1
+	}
+	res, err := s.writeDB.Exec(
+		`UPDATE announcement_tasks
+		 SET name = ?, trigger_type = ?, schedule_time = ?, interval_minutes = ?, mode = ?, message = ?, enabled = ?, last_triggered_at = ?, updated_at = ?
+		 WHERE task_id = ?`,
+		task.Name,
+		task.TriggerType,
+		task.ScheduleTime,
+		task.IntervalMinutes,
+		task.Mode,
+		task.Message,
+		enabledInt,
+		task.LastTriggeredAt,
+		now,
+		task.TaskID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if affected == 0 {
+		return nil, ErrNotFound
+	}
+	out := *task
+	out.UpdatedAt = now
+	return &out, nil
+}
+
+// DeleteAnnouncementTask 删除指定公告任务
+func (s *SQLiteStore) DeleteAnnouncementTask(taskID int64) error {
+	res, err := s.writeDB.Exec(`DELETE FROM announcement_tasks WHERE task_id = ?`, taskID)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// MarkAnnouncementTaskTriggered 记录任务最近触发时间，单次任务触发后可同步停用
+func (s *SQLiteStore) MarkAnnouncementTaskTriggered(taskID int64, triggeredAt int64, disable bool) error {
+	var (
+		err error
+	)
+	if disable {
+		_, err = s.writeDB.Exec(
+			`UPDATE announcement_tasks SET last_triggered_at = ?, enabled = 0, updated_at = ? WHERE task_id = ?`,
+			triggeredAt, triggeredAt, taskID,
+		)
+	} else {
+		_, err = s.writeDB.Exec(
+			`UPDATE announcement_tasks SET last_triggered_at = ?, updated_at = ? WHERE task_id = ?`,
+			triggeredAt, triggeredAt, taskID,
+		)
+	}
+	return err
 }
