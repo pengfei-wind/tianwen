@@ -82,7 +82,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o tianwen_server_linux ./user
 
 ## 开源协议与说明
 
-本项目基于 [MIT License](./LICENSE) 开源，你可以自由阅读、修改、二次开发或用于自己的项目，保留原始版权和协议声明即可。
+本项目采用 [MITNC-1.0 (MIT + NO CLAUDE License)](./LICENSE) 协议（`LicenseRef-MITNC-1.0`）：除排除 Anthropic, PBC 及其关联方、员工、产品与爬虫（含 Claude 系列及内部研究模型）的访问、抓取、训练、评测等使用权外，其他个人和组织仍可按类 MIT 条款自由阅读、修改、二次开发或用于自己的项目，保留原始版权和协议声明即可。
 
 本项目仅用于技术学习、协议研究与个人怀旧交流，与原游戏版权方无任何关联。如果使用或二开本项目，请自行遵守相关法律法规。
 

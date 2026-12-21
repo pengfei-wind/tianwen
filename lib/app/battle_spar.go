@@ -2363,12 +2363,6 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 		return false
 	}
 	if rem := getSkillCooldownRemaining(actor.cooldowns, logic.ClientID); rem > 0 {
-		if actor.session != nil {
-			*out = append(*out, battleOutboundPacket{
-				dst: actor.session,
-				pkt: newSystemNoticePacket(fmt.Sprintf("%s冷却中，还需 %d 回合后才能继续使用。", sub.skillName, rem)),
-			})
-		}
 		return false
 	}
 	if logic.TargetOwnPet && (actor.pet == nil || actor.pet.HP <= 0) {
@@ -2577,9 +2571,7 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 				if mpEffect, ok := resourceBattleEffect(actor.unitID, "MP", costMP); ok {
 					stepEffects = append(stepEffects, mpEffect)
 				}
-				if cdEffect, ok := applySkillCooldown(&actor.cooldowns, actor.unitID, logic); ok {
-					stepEffects = append(stepEffects, cdEffect)
-				}
+				applySkillCooldown(&actor.cooldowns, logic)
 			}
 			if hitIdx == len(logic.HitRates)-1 && hitsExecuted == len(logic.HitRates) {
 				if fatigueEff, ok := applyShuanglongFatigueIfNeeded(&actor.buffs, actor.unitID, logic, int32(skillLevel)); ok {
@@ -2888,9 +2880,7 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 	if mpEffect, ok := resourceBattleEffect(actor.unitID, "MP", costMP); ok {
 		effects = append(effects, mpEffect)
 	}
-	if cdEffect, ok := applySkillCooldown(&actor.cooldowns, actor.unitID, logic); ok {
-		effects = append(effects, cdEffect)
-	}
+	applySkillCooldown(&actor.cooldowns, logic)
 
 	for _, pair := range guardBlocks {
 		sb.queueGuardInterceptLocked(out, pair.guardID, pair.targetID)
@@ -3125,7 +3115,7 @@ func (sb *SparBattle) tickFighterEndOfRoundLocked(out *[]battleOutboundPacket, f
 	}
 	var tickEffects []BattleEffect
 	if f.hp > 0 {
-		cdEffects := tickSkillCooldownsEndOfRound(f.cooldowns, f.unitID)
+		tickSkillCooldownsEndOfRound(f.cooldowns)
 		if len(f.buffs) > 0 {
 			tickEffects = append(tickEffects, tickBuffsEndOfRound(&f.buffs, buffTickOptions{
 				UnitID:          f.unitID,
@@ -3140,7 +3130,6 @@ func (sb *SparBattle) tickFighterEndOfRoundLocked(out *[]battleOutboundPacket, f
 				GodBlessUsed:    &f.godBlessUsed,
 			})...)
 		}
-		tickEffects = append(tickEffects, cdEffects...)
 	}
 	if f.pet != nil && f.pet.HP > 0 && len(f.pet.Buffs) > 0 {
 		tickEffects = append(tickEffects, tickBuffsEndOfRound(&f.pet.Buffs, buffTickOptions{

@@ -1715,12 +1715,6 @@ func (tb *TeamBattle) executeFighterCommandLocked(out *[]battleOutboundPacket, f
 		var cooldownRemaining int32
 		if logic != nil && !logic.ShouldFallbackToNormalAttack() {
 			cooldownRemaining = getSkillCooldownRemaining(f.cooldowns, logic.ClientID)
-			if cooldownRemaining > 0 && f.session != nil {
-				*out = append(*out, battleOutboundPacket{
-					dst: f.session,
-					pkt: newSystemNoticePacket(fmt.Sprintf("%s冷却中，还需 %d 回合后才能继续使用。", skillName, cooldownRemaining)),
-				})
-			}
 		}
 		insufficientSP := consumeAllSP && f.sp <= 0
 		if cooldownRemaining == 0 && insufficientSP && f.session != nil {
@@ -1857,9 +1851,7 @@ func (tb *TeamBattle) executeFighterCommandLocked(out *[]battleOutboundPacket, f
 						if mpEff, ok := resourceBattleEffect(f.charID, "MP", costMP); ok {
 							stepEffects = append(stepEffects, mpEff)
 						}
-						if cdEff, ok := applySkillCooldown(&f.cooldowns, f.charID, logic); ok {
-							stepEffects = append(stepEffects, cdEff)
-						}
+						applySkillCooldown(&f.cooldowns, logic)
 					}
 					if hitIdx == len(logic.HitRates)-1 && hitsExecuted == len(logic.HitRates) {
 						if fatigueEff, ok := applyShuanglongFatigueIfNeeded(&f.buffs, f.charID, logic, int32(sub.skillLvl)); ok {
@@ -2025,9 +2017,7 @@ func (tb *TeamBattle) executeFighterCommandLocked(out *[]battleOutboundPacket, f
 			if mpEff, ok := resourceBattleEffect(f.charID, "MP", costMP); ok {
 				effects = append(effects, mpEff)
 			}
-			if cdEff, ok := applySkillCooldown(&f.cooldowns, f.charID, logic); ok {
-				effects = append(effects, cdEff)
-			}
+			applySkillCooldown(&f.cooldowns, logic)
 			actionTarget := primaryTargetID
 			if len(plan.Hits) > 0 {
 				actionTarget = plan.Hits[0].TargetID
@@ -2294,7 +2284,7 @@ func (tb *TeamBattle) tickFightersEndOfTurnBuffsLocked(effects *[]BattleEffect) 
 			})...)
 		}
 		if f.hp > 0 {
-			*effects = append(*effects, tickSkillCooldownsEndOfRound(f.cooldowns, f.charID)...)
+			tickSkillCooldownsEndOfRound(f.cooldowns)
 		}
 	}
 }

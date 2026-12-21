@@ -887,9 +887,6 @@ func (s *GameSession) executePlayerBattleCommand(cmd BattleCommand) (bool, int8)
 		var cooldownRemaining int32
 		if logic != nil && !logic.ShouldFallbackToNormalAttack() {
 			cooldownRemaining = getSkillCooldownRemaining(b.cooldowns, logic.ClientID)
-			if cooldownRemaining > 0 {
-				s.SendSystemNotice(fmt.Sprintf("%s冷却中，还需 %d 回合后才能继续使用。", skillName, cooldownRemaining))
-			}
 		}
 		insufficientSP := consumeAllSP && p.SP <= 0
 		if cooldownRemaining == 0 && insufficientSP {
@@ -981,9 +978,7 @@ func (s *GameSession) executePlayerBattleCommand(cmd BattleCommand) (bool, int8)
 						if mpEffect, ok := resourceBattleEffect(b.playerUnitID, "MP", costMP); ok {
 							stepEffects = append(stepEffects, mpEffect)
 						}
-						if cdEffect, ok := applySkillCooldown(&b.cooldowns, b.playerUnitID, logic); ok {
-							stepEffects = append(stepEffects, cdEffect)
-						}
+						applySkillCooldown(&b.cooldowns, logic)
 					}
 					if hitIdx == len(logic.HitRates)-1 && hitsExecuted == len(logic.HitRates) {
 						if fatigueEff, ok := applyShuanglongFatigueIfNeeded(&b.playerBuffs, b.playerUnitID, logic, int32(skillLevel)); ok {
@@ -1149,9 +1144,7 @@ func (s *GameSession) executePlayerBattleCommand(cmd BattleCommand) (bool, int8)
 			if mpEffect, ok := resourceBattleEffect(b.playerUnitID, "MP", costMP); ok {
 				effects = append(effects, mpEffect)
 			}
-			if cdEffect, ok := applySkillCooldown(&b.cooldowns, b.playerUnitID, logic); ok {
-				effects = append(effects, cdEffect)
-			}
+			applySkillCooldown(&b.cooldowns, logic)
 
 			actionTarget := primaryTargetID
 			if len(plan.Hits) > 0 {
@@ -1549,7 +1542,7 @@ func (s *GameSession) executeEnemyBattleTurn(playerDefending bool) int8 {
 				EquipEffects: collectPlayerEquipEffects(p),
 				GodBlessUsed: &b.godBlessUsed,
 			})...)
-			tickEffects = append(tickEffects, tickSkillCooldownsEndOfRound(b.cooldowns, b.playerUnitID)...)
+			tickSkillCooldownsEndOfRound(b.cooldowns)
 		}
 		if b.pet != nil && b.pet.HP > 0 && len(b.pet.Buffs) > 0 {
 			tickEffects = append(tickEffects, tickBuffsEndOfRound(&b.pet.Buffs, buffTickOptions{

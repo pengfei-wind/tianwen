@@ -213,10 +213,10 @@ func intNWithRand(r *rand.Rand, n int) int {
 func RollQualificationTierWithRand(qualityTier int8, r *rand.Rand) string {
 	roll := intNWithRand(r, 100)
 	if qualityTier >= QualityImmortal {
-		if roll < 10 {
+		if roll < 30 {
 			return QualTierPerfect
 		}
-		if roll < 75 {
+		if roll < 80 {
 			return QualTierExcellent
 		}
 		return QualTierGood

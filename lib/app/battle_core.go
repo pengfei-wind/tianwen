@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -40,7 +39,6 @@ const (
 	battleEffectCurrentMP int32 = 31
 	battleEffectMaxMP     int32 = 32
 	battleEffectCurrentSP int32 = 33
-	battleEffectCooldown  int32 = 37
 	battleEffectStatus    int32 = 50
 	battleAutoTimeout           = 25 * time.Second
 
@@ -203,7 +201,7 @@ type BattleEffect struct {
 	EntityID   int32
 	Display    int32  // 客户端状态光效编号（非状态数值变动必须为 0）
 	Code       int32  // 动作结果码（0=普通，2=致死，100+=状态唯一码）
-	EffectType int32  // 效果类型（22=HP，31=MP，32=MaxMP，33=SP，37=冷却，50=头顶状态）
+	EffectType int32  // 效果类型（22=HP，31=MP，32=MaxMP，33=SP，50=头顶状态）
 	Delta      int32  // 变动量（负数扣血/扣蓝，正数恢复或状态回合*10）
 	Text       string // 飘字文本（如 "-300"、"+200"、"仙剑护体"）
 	Trailing   int32  // 尾部标志（通常为 1）
@@ -1722,22 +1720,6 @@ func buffTickBattleEffect(targetID int32, buff ActiveBuff) BattleEffect {
 	}
 }
 
-func cooldownBattleEffect(targetID, packedSkillID, rounds int32) BattleEffect {
-	trailing := int32(0)
-	if rounds > 0 {
-		trailing = 1
-	}
-	return BattleEffect{
-		EntityID:   targetID,
-		Display:    0,
-		Code:       packedSkillID,
-		EffectType: battleEffectCooldown,
-		Delta:      rounds,
-		Text:       "",
-		Trailing:   trailing,
-	}
-}
-
 type skillCooldownState struct {
 	RemainingTurns int32
 	SkipNextTick   bool
@@ -1753,34 +1735,24 @@ func getSkillCooldownRemaining(cds map[int32]*skillCooldownState, clientSkillID 
 	return 0
 }
 
-func applySkillCooldown(cds *map[int32]*skillCooldownState, actorID int32, logic *config.SkillLogic) (BattleEffect, bool) {
+func applySkillCooldown(cds *map[int32]*skillCooldownState, logic *config.SkillLogic) {
 	if cds == nil || logic == nil || logic.CooldownTurns <= 0 || logic.ClientID <= 0 {
-		return BattleEffect{}, false
+		return
 	}
 	if *cds == nil {
 		*cds = make(map[int32]*skillCooldownState)
 	}
-	rounds := int32(logic.CooldownTurns)
 	(*cds)[logic.ClientID] = &skillCooldownState{
-		RemainingTurns: rounds,
+		RemainingTurns: int32(logic.CooldownTurns),
 		SkipNextTick:   true,
 	}
-	return cooldownBattleEffect(actorID, logic.ClientID*1000, rounds), true
 }
 
-func tickSkillCooldownsEndOfRound(cds map[int32]*skillCooldownState, actorID int32) []BattleEffect {
+func tickSkillCooldownsEndOfRound(cds map[int32]*skillCooldownState) {
 	if len(cds) == 0 {
-		return nil
+		return
 	}
-	keys := make([]int32, 0, len(cds))
-	for k := range cds {
-		keys = append(keys, k)
-	}
-	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
-
-	var effects []BattleEffect
-	for _, skillID := range keys {
-		st := cds[skillID]
+	for skillID, st := range cds {
 		if st == nil || st.RemainingTurns <= 0 {
 			delete(cds, skillID)
 			continue
@@ -1793,9 +1765,7 @@ func tickSkillCooldownsEndOfRound(cds map[int32]*skillCooldownState, actorID int
 		if st.RemainingTurns <= 0 {
 			delete(cds, skillID)
 		}
-		effects = append(effects, cooldownBattleEffect(actorID, skillID*1000, 0))
 	}
-	return effects
 }
 
 func newSystemNoticePacket(msg string) *protocol.Packet {
