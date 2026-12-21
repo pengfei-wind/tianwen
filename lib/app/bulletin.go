@@ -58,18 +58,13 @@ func (s *GameSession) sendActiveSetActivationNotice() {
 	s.SendFloatingNotice(notice)
 }
 
-// handleActivityPollPacket 在客户端挂载主界面后首次上报 OpCode 1529 时下发登录公告弹窗
+// handleActivityPollPacket 处理客户端活动公告轮询（OpCode 1529），当前暂不自动弹出登录公告窗体
 func (s *GameSession) handleActivityPollPacket(pkt *protocol.Packet) {
 	s.mu.Lock()
-	shouldSend := s.stage == StageInWorld && s.player != nil && !s.loginBulletinSent
-	if shouldSend {
+	if s.stage == StageInWorld && s.player != nil && !s.loginBulletinSent {
 		s.loginBulletinSent = true
 	}
 	s.mu.Unlock()
-	if !shouldSend {
-		return
-	}
-	s.sendLoginBulletinPopup()
 }
 
 // handleBulletinBoardPacket 处理客户端从菜单查询系统公告（OpCode 1533 SubCmd 6）

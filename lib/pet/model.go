@@ -13,18 +13,32 @@ const (
 	// DefaultLevel 默认宠物初始等级（不高于人物等级 + 6，避免客户端出战限制）
 	DefaultLevel int16 = 1
 
-	// 宠物基础固定战斗属性（除生命、双攻、双防外其余基础属性均为 0）
-	BaseMaxHP   int32 = 15000
-	BasePhysAtk int32 = 5000
-	BaseMagAtk  int32 = 5000
-	BasePhysDef int32 = 5000
-	BaseMagDef  int32 = 5000
+	// 宠物基础固定战斗属性（未列出的其余基础属性均为 0）
+	BaseMaxHP   int32 = 100000
+	BaseMaxMP   int32 = 50000
+	BasePhysAtk int32 = 200
+	BaseMagAtk  int32 = 3000
+	BasePhysDef int32 = 2000
+	BaseMagDef  int32 = 2000
+	BaseSpeed   int16 = 45
+
+	// DefaultStarLevel 默认宠物星级
+	DefaultStarLevel int16 = 20
+	// StarScoreDivisor 星级除数（对应客户端 1130 SubCmd 61 的 av.b）
+	StarScoreDivisor int16 = 1000
+	// DefaultAuraScore 默认宠物光环分值，严格大于 20000 触发五彩圈 2320000 且整除 1000 得 20 星
+	DefaultAuraScore int32 = 20001
 
 	// UnitIDBase 宠物全局单位编号起始偏移，防止多人战场宠物 ID 冲突
 	UnitIDBase int32 = 500000
 
-	// DefaultSlotCapacity 默认下发给客户端的宠物栏位容量
-	DefaultSlotCapacity int16 = 10
+	// DefaultSlotCapacity 保留兼容导出，实际下发给 1130 SubCmd 61 的是星级除数 StarScoreDivisor
+	DefaultSlotCapacity int16 = StarScoreDivisor
+
+	// 宠物出战状态码（对应客户端 1130/10 与 1127/1）
+	StatusRest  int8 = 0
+	StatusFront int8 = 1
+	StatusBack  int8 = 3
 
 	// Form 8 宠物属性详情面板控件编号
 	FormAttrBannerWidgetID int32 = 8021
@@ -38,7 +52,10 @@ type Info struct {
 	Name      string
 	ModelID   int32
 	Level     int16
+	StarLevel int16
+	AuraScore int32
 	Active    bool
+	BackRow   bool
 	Following bool
 	HP        int32
 	MaxHP     int32
@@ -88,12 +105,44 @@ type DetailView struct {
 	EquippedMohun []MohunDetailItem
 }
 
+// StatusByte 返回同步给客户端的宠物出战站位状态字节
+func (i Info) StatusByte() int8 {
+	if !i.Active {
+		return StatusRest
+	}
+	if i.BackRow {
+		return StatusBack
+	}
+	return StatusFront
+}
+
 // DefaultUnitID 生成与角色一一对应的宠物唯一单位编号
 func DefaultUnitID(charID int32) int32 {
 	if charID <= 0 {
 		return UnitIDBase + 1
 	}
 	return UnitIDBase + charID
+}
+
+// NormalizeAuraScore 规整宠物光环分值，未配置时默认返回 20 星五彩圈分值
+func NormalizeAuraScore(score int32) int32 {
+	if score <= 0 {
+		return DefaultAuraScore
+	}
+	return score
+}
+
+// StarLevelFromScore 按客户端除数计算宠物展示星级
+func StarLevelFromScore(score int32) int16 {
+	norm := NormalizeAuraScore(score)
+	if StarScoreDivisor <= 0 {
+		return DefaultStarLevel
+	}
+	stars := int16(norm / int32(StarScoreDivisor))
+	if stars < 1 {
+		return 1
+	}
+	return stars
 }
 
 // NormalizeMeta 补齐宠物编号、名称、模型与初始等级的缺省值
@@ -113,8 +162,8 @@ func NormalizeMeta(id, charID int32, idx int, name string, modelID int32, level 
 	return id, name, modelID, level
 }
 
-// ResolveHPMP 重算宠物属性上限后按满血继承或上限裁剪当前气血与法力
-func ResolveHPMP(oldMaxHP, curHP, curMP, newMaxHP, newMaxMP int32, wasFullHP bool) (hp, mp int32) {
+// ResolveHPMP 重算宠物属性上限后按满血满蓝继承或上限裁剪当前气血与法力
+func ResolveHPMP(oldMaxHP, curHP, oldMaxMP, curMP, newMaxHP, newMaxMP int32, wasFullHP, wasFullMP bool) (hp, mp int32) {
 	if oldMaxHP <= 0 || wasFullHP {
 		hp = newMaxHP
 	} else if curHP > newMaxHP {
@@ -126,7 +175,9 @@ func ResolveHPMP(oldMaxHP, curHP, curMP, newMaxHP, newMaxMP int32, wasFullHP boo
 		hp = 0
 	}
 
-	if curMP > newMaxMP {
+	if oldMaxMP <= 0 || wasFullMP {
+		mp = newMaxMP
+	} else if curMP > newMaxMP {
 		mp = newMaxMP
 	} else {
 		mp = curMP
@@ -156,14 +207,21 @@ func FormatDetailText(view DetailView) string {
 	if view.HasPet {
 		p := view.Pet
 		if p.Active {
-			lines = append(lines, fmt.Sprintf("*9出战宠物：*6%s（%d级）", p.Name, p.Level))
+			posText := "前方"
+			if p.BackRow {
+				posText = "后方"
+			}
+			lines = append(lines, fmt.Sprintf("*9出战宠物（%s）：*6%s（%d级）", posText, p.Name, p.Level))
 		} else {
 			lines = append(lines, fmt.Sprintf("*9携带宠物：*0%s（休息中，%d级）", p.Name, p.Level))
 		}
 		lines = append(lines,
+			fmt.Sprintf("*9星级：*6%d星", StarLevelFromScore(p.AuraScore)),
 			fmt.Sprintf("*9气血：*2%d / %d", p.HP, p.MaxHP),
+			fmt.Sprintf("*9真气：*4%d / %d", p.MP, p.MaxMP),
 			fmt.Sprintf("*9物攻 / 法攻：*0%d / %d", p.PhysAtk, p.MagAtk),
 			fmt.Sprintf("*9物防 / 法防：*0%d / %d", p.PhysDef, p.MagDef),
+			fmt.Sprintf("*9速度：*0%d", p.Speed),
 		)
 	} else {
 		lines = append(lines, "*9出战宠物：*0暂无出战宠物")

@@ -7,19 +7,18 @@ import (
 	"tw_wind/lib/protocol"
 )
 
-// 邮件发送窗体（Form 235）、收信窗体（Form 237）、全部提取确认窗体（Form 301）及快捷入口资源号
+// 邮件发送窗体（Form 235）、数量弹窗（Form 238）、收信窗体（Form 237）、全部提取确认窗体（Form 301）及快捷入口资源号
 const (
 	MailSendFormID       int32 = 235
 	MailSendFormBase     int32 = 235000
 	MailSendMenuResource int32 = 235000
+	MailSendPagePrev     int32 = 235003
+	MailSendPageNext     int32 = 235004
 
-	MailSendToLabel      int32 = 235001
-	MailSendTitleLabel   int32 = 235002
-	MailSendContentLabel int32 = 235003
-	MailSendSilverLabel  int32 = 235004
-	MailSendAttachLabel  int32 = 235005
-	MailSendWealthLabel  int32 = 235006
-	MailSendHintLabel    int32 = 235007
+	MailSendToLabel           int32 = 235001
+	MailSendTitleLabel        int32 = 235002
+	MailSendAttachPromptLabel int32 = 235005
+	MailSendSilverIcon        int32 = 235006
 
 	// 输入框 ID 严格递增，确保客户端 SubCmd=9 采集顺序固定为收件人、主题、正文、银两
 	MailSendToInput      int32 = 235011
@@ -27,23 +26,44 @@ const (
 	MailSendContentInput int32 = 235013
 	MailSendSilverInput  int32 = 235014
 
-	// 动作表格尾号 60 触发客户端在点击按钮时先发送 SubCmd=9 批量提交输入框文本
-	MailSendActionTable int32 = 235060
+	// 动作与槽位表格尾号位于 60..69，按钮触发 SubCmd=9 批量提交输入框文本
+	MailSendActionTable     int32 = 235060
+	MailSendRecipTable      int32 = 235061
+	MailSendAttachSlotTable int32 = 235062
+	MailSendClearTable      int32 = 235063
 
 	MailSendActionSubmit      int32 = 1
-	MailSendActionPickAttach  int32 = 2
 	MailSendActionClearAttach int32 = 3
-	MailSendActionReset       int32 = 4
+	MailSendActionRecipList   int32 = 5
 
-	MailAttachHintLabel     int32 = 235071
-	MailAttachTabBag        int32 = 235072
-	MailAttachTabMat        int32 = 235073
-	MailAttachBtnBack       int32 = 235074
-	MailAttachBagTable      int32 = 235075
-	MailAttachPopupMenuSpec       = "选为附件@1_查看@2"
+	// 触发值 150 让客户端在点击附件槽位时原生叠加打开 Form 93 背包与材料选择面板
+	MailSendAttachPickTrigger int32 = 150
+	MailSendBagPopupMenuSpec        = "添加@1_查看@2"
+	MailAttachEmptyIconID     int32 = 5610000
+	MailSilverIconID          int32 = 5690000
+
+	MailRecipColName    int32 = 235081
+	MailRecipColLevel   int32 = 235082
+	MailRecipColFriend  int32 = 235083
+	MailRecipListTable  int32 = 235085
+	MailRecipEmptyLabel int32 = 235086
+	MailRecipPageSize         = 6
+	MailRecipRowClickBase     = 20
 
 	MailSendSoftLeft  int32 = 235097
 	MailSendSoftRight int32 = 235098
+
+	MailSendConfirmDialogID int32 = 235901
+
+	MailQtyFormID        int32 = 238
+	MailQtyFormBase      int32 = 238000
+	MailQtyTitleLabel    int32 = 238001
+	MailQtyInput         int32 = 238011
+	MailQtyActionTable   int32 = 238060
+	MailQtyActionConfirm int32 = 1
+	MailQtyActionCancel  int32 = 2
+	MailQtySoftLeft      int32 = 238097
+	MailQtySoftRight     int32 = 238098
 
 	MailInboxFormID       int32 = 237
 	MailInboxFormBase     int32 = 237000
@@ -89,15 +109,19 @@ const (
 	MailClaimAllPageSize        = 7
 	MailInboxRowClickBase       = 20
 
-	mailButtonTableFlag   = ButtonTableFlag
-	mailTextModeFree      = TextModeFree
-	mailTextModeNumeric   = TextModeNumeric
-	mailSendWidgetCount   byte  = 14
-	mailAttachWidgetCount byte  = 7
+	mailButtonTableFlag = ButtonTableFlag
+	mailTextModeFree    = TextModeFree
+	mailTextModeNumeric = TextModeNumeric
+	mailSendWidgetCount byte = 14
+	mailQtyWidgetCount  byte = 5
 )
 
 func mailSendRel(id int32) int8 {
 	return RelID(MailSendFormBase, id)
+}
+
+func mailQtyRel(id int32) int8 {
+	return RelID(MailQtyFormBase, id)
 }
 
 func mailInboxRel(id int32) int8 {
@@ -113,6 +137,11 @@ func IsMailSendFormResource(resourceID int32) bool {
 	return IsFormResource(resourceID, MailSendFormID, MailSendFormBase)
 }
 
+// IsMailQtyFormResource 判断资源编号是否属于附件数量弹窗（Form 238）
+func IsMailQtyFormResource(resourceID int32) bool {
+	return IsFormResource(resourceID, MailQtyFormID, MailQtyFormBase)
+}
+
 // IsMailInboxFormResource 判断资源编号是否属于收信窗体（Form 237）
 func IsMailInboxFormResource(resourceID int32) bool {
 	return IsFormResource(resourceID, MailInboxFormID, MailInboxFormBase)
@@ -123,39 +152,40 @@ func IsMailClaimAllFormResource(resourceID int32) bool {
 	return resourceID == MailClaimAllFormID || (resourceID >= MailClaimAllFormBase && resourceID <= 301095)
 }
 
-// BuildMailSendUI 构建 Form 235 写信界面布局
+// BuildMailSendUI 构建 Form 235 发送邮件界面布局
 func BuildMailSendUI() []byte {
 	body := new(bytes.Buffer)
 	var widgetCount byte
 
-	WriteLabel(body, MailSendToLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 12, 28, 58, 18, FlagVisible, "收件人")
+	WriteLabel(body, MailSendToLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 20, 30, 46, 18, FlagVisible, "收件人")
 	widgetCount++
-	WriteTextBox(body, MailSendToInput, NoNeighbor, NoNeighbor, mailSendRel(MailSendActionTable), mailSendRel(MailSendTitleInput), 72, 26, 156, 22, FlagButton, 20, mailTextModeFree)
+	WriteTextBox(body, MailSendToInput, mailSendRel(MailSendActionTable), mailSendRel(MailSendTitleInput), NoNeighbor, mailSendRel(MailSendRecipTable), 68, 28, 72, 20, FlagButton, 20, mailTextModeFree)
 	widgetCount++
-
-	WriteLabel(body, MailSendTitleLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 12, 58, 58, 18, FlagVisible, "主题")
-	widgetCount++
-	WriteTextBox(body, MailSendTitleInput, NoNeighbor, NoNeighbor, mailSendRel(MailSendToInput), mailSendRel(MailSendContentInput), 72, 56, 156, 22, FlagButton, 24, mailTextModeFree)
+	WriteTable(body, MailSendRecipTable, mailSendRel(MailSendActionTable), mailSendRel(MailSendTitleInput), mailSendRel(MailSendToInput), NoNeighbor, 142, 28, 78, 20, []int16{78}, []int8{20}, FlagButton)
 	widgetCount++
 
-	WriteLabel(body, MailSendContentLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 12, 88, 58, 18, FlagVisible, "正文")
+	WriteLabel(body, MailSendTitleLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 20, 54, 46, 18, FlagVisible, "主  题")
 	widgetCount++
-	WriteTextBox(body, MailSendContentInput, NoNeighbor, NoNeighbor, mailSendRel(MailSendTitleInput), mailSendRel(MailSendSilverInput), 72, 86, 156, 24, FlagButton, 100, mailTextModeFree)
-	widgetCount++
-
-	WriteLabel(body, MailSendSilverLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 12, 120, 58, 18, FlagVisible, "银两")
-	widgetCount++
-	WriteTextBox(body, MailSendSilverInput, NoNeighbor, NoNeighbor, mailSendRel(MailSendContentInput), mailSendRel(MailSendActionTable), 72, 118, 156, 22, FlagButton, 10, mailTextModeNumeric)
+	WriteTextBox(body, MailSendTitleInput, mailSendRel(MailSendToInput), mailSendRel(MailSendContentInput), NoNeighbor, NoNeighbor, 68, 52, 152, 20, FlagButton, 24, mailTextModeFree)
 	widgetCount++
 
-	WriteLabel(body, MailSendWealthLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 12, 148, 216, 16, FlagVisible, "随身银两：0")
-	widgetCount++
-	WriteLabel(body, MailSendAttachLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 12, 168, 216, 18, FlagVisible, "附件：无")
-	widgetCount++
-	WriteLabel(body, MailSendHintLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 12, 190, 216, 16, FlagVisible, "绑定物品不可作为附件寄送")
+	WriteTextBox(body, MailSendContentInput, mailSendRel(MailSendTitleInput), mailSendRel(MailSendAttachSlotTable), NoNeighbor, NoNeighbor, 20, 76, 200, 56, FlagButton, 80, mailTextModeFree)
 	widgetCount++
 
-	WriteTable(body, MailSendActionTable, NoNeighbor, NoNeighbor, mailSendRel(MailSendSilverInput), mailSendRel(MailSendToInput), 16, 214, 208, 52, []int16{104, 104}, []int8{26, 26}, FlagButton)
+	WriteLabel(body, MailSendAttachPromptLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 20, 138, 200, 18, FlagVisible, "请选择需要邮寄的物品")
+	widgetCount++
+	WriteTable(body, MailSendAttachSlotTable, mailSendRel(MailSendContentInput), mailSendRel(MailSendSilverInput), NoNeighbor, mailSendRel(MailSendClearTable), 24, 160, 144, 24, []int16{26, 118}, []int8{24}, FlagButton)
+	widgetCount++
+	WriteTable(body, MailSendClearTable, mailSendRel(MailSendContentInput), mailSendRel(MailSendSilverInput), mailSendRel(MailSendAttachSlotTable), NoNeighbor, 176, 162, 44, 20, []int16{44}, []int8{20}, FlagButton)
+	widgetCount++
+
+	// 银两图标 5690000 是直接贴图资源，使用无边框单格表格承载并在文本注入阶段填入 $5690000
+	WriteTable(body, MailSendSilverIcon, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 24, 190, 20, 20, []int16{20}, []int8{20}, FlagVisible)
+	widgetCount++
+	WriteTextBox(body, MailSendSilverInput, mailSendRel(MailSendAttachSlotTable), mailSendRel(MailSendActionTable), NoNeighbor, NoNeighbor, 50, 190, 64, 20, FlagButton, 10, mailTextModeNumeric)
+	widgetCount++
+
+	WriteTable(body, MailSendActionTable, mailSendRel(MailSendSilverInput), mailSendRel(MailSendToInput), NoNeighbor, NoNeighbor, 22, 218, 46, 22, []int16{46}, []int8{22}, FlagButton)
 	widgetCount++
 
 	WriteLabel(body, MailSendSoftLeft, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 0, SoftKeyY, 45, 20, FlagVisible, "")
@@ -173,78 +203,125 @@ func BuildMailSendUI() []byte {
 	return out.Bytes()
 }
 
-// MailSendStyleFlagsPacket 构造写信界面无框标签与按钮表格样式包
+// MailSendStyleFlagsPacket 构造发送邮件界面的标签、多行输入框、附件槽、银两图标与按钮样式包
 func MailSendStyleFlagsPacket() *protocol.Packet {
 	return StyleFlagsPacket(
 		MailSendFormID,
 		nil,
 		nil,
 		WidgetFlag{ID: MailSendToLabel, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: MailSendToLabel, Flag: CenterAlignFlag, Value: 0},
 		WidgetFlag{ID: MailSendTitleLabel, Flag: PlainTextFlag, Value: 1},
-		WidgetFlag{ID: MailSendContentLabel, Flag: PlainTextFlag, Value: 1},
-		WidgetFlag{ID: MailSendSilverLabel, Flag: PlainTextFlag, Value: 1},
-		WidgetFlag{ID: MailSendWealthLabel, Flag: PlainTextFlag, Value: 1},
-		WidgetFlag{ID: MailSendAttachLabel, Flag: PlainTextFlag, Value: 1},
-		WidgetFlag{ID: MailSendHintLabel, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: MailSendTitleLabel, Flag: CenterAlignFlag, Value: 0},
+		WidgetFlag{ID: MailSendAttachPromptLabel, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: MailSendAttachPromptLabel, Flag: CenterAlignFlag, Value: 0},
+		WidgetFlag{ID: MailSendContentInput, Flag: TextModeMultilineFlag, Value: 80},
+		WidgetFlag{ID: MailSendAttachSlotTable, Flag: TableRowHighlightFlag, Value: 1},
+		WidgetFlag{ID: MailSendSilverIcon, Flag: TableNoGridFlag, Value: 1},
+		WidgetFlag{ID: MailSendRecipTable, Flag: mailButtonTableFlag, Value: 1},
+		WidgetFlag{ID: MailSendRecipTable, Flag: CenterAlignFlag, Value: 1},
+		WidgetFlag{ID: MailSendClearTable, Flag: mailButtonTableFlag, Value: 1},
+		WidgetFlag{ID: MailSendClearTable, Flag: CenterAlignFlag, Value: 1},
 		WidgetFlag{ID: MailSendActionTable, Flag: mailButtonTableFlag, Value: 1},
 		WidgetFlag{ID: MailSendActionTable, Flag: CenterAlignFlag, Value: 1},
 	)
 }
 
-// BuildMailAttachBagUI 构建 Form 235 附件选择背包子视图布局
-func BuildMailAttachBagUI(bagRows int) []byte {
-	bagRows = ClampBagRows(bagRows)
-
+// BuildMailRecipientListUI 构建 Form 235 收件人好友列表子视图布局
+func BuildMailRecipientListUI(rowCount int) []byte {
 	body := new(bytes.Buffer)
 	var widgetCount byte
 
-	WriteLabel(body, MailAttachHintLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 14, 28, 212, 16, FlagVisible, "选择非绑定物品作为附件")
+	WriteLabel(body, MailRecipColName, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 12, 32, 100, 18, FlagVisible, "姓名")
+	widgetCount++
+	WriteLabel(body, MailRecipColLevel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 116, 32, 54, 18, FlagVisible, "等级")
+	widgetCount++
+	WriteLabel(body, MailRecipColFriend, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 172, 32, 58, 18, FlagVisible, "好友度")
 	widgetCount++
 
-	WriteLabel(body, MailAttachTabBag, mailSendRel(MailAttachBtnBack), mailSendRel(MailAttachTabMat), mailSendRel(MailAttachBagTable), mailSendRel(MailAttachBagTable), 30, 48, 48, 20, FlagButton, "背包")
-	widgetCount++
-	WriteLabel(body, MailAttachTabMat, mailSendRel(MailAttachTabBag), mailSendRel(MailAttachBtnBack), mailSendRel(MailAttachBagTable), mailSendRel(MailAttachBagTable), 82, 48, 48, 20, FlagButton, "材料")
-	widgetCount++
-	WriteLabel(body, MailAttachBtnBack, mailSendRel(MailAttachTabMat), mailSendRel(MailAttachTabBag), mailSendRel(MailAttachBagTable), mailSendRel(MailAttachBagTable), 146, 48, 64, 20, FlagButton, "返回写信")
-	widgetCount++
-
-	cols := make([]int16, BagGridCols)
-	for i := range cols {
-		cols[i] = 20
+	focus := mailSendRel(MailSendSoftRight)
+	if rowCount > 0 {
+		if rowCount > MailRecipPageSize {
+			rowCount = MailRecipPageSize
+		}
+		rows := make([]int8, rowCount)
+		for i := range rows {
+			rows[i] = 28
+		}
+		WriteTable(body, MailRecipListTable, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 10, 52, 220, int16(rowCount)*28, []int16{104, 54, 62}, rows, FlagButton)
+		widgetCount++
+		focus = mailSendRel(MailRecipListTable)
+	} else {
+		WriteLabel(body, MailRecipEmptyLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 20, 120, 200, 24, FlagVisible, "暂无好友")
+		widgetCount++
 	}
-	rows := make([]int8, bagRows)
-	for i := range rows {
-		rows[i] = 20
-	}
-	gridH := int16(bagRows) * 20
-	WriteTable(body, MailAttachBagTable, NoNeighbor, NoNeighbor, mailSendRel(MailAttachTabBag), mailSendRel(MailAttachBtnBack), 30, 72, 180, gridH, cols, rows, FlagButton)
-	widgetCount++
 
 	WriteLabel(body, MailSendSoftLeft, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 0, SoftKeyY, 45, 20, FlagVisible, "")
 	widgetCount++
 	WriteLabel(body, MailSendSoftRight, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 195, SoftKeyY, 45, 20, FlagVisible, "")
 	widgetCount++
 
-	if widgetCount != mailAttachWidgetCount {
-		panic(fmt.Sprintf("unexpected mail attach widget count: %d", widgetCount))
-	}
-
 	out := new(bytes.Buffer)
-	WriteFormHeader(out, MailSendFormBase, 1, FormWidth, FormHeight, mailSendRel(MailAttachBagTable), mailSendRel(MailSendSoftLeft), mailSendRel(MailSendSoftRight), ThemedCmd, widgetCount)
+	WriteFormHeader(out, MailSendFormBase, 1, FormWidth, FormHeight, focus, mailSendRel(MailSendSoftLeft), mailSendRel(MailSendSoftRight), ThemedCmd, widgetCount)
 	_, _ = out.Write(body.Bytes())
 	return out.Bytes()
 }
 
-// MailAttachStyleFlagsPacket 构造附件选择子视图样式包
-func MailAttachStyleFlagsPacket() *protocol.Packet {
+// MailRecipientListStyleFlagsPacket 构造收件人好友列表的表头与整行高亮样式包
+func MailRecipientListStyleFlagsPacket(hasRows bool) *protocol.Packet {
+	flags := []WidgetFlag{
+		{ID: MailRecipColName, Flag: PlainTextFlag, Value: 1},
+		{ID: MailRecipColLevel, Flag: PlainTextFlag, Value: 1},
+		{ID: MailRecipColFriend, Flag: PlainTextFlag, Value: 1},
+	}
+	if hasRows {
+		flags = append(flags, WidgetFlag{ID: MailRecipListTable, Flag: TableRowHighlightFlag, Value: 1})
+	} else {
+		flags = append(flags,
+			WidgetFlag{ID: MailRecipEmptyLabel, Flag: PlainTextFlag, Value: 1},
+			WidgetFlag{ID: MailRecipEmptyLabel, Flag: CenterAlignFlag, Value: 1},
+		)
+	}
+	return StyleFlagsPacket(MailSendFormID, nil, nil, flags...)
+}
+
+// BuildMailQtyUI 构建 Form 238 悬浮附件数量输入弹窗
+func BuildMailQtyUI() []byte {
+	body := new(bytes.Buffer)
+	var widgetCount byte
+
+	WriteLabel(body, MailQtyTitleLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 30, 56, 180, 18, FlagVisible, "请输入数量")
+	widgetCount++
+	WriteTextBox(body, MailQtyInput, mailQtyRel(MailQtyActionTable), mailQtyRel(MailQtyActionTable), NoNeighbor, NoNeighbor, 30, 78, 180, 20, FlagButton, 3, mailTextModeNumeric)
+	widgetCount++
+	WriteTable(body, MailQtyActionTable, mailQtyRel(MailQtyInput), mailQtyRel(MailQtyInput), NoNeighbor, NoNeighbor, 30, 104, 180, 22, []int16{48, 84, 48}, []int8{22}, FlagButton)
+	widgetCount++
+
+	WriteLabel(body, MailQtySoftLeft, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 0, 0, 0, 0, 0, "")
+	widgetCount++
+	WriteLabel(body, MailQtySoftRight, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 0, 0, 0, 0, 0, "")
+	widgetCount++
+
+	if widgetCount != mailQtyWidgetCount {
+		panic(fmt.Sprintf("unexpected mail qty widget count: %d", widgetCount))
+	}
+
+	out := new(bytes.Buffer)
+	WriteFormHeaderAt(out, MailQtyFormBase, 1, 20, 48, 200, 108, mailQtyRel(MailQtyInput), mailQtyRel(MailQtySoftLeft), mailQtyRel(MailQtySoftRight), ThemedCmd, widgetCount)
+	_, _ = out.Write(body.Bytes())
+	return out.Bytes()
+}
+
+// MailQtyStyleFlagsPacket 构造数量输入弹窗的标题与按钮表格样式包
+func MailQtyStyleFlagsPacket() *protocol.Packet {
 	return StyleFlagsPacket(
-		MailSendFormID,
+		MailQtyFormID,
 		nil,
 		nil,
-		WidgetFlag{ID: MailAttachHintLabel, Flag: PlainTextFlag, Value: 1},
-		WidgetFlag{ID: MailAttachTabBag, Flag: CenterAlignFlag, Value: 1},
-		WidgetFlag{ID: MailAttachTabMat, Flag: CenterAlignFlag, Value: 1},
-		WidgetFlag{ID: MailAttachBtnBack, Flag: CenterAlignFlag, Value: 1},
+		WidgetFlag{ID: MailQtyTitleLabel, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: MailQtyTitleLabel, Flag: CenterAlignFlag, Value: 0},
+		WidgetFlag{ID: MailQtyActionTable, Flag: mailButtonTableFlag, Value: 1},
+		WidgetFlag{ID: MailQtyActionTable, Flag: CenterAlignFlag, Value: 1},
 	)
 }
 

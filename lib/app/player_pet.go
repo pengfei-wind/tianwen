@@ -12,38 +12,45 @@ var _ pet.SessionBridge = (*GameSession)(nil)
 
 // Pet 角色携带的宠物实例
 type Pet struct {
-	ID         int32       `json:"id"`
-	Name       string      `json:"name"`
-	ModelID    int32       `json:"model_id"`
-	Level      int16       `json:"level"`
-	Active     bool        `json:"active"`
-	Following  bool        `json:"following"`
-	HP         int32       `json:"hp"`
-	MaxHP      int32       `json:"max_hp"`
-	MP         int32       `json:"mp"`
-	MaxMP      int32       `json:"max_mp"`
-	TotalStats CombatStats `json:"-"`
+	ID           int32       `json:"id"`
+	Name         string      `json:"name"`
+	ModelID      int32       `json:"model_id"`
+	Level        int16       `json:"level"`
+	AuraScore    int32       `json:"aura_score,omitempty"`
+	Active       bool        `json:"active"`
+	BackRow      bool        `json:"back_row,omitempty"`
+	Following    bool        `json:"following"`
+	FollowHidden bool        `json:"follow_hidden,omitempty"`
+	HP           int32       `json:"hp"`
+	MaxHP        int32       `json:"max_hp"`
+	MP           int32       `json:"mp"`
+	MaxMP        int32       `json:"max_mp"`
+	TotalStats   CombatStats `json:"-"`
 }
 
-// PetBaseStats 返回宠物固定基础属性（生命 15000、双攻 5000、双防 5000，其余为 0）
+// PetBaseStats 返回宠物固定基础属性（含基础气血、真气、双攻、双防与速度）
 func PetBaseStats() CombatStats {
 	return CombatStats{
 		MaxHP:   pet.BaseMaxHP,
+		MaxMP:   pet.BaseMaxMP,
 		PhysAtk: pet.BasePhysAtk,
 		MagAtk:  pet.BaseMagAtk,
 		PhysDef: pet.BasePhysDef,
 		MagDef:  pet.BaseMagDef,
+		Speed:   pet.BaseSpeed,
 	}
 }
 
 // NewDefaultPet 创建默认出战宠物并完成属性计算
 func NewDefaultPet(charID int32, ms *MohunSystem) *Pet {
 	p := &Pet{
-		ID:      pet.DefaultUnitID(charID),
-		Name:    pet.DefaultName,
-		ModelID: pet.DefaultModelID,
-		Level:   pet.DefaultLevel,
-		Active:  true,
+		ID:        pet.DefaultUnitID(charID),
+		Name:      pet.DefaultName,
+		ModelID:   pet.DefaultModelID,
+		Level:     pet.DefaultLevel,
+		AuraScore: pet.DefaultAuraScore,
+		Active:    true,
+		Following: true,
 	}
 	p.RecalculateStats(ms)
 	p.HP = p.MaxHP
@@ -58,6 +65,8 @@ func (p *Pet) RecalculateStats(ms *MohunSystem) {
 	}
 	wasFullHP := p.MaxHP > 0 && p.HP >= p.MaxHP
 	oldMaxHP := p.MaxHP
+	wasFullMP := p.MaxMP <= 0 || p.MP >= p.MaxMP
+	oldMaxMP := p.MaxMP
 
 	total := PetBaseStats()
 	total.Add(ComputePetMohunEquippedBonus(ms))
@@ -68,23 +77,28 @@ func (p *Pet) RecalculateStats(ms *MohunSystem) {
 		total.MaxMP += int32(math.Round(float64(total.MaxMP) * float64(total.MaxMPPercent) / 10000.0))
 	}
 
+	p.AuraScore = pet.NormalizeAuraScore(p.AuraScore)
 	p.TotalStats = total
 	p.MaxHP = total.MaxHP
 	p.MaxMP = total.MaxMP
-	p.HP, p.MP = pet.ResolveHPMP(oldMaxHP, p.HP, p.MP, p.MaxHP, p.MaxMP, wasFullHP)
+	p.HP, p.MP = pet.ResolveHPMP(oldMaxHP, p.HP, oldMaxMP, p.MP, p.MaxHP, p.MaxMP, wasFullHP, wasFullMP)
 }
 
 func (p *Pet) toInfo(ownerCharID int32) pet.Info {
 	if p == nil {
 		return pet.Info{OwnerID: ownerCharID}
 	}
+	auraScore := pet.NormalizeAuraScore(p.AuraScore)
 	return pet.Info{
 		ID:        p.ID,
 		OwnerID:   ownerCharID,
 		Name:      p.Name,
 		ModelID:   p.ModelID,
 		Level:     p.Level,
+		StarLevel: pet.StarLevelFromScore(auraScore),
+		AuraScore: auraScore,
 		Active:    p.Active,
+		BackRow:   p.BackRow,
 		Following: p.Following,
 		HP:        p.HP,
 		MaxHP:     p.MaxHP,
@@ -164,12 +178,23 @@ func (p *Player) recalculatePetsLocked() {
 			continue
 		}
 		entry.ID, entry.Name, entry.ModelID, entry.Level = pet.NormalizeMeta(entry.ID, p.CharID, idx, entry.Name, entry.ModelID, entry.Level)
+		entry.AuraScore = pet.NormalizeAuraScore(entry.AuraScore)
+		if entry.Active && !entry.FollowHidden {
+			entry.Following = true
+		} else if !entry.Active {
+			entry.Following = false
+		}
 		entry.RecalculateStats(p.Mohun)
 	}
 }
 
-// SetActivePet 切换指定宠物的出战或休息状态
+// SetActivePet 切换指定宠物的出战或休息状态（默认前方出战）
 func (p *Player) SetActivePet(petID int32, active bool) (*Pet, bool) {
+	return p.SetActivePetWithPosition(petID, active, false)
+}
+
+// SetActivePetWithPosition 切换指定宠物的出战/休息状态并记录前后排站位
+func (p *Player) SetActivePetWithPosition(petID int32, active bool, backRow bool) (*Pet, bool) {
 	if p == nil {
 		return nil, false
 	}
@@ -192,13 +217,19 @@ func (p *Player) SetActivePet(petID int32, active bool) (*Pet, bool) {
 		for _, entry := range p.Pets {
 			if entry != nil {
 				entry.Active = (entry == target)
+				entry.Following = (entry == target && !entry.FollowHidden)
 			}
 		}
+		target.BackRow = backRow
 		if target.HP <= 0 {
 			target.HP = target.MaxHP
 		}
+		if target.MP <= 0 {
+			target.MP = target.MaxMP
+		}
 	} else {
 		target.Active = false
+		target.Following = false
 	}
 	p.recalculatePetsLocked()
 	return target, true
@@ -206,6 +237,11 @@ func (p *Player) SetActivePet(petID int32, active bool) (*Pet, bool) {
 
 // RestoreActivePetAfterBattle 战后恢复或校正出战宠物气血并保证非零存活
 func (p *Player) RestoreActivePetAfterBattle(battleHP int32, fullRestore bool) {
+	p.RestoreActivePetVitalsAfterBattle(battleHP, -1, fullRestore)
+}
+
+// RestoreActivePetVitalsAfterBattle 战后恢复或同步出战宠物气血与真气
+func (p *Player) RestoreActivePetVitalsAfterBattle(battleHP, battleMP int32, fullRestore bool) {
 	if p == nil {
 		return
 	}
@@ -223,6 +259,13 @@ func (p *Player) RestoreActivePetAfterBattle(battleHP int32, fullRestore bool) {
 		return
 	}
 	entry.HP = pet.ClampPostBattleHP(battleHP, entry.MaxHP)
+	if battleMP >= 0 {
+		if battleMP > entry.MaxMP {
+			entry.MP = entry.MaxMP
+		} else {
+			entry.MP = battleMP
+		}
+	}
 }
 
 func (s *GameSession) IsInBattleLocked() bool {
@@ -286,10 +329,14 @@ func (s *GameSession) FindPetAttrSummary(petID int32) (pet.AttrSummary, bool) {
 }
 
 func (s *GameSession) SetActivePetByID(petID int32, active bool) (pet.Info, bool) {
+	return s.SetActivePetWithPositionByID(petID, active, false)
+}
+
+func (s *GameSession) SetActivePetWithPositionByID(petID int32, active bool, backRow bool) (pet.Info, bool) {
 	if s.player == nil {
 		return pet.Info{}, false
 	}
-	target, changed := s.player.SetActivePet(petID, active)
+	target, changed := s.player.SetActivePetWithPosition(petID, active, backRow)
 	if !changed || target == nil {
 		return pet.Info{}, false
 	}
@@ -297,6 +344,26 @@ func (s *GameSession) SetActivePetByID(petID int32, active bool) (pet.Info, bool
 	info := target.toInfo(s.player.CharID)
 	s.player.mu.RUnlock()
 	return info, true
+}
+
+func (s *GameSession) SetPetFollowingByID(petID int32, following bool) (pet.Info, bool) {
+	if s.player == nil {
+		return pet.Info{}, false
+	}
+	s.player.mu.Lock()
+	defer s.player.mu.Unlock()
+	for _, entry := range s.player.Pets {
+		if entry != nil && entry.ID == petID {
+			entry.Following = following && entry.Active
+			entry.FollowHidden = !following
+			return entry.toInfo(s.player.CharID), true
+		}
+	}
+	return pet.Info{}, false
+}
+
+func (s *GameSession) SyncPetSkills() {
+	s.sendPetSkillList()
 }
 
 func (s *GameSession) RenamePetByID(petID int32, newName string) (pet.Info, bool) {

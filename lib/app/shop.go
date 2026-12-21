@@ -41,9 +41,9 @@ func (s *GameSession) handleMallPacket(pkt *protocol.Packet) {
 	if !ok {
 		return
 	}
-	// SubCmd 5 请求仙晶商店货单
+	// SubCmd 5 请求仙晶商店货单，仙晶商店随处可开，不校验 VIP 或距离
 	if subVal == 5 {
-		if err := s.dispatchShopClick(70026); err != nil {
+		if err := npc.DispatchClickRemote(s, npc.CrystalMallNPCID, 1); err != nil {
 			log.Printf("[shop] 玩家 %s 查询商城失败: %v", s.player.Name, err)
 		}
 		return
@@ -62,8 +62,8 @@ func (s *GameSession) handleMallPacket(pkt *protocol.Packet) {
 		}
 		quantity := int32(qtyVal)
 
-		log.Printf("[shop] 玩家 %s 商城购买: npc=70026 proto=%d qty=%d", s.player.Name, prototypeID, quantity)
-		if err := s.dispatchShopPurchase(70026, prototypeID, quantity); err != nil {
+		log.Printf("[shop] 玩家 %s 商城购买: npc=%d proto=%d qty=%d", s.player.Name, npc.CrystalMallNPCID, prototypeID, quantity)
+		if err := npc.DispatchPurchaseRemote(s, npc.CrystalMallNPCID, prototypeID, quantity); err != nil {
 			log.Printf("[shop] 玩家 %s 商城购买 %d 失败: %v", s.player.Name, prototypeID, err)
 		}
 		return

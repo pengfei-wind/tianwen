@@ -216,6 +216,15 @@ func NewPlayerFromRecord(rec *storage.CharacterRecord) (*Player, error) {
 	if p.ExtData == nil {
 		p.ExtData = make(map[string]any)
 	}
+	if p.Social.Friends == nil {
+		p.Social.Friends = make([]int32, 0)
+	}
+	if p.Social.Blacklist == nil {
+		p.Social.Blacklist = make([]int32, 0)
+	}
+	if p.Social.FriendIntimacy == nil {
+		p.Social.FriendIntimacy = make(map[int32]int32)
+	}
 
 	p.RegisterModifier(p.Equipment)
 	p.RegisterModifier(p.EssenceSlot)

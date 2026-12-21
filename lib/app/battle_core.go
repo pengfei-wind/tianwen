@@ -214,6 +214,7 @@ type battlePetCombatant struct {
 	Name          string
 	ModelID       int32
 	Level         int16
+	AuraScore     int32
 	Camp          int16
 	Position      int16
 	HP            int32
@@ -222,20 +223,53 @@ type battlePetCombatant struct {
 	MaxMP         int32
 	Stats         CombatStats
 	Buffs         []ActiveBuff
+	Cooldowns     map[int32]*skillCooldownState
 	defending     bool
 	guardTargetID int32
 }
 
+// isPetAllyOrReviveSkillCmd 判断宠物指令是否为作用于己方或可复活倒地友方的宠物技能
+func isPetAllyOrReviveSkillCmd(cmd BattleCommand) bool {
+	if cmd.Action != battleActionSkill {
+		return false
+	}
+	logic := config.GetPetSkillLogicByID(cmd.SkillID)
+	return logic != nil && (logic.Scope == config.SkillScopeAlly || logic.Scope == config.SkillScopeSelf || logic.IsRevive)
+}
+
+// shouldSkipPetEnemyTargetRewrite 判断该宠物指令是否应保留友方目标而不被改写为敌方
+func shouldSkipPetEnemyTargetRewrite(cmd BattleCommand) bool {
+	return isPetAllyOrReviveSkillCmd(cmd)
+}
+
+// resolvePlayerAndPetBattlePositions 根据宠物出战前后排设置计算人物与宠物的战斗站位（1-5 后排，6-10 前排）
+func resolvePlayerAndPetBattlePositions(p *Player, slot int16) (playerPos, petPos int16) {
+	if slot < 1 {
+		slot = 1
+	}
+	if slot > 5 {
+		slot = ((slot - 1) % 5) + 1
+	}
+	if p != nil {
+		if active := p.ActivePet(); active != nil && active.BackRow {
+			return slot + 5, slot
+		}
+	}
+	return slot, slot + 5
+}
+
 // newBattlePetCombatantFromPlayer 从玩家当前出战宠物构造参战实体，无出战宠物返回 nil
-func newBattlePetCombatantFromPlayer(p *Player, camp, ownerPos int16, fullHP bool) *battlePetCombatant {
+func newBattlePetCombatantFromPlayer(p *Player, camp, ownerSlot int16, fullHP bool) *battlePetCombatant {
 	if p == nil {
 		return nil
 	}
-	pet := p.ActivePet()
-	if pet == nil {
+	activePet := p.ActivePet()
+	if activePet == nil {
 		return nil
 	}
 	p.RecalculatePetStats()
+
+	_, pos := resolvePlayerAndPetBattlePositions(p, ownerSlot)
 
 	p.mu.RLock()
 	active := p.activePetLocked()
@@ -257,23 +291,21 @@ func newBattlePetCombatantFromPlayer(p *Player, camp, ownerPos int16, fullHP boo
 	if mp > maxMP {
 		mp = maxMP
 	}
-	pos := ownerPos + 5
-	if pos < 6 {
-		pos = 6
-	}
 	unit := &battlePetCombatant{
-		ID:       active.ID,
-		OwnerID:  p.CharID,
-		Name:     active.Name,
-		ModelID:  active.ModelID,
-		Level:    active.Level,
-		Camp:     camp,
-		Position: pos,
-		HP:       hp,
-		MaxHP:    maxHP,
-		MP:       mp,
-		MaxMP:    maxMP,
-		Stats:    active.TotalStats,
+		ID:        active.ID,
+		OwnerID:   p.CharID,
+		Name:      active.Name,
+		ModelID:   active.ModelID,
+		Level:     active.Level,
+		AuraScore: pet.NormalizeAuraScore(active.AuraScore),
+		Camp:      camp,
+		Position:  pos,
+		HP:        hp,
+		MaxHP:     maxHP,
+		MP:        mp,
+		MaxMP:     maxMP,
+		Stats:     active.TotalStats,
+		Cooldowns: make(map[int32]*skillCooldownState),
 	}
 	p.mu.RUnlock()
 	return unit
@@ -339,7 +371,7 @@ func newBattlePetCombatantPacket(petUnit *battlePetCombatant) *protocol.Packet {
 	if modelID <= 0 {
 		modelID = pet.DefaultModelID
 	}
-	return newBattleCombatantPacket(
+	return newBattleCombatantPacketWithAura(
 		petUnit.OwnerID,
 		modelID,
 		petUnit.Level,
@@ -354,6 +386,7 @@ func newBattlePetCombatantPacket(petUnit *battlePetCombatant) *protocol.Packet {
 		0,
 		2,
 		petUnit.Position,
+		pet.NormalizeAuraScore(petUnit.AuraScore),
 	)
 }
 
@@ -1340,13 +1373,27 @@ func reviveBattleEffect(targetID, heal int32) BattleEffect {
 	}
 }
 
+// hasReviveBattleEffect 判断本次动作结算效果中是否包含真实的复活起身
+func hasReviveBattleEffect(effects []BattleEffect) bool {
+	for _, eff := range effects {
+		if eff.EffectType == battleEffectRevive {
+			return true
+		}
+	}
+	return false
+}
+
 // isBattleFleeAction 判断是否为客户端或兼容测试提交的撤退指令
 func isBattleFleeAction(action int32) bool {
 	return action == battleActionClientFlee || action == battleActionFlee
 }
 
 // resolveBattleConsumableActionVisual 返回战斗中使用药品的动作类型与目标特效编号
-func resolveBattleConsumableActionVisual(isRevive bool) (actionType, targetEffect int32) {
+// 真实触发复活起身时改用瞬时动作类型 4，避免客户端 m.java 在 n12==7 且 n5==99 分支残留忙碌标记导致卡顿
+func resolveBattleConsumableActionVisual(isRevive, revived bool) (actionType, targetEffect int32) {
+	if isRevive && revived {
+		return battleActionClientInstant, config.VisualCrescent
+	}
 	if isRevive {
 		return battleActionSkill, config.VisualCrescent
 	}
@@ -1526,6 +1573,14 @@ func applyBattleDamageToHP(targetID int32, hp *int32, dmg int32) BattleEffect {
 		effCode = battleLethalEffectCode
 	}
 	return damageBattleEffect(targetID, dmg, effCode)
+}
+
+// applyBattleDamageToPet 结算宠物承伤，不下发 232 状态锁以保持倒地宠物的操作状态栏可用
+func applyBattleDamageToPet(targetID int32, hp *int32, dmg int32) []BattleEffect {
+	if hp == nil || dmg <= 0 {
+		return nil
+	}
+	return []BattleEffect{applyBattleDamageToHP(targetID, hp, dmg)}
 }
 
 func applyBattleHealToHP(val *int32, maxVal, amount int32) int32 {
@@ -1991,6 +2046,11 @@ func newBattleReadyPacket(unitID int32) *protocol.Packet {
 	return protocol.NewPacket(protocol.OpBattleCommand).AddInt(101).AddInt(unitID)
 }
 
+// newBattleCancelAutoPacket 通知客户端立即关闭自动战斗并恢复手动操作
+func newBattleCancelAutoPacket(unitID int32) *protocol.Packet {
+	return protocol.NewPacket(protocol.OpBattleCommand).AddInt(battleActionFlee).AddInt(unitID)
+}
+
 func newBattleActionPacket(
 	round, attackerID, targetID, actionType, attackerEffect, targetEffect int32,
 	effectKey int16,
@@ -2019,6 +2079,22 @@ func newBattleCombatantPacket(
 	name string,
 	currentSP, combatantType, position int16,
 ) *protocol.Packet {
+	return newBattleCombatantPacketWithAura(
+		entityID, modelID, level, avatarID, camp,
+		currentHP, maxHP, currentMP, maxMP, unitID,
+		name, currentSP, combatantType, position, 0,
+	)
+}
+
+func newBattleCombatantPacketWithAura(
+	entityID, modelID int32,
+	level int16,
+	avatarID, camp int16,
+	currentHP, maxHP, currentMP, maxMP, unitID int32,
+	name string,
+	currentSP, combatantType, position int16,
+	auraScore int32,
+) *protocol.Packet {
 	controlMarker := int8(1)
 	if combatantType == 2 {
 		// 参战宠物的状态标志需大于 99 以禁止手动捕捉，同时避免对 100 取模等于 2，
@@ -2029,7 +2105,7 @@ func newBattleCombatantPacket(
 		AddInt(entityID).
 		AddInt(modelID).
 		AddInt(0).
-		AddInt(0).
+		AddInt(auraScore).
 		AddInt(currentHP).
 		AddByte(clampBattleUnitLevel(level)).
 		AddShort(avatarID).

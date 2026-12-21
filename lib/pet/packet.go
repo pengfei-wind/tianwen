@@ -7,19 +7,21 @@ import (
 	"tw_wind/lib/protocol"
 )
 
-// SlotCapacityPacket 构造宠物栏位上限封包（OpCode 1130 SubCmd 61）
-func SlotCapacityPacket(capacity int16) *protocol.Packet {
+// StarDivisorPacket 构造宠物星级除数封包（OpCode 1130 SubCmd 61，对应客户端 av.b）
+func StarDivisorPacket(divisor int16) *protocol.Packet {
 	return protocol.NewPacket(protocol.OpPetControl).
 		AddShort(61).
-		AddShort(capacity)
+		AddShort(divisor)
+}
+
+// SlotCapacityPacket 兼容旧调用，实际下发宠物星级除数封包（OpCode 1130 SubCmd 61）
+func SlotCapacityPacket(capacity int16) *protocol.Packet {
+	return StarDivisorPacket(capacity)
 }
 
 // InfoPacket 构造客户端宠物列表条目数据包（OpCode 1127 SubCmd 1）
 func InfoPacket(info Info) *protocol.Packet {
-	status := int8(0)
-	if info.Active {
-		status = 1
-	}
+	status := info.StatusByte()
 	following := int8(0)
 	if info.Following {
 		following = 1
@@ -28,6 +30,8 @@ func InfoPacket(info Info) *protocol.Packet {
 	if modelID <= 0 {
 		modelID = DefaultModelID
 	}
+
+	auraScore := NormalizeAuraScore(info.AuraScore)
 
 	pkt := protocol.NewPacket(protocol.OpPetData)
 	pkt.AddShort(1)
@@ -40,7 +44,7 @@ func InfoPacket(info Info) *protocol.Packet {
 	pkt.AddByte(0)
 	pkt.AddByte(following)
 	pkt.AddInt(0)
-	pkt.AddInt(0)
+	pkt.AddInt(auraScore)
 	pkt.AddShort(0)
 	pkt.AddInt(0)
 	pkt.AddInt(0)
@@ -80,12 +84,42 @@ func RenameAckPacket(petID int32, name string) *protocol.Packet {
 		AddString(name)
 }
 
-// AttributesPacket 构造宠物基础属性数据结构封包（OpCode 1127）
+// FollowShowPacket 构造地图场景显示跟随宠物的封包（OpCode 1127 SubCmd 13）
+func FollowShowPacket(info Info) *protocol.Packet {
+	modelID := info.ModelID
+	if modelID <= 0 {
+		modelID = DefaultModelID
+	}
+	auraScore := NormalizeAuraScore(info.AuraScore)
+	return protocol.NewPacket(protocol.OpPetData).
+		AddShort(13).
+		AddInt(info.ID).
+		AddInt(modelID).
+		AddInt(info.OwnerID).
+		AddString(info.Name).
+		AddInt(auraScore).
+		AddByte(0)
+}
+
+// FollowHidePacket 构造地图场景隐藏跟随宠物的封包（OpCode 1010 SubCmd 102）
+func FollowHidePacket(ownerCharID int32) *protocol.Packet {
+	return protocol.NewPacket(protocol.OpCameraAnchor).
+		AddInt(0).
+		AddInt(ownerCharID).
+		AddShort(0).
+		AddShort(0).
+		AddShort(0).
+		AddInt(0).
+		AddShort(102)
+}
+
+// AttributesPacket 构造宠物基础属性数据结构封包（OpCode 1127，索引 9 需保持 short，索引 10 为光环分值）
 func AttributesPacket(subCmd int16, info Info) *protocol.Packet {
 	modelID := info.ModelID
 	if modelID <= 0 {
 		modelID = DefaultModelID
 	}
+	auraScore := NormalizeAuraScore(info.AuraScore)
 	return protocol.NewPacket(protocol.OpPetData).
 		AddShort(subCmd).
 		AddInt(info.ID).
@@ -97,7 +131,7 @@ func AttributesPacket(subCmd int16, info Info) *protocol.Packet {
 		AddShort(0).
 		AddShort(0).
 		AddShort(0).
-		AddShort(0).
+		AddInt(auraScore).
 		AddShort(0)
 }
 
@@ -105,14 +139,23 @@ func AttributesPacket(subCmd int16, info Info) *protocol.Packet {
 func FormatAttributesTabs(summary AttrSummary) (banner, tab0, tab1, tab2, tab3 string) {
 	stateText := "休息"
 	if summary.Active {
-		stateText = "出战"
+		if summary.BackRow {
+			stateText = "出战（后方）"
+		} else {
+			stateText = "出战（前方）"
+		}
 	}
 	banner = fmt.Sprintf("0%s@%d@1_@0%s_@0", summary.Name, summary.ID, stateText)
 
+	starLevel := summary.StarLevel
+	if starLevel <= 0 {
+		starLevel = StarLevelFromScore(summary.AuraScore)
+	}
 	basicLines := []string{
 		fmt.Sprintf("名称：%s", summary.Name),
 		fmt.Sprintf("状态：%s", stateText),
 		fmt.Sprintf("等级：%d", summary.Level),
+		fmt.Sprintf("星级：%d星", starLevel),
 		fmt.Sprintf("气血：%d/%d", summary.HP, summary.MaxHP),
 	}
 	if summary.MaxMP > 0 {

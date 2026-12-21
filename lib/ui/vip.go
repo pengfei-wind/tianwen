@@ -6,11 +6,12 @@ import (
 	"tw_wind/lib/protocol"
 )
 
-// VIP 特权窗体（Form 322）及控件编号
+// VIP 特权窗体（Form 322）、原生千里传音窗体（Form 151）及控件编号
 const (
 	VipFormID       int32 = 322
 	VipFormBase     int32 = 322000
 	VipMenuResource int32 = 322000
+	TrumpetFormID   int32 = 151 // 原生千里传音窗体（含表情、颜色与输入框）
 
 	VipBtnTrumpet  int32 = 322001
 	VipBtnEquip    int32 = 322002

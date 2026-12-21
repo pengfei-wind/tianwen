@@ -6,6 +6,9 @@ import (
 	"sync"
 )
 
+// CrystalMallNPCID 仙晶商店全局虚拟商铺编号，不受地图与距离限制
+const CrystalMallNPCID int32 = 79001
+
 // MaterialSynthNPCID 材料合成宗师 NPC ID
 const MaterialSynthNPCID int32 = 70035
 
@@ -111,6 +114,9 @@ func (d *Dispatcher) ClearPending(playerID int32) {
 
 // checkDistance 校验玩家与 NPC 是否同图且在交互距离内
 func checkDistance(player PlayerBridge, def *Definition) bool {
+	if def.MapID == 0 {
+		return true
+	}
 	mapID, px, py := player.GetPosition()
 	if mapID != def.MapID {
 		return false

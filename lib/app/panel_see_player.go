@@ -1089,12 +1089,27 @@ func (s *GameSession) handleSeePlayerAddFriend(target *Player) {
 		s.SendFloatingNotice("您现在操作的是自己！")
 		return
 	}
-	if containsCharID(s.player.Social.Friends, target.CharID) {
+	if targetSess := findOnlineSessionForPlayer(target); targetSess != nil && targetSess != s {
+		targetID := target.CharID
+		targetName := target.Name
+		s.mu.Unlock()
+		s.handleFriendRequest(targetID, targetName)
+		s.mu.Lock()
+		return
+	}
+	if s.player.HasFriend(target.CharID) {
 		s.SendFloatingNotice(fmt.Sprintf("【%s】已在您的好友列表中", target.Name))
 		return
 	}
-	s.player.Social.Friends = append(s.player.Social.Friends, target.CharID)
+	if len(s.player.Social.Friends) >= MaxFriends {
+		s.SendFloatingNotice("您的好友数量已达上限")
+		return
+	}
+	s.player.AddFriendEntry(target.CharID)
 	_ = s.SavePlayer()
+	_ = s.SendPacket(newFriendSyncPacket(friendPushAddFriends, []friendSyncEntry{
+		buildFriendEntryForPlayer(target, false, s.player.GetFriendIntimacy(target.CharID)),
+	}))
 	msg := fmt.Sprintf("已将【%s】加为好友", target.Name)
 	s.SendFloatingNotice(msg)
 	s.SendSystemNotice(msg)
@@ -1108,20 +1123,76 @@ func (s *GameSession) handleSeePlayerAddBlacklist(target *Player) {
 		s.SendFloatingNotice("您现在操作的是自己！")
 		return
 	}
-	if containsCharID(s.player.Social.Blacklist, target.CharID) {
+	if s.player.HasBlocked(target.CharID) {
 		s.SendFloatingNotice(fmt.Sprintf("【%s】已在您的黑名单中", target.Name))
 		return
 	}
-	filteredFriends := make([]int32, 0, len(s.player.Social.Friends))
-	for _, id := range s.player.Social.Friends {
-		if id != target.CharID {
-			filteredFriends = append(filteredFriends, id)
-		}
+	if len(s.player.Social.Blacklist) >= MaxBlacklist {
+		s.SendFloatingNotice("黑名单人数已达上限")
+		return
 	}
-	s.player.Social.Friends = filteredFriends
-	s.player.Social.Blacklist = append(s.player.Social.Blacklist, target.CharID)
+	targetID := target.CharID
+	targetName := target.Name
+	selfID := s.player.CharID
+	selfName := s.player.Name
+	targetSess := findOnlineSessionForPlayer(target)
+	if targetSess != nil && targetSess != s {
+		s.mu.Unlock()
+		locked := lockSessionsInOrderSlice([]*GameSession{s, targetSess})
+		if s.isClosed() || s.stage != StageInWorld || s.player == nil {
+			unlockSessionsInOrderSlice(locked)
+			s.mu.Lock()
+			return
+		}
+		if s.player.HasBlocked(targetID) {
+			unlockSessionsInOrderSlice(locked)
+			s.mu.Lock()
+			s.SendFloatingNotice(fmt.Sprintf("【%s】已在您的黑名单中", targetName))
+			return
+		}
+		removedSelf := s.player.RemoveFriendEntry(targetID)
+		s.player.AddBlacklistEntry(targetID)
+		_ = s.SavePlayer()
+
+		var blackEntry friendSyncEntry
+		removedTarget := false
+		if !targetSess.isClosed() && targetSess.stage == StageInWorld && targetSess.player != nil && targetSess.player.CharID == targetID {
+			blackEntry = buildFriendEntryForPlayer(targetSess.player, true, 0)
+			removedTarget = targetSess.player.RemoveFriendEntry(selfID)
+			if removedTarget {
+				_ = targetSess.SavePlayer()
+			}
+		} else {
+			blackEntry = buildFriendEntryForPlayer(target, false, 0)
+		}
+		unlockSessionsInOrderSlice(locked)
+
+		if removedTarget {
+			_ = targetSess.SendPacket(newFriendRemovePacket(selfID))
+			targetSess.sendFriendNotice(fmt.Sprintf("【%s】已与您解除好友关系", selfName))
+		}
+		s.mu.Lock()
+		if removedSelf {
+			_ = s.SendPacket(newFriendRemovePacket(targetID))
+		}
+		_ = s.SendPacket(newFriendSyncPacket(friendPushAddBlack, []friendSyncEntry{blackEntry}))
+		msg := fmt.Sprintf("已将【%s】加入黑名单", blackEntry.name)
+		s.SendFloatingNotice(msg)
+		s.SendSystemNotice(msg)
+		return
+	}
+
+	removedSelf := s.player.RemoveFriendEntry(targetID)
+	s.player.AddBlacklistEntry(targetID)
 	_ = s.SavePlayer()
-	msg := fmt.Sprintf("已将【%s】加入黑名单", target.Name)
+	if removedSelf {
+		_ = s.SendPacket(newFriendRemovePacket(targetID))
+		removeFriendFromOfflineRecord(targetID, selfID)
+	}
+	_ = s.SendPacket(newFriendSyncPacket(friendPushAddBlack, []friendSyncEntry{
+		buildFriendEntryForPlayer(target, false, 0),
+	}))
+	msg := fmt.Sprintf("已将【%s】加入黑名单", targetName)
 	s.SendFloatingNotice(msg)
 	s.SendSystemNotice(msg)
 }

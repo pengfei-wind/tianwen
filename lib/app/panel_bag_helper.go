@@ -145,6 +145,7 @@ func (s *GameSession) clearAllPendingNPCDialogsExcept(keepEquipAppend bool) {
 	}
 	s.forgeUI.pendingDialog = forgeDialogNone
 	s.vipUI.pendingDialog = vipDialogNone
+	s.mailSendUI.clearPendingConfirm()
 	s.clearSilverFallbackConfirm()
 }
 

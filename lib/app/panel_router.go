@@ -491,6 +491,8 @@ func (s *GameSession) handleUIFormClose(resourceID int32) {
 		s.clearMohunInspectState()
 	case ui.BulkAllocFormID, ui.BulkAllocFormBase:
 		s.bulkAllocUI.close()
+	case ui.MailQtyFormID, ui.MailQtyFormBase:
+		s.mailSendUI.clearQtyState()
 	case ui.MailSendFormID, ui.MailSendFormBase:
 		s.mailSendUI.close()
 	case ui.MailInboxFormID, ui.MailInboxFormBase:
@@ -499,6 +501,8 @@ func (s *GameSession) handleUIFormClose(resourceID int32) {
 		s.mailClaimAllUI.close()
 	case ui.VipFormID, ui.VipFormBase:
 		s.vipUI.close()
+	case ui.TrumpetFormID:
+		// 关闭原生千里传音窗体（Form 151）时保留下方的 VIP 特权面板状态
 	default:
 		s.skillUI.close()
 	}
@@ -567,6 +571,14 @@ func (s *GameSession) handleUIFormMenuOpen(pkt *protocol.Packet, resourceID, ext
 		s.OpenSeePlayerPanel(extra, extractSeePlayerTargetName(pkt, extra))
 	case ui.VipMenuResource:
 		s.OpenVipPanel()
+	case 288000:
+		s.handleQuickMatchFriends()
+	case 146:
+		if extra == 1 {
+			s.sendFriendNotice("当前暂无仇人记录")
+		} else {
+			s.sendFriendNotice("当前暂无临时好友记录")
+		}
 	default:
 		return false
 	}
@@ -602,6 +614,8 @@ func (s *GameSession) dispatchUIFormByResource(pkt *protocol.Packet, subCmd, res
 		s.handleVipUIForm(pkt, subCmd, resourceID, extra)
 	case ui.IsBulkAllocFormResource(resourceID):
 		s.handleBulkAllocUIForm(pkt, subCmd, resourceID, extra)
+	case ui.IsMailQtyFormResource(resourceID):
+		s.handleMailQtyUIForm(pkt, subCmd, resourceID, extra)
 	case ui.IsMailSendFormResource(resourceID):
 		s.handleMailSendUIForm(pkt, subCmd, resourceID, extra)
 	case ui.IsMailInboxFormResource(resourceID):
@@ -656,6 +670,8 @@ func (s *GameSession) dispatchUIFormByActivePanel(pkt *protocol.Packet, subCmd, 
 		s.handleVipUIForm(pkt, subCmd, resourceID, extra)
 	case s.bulkAllocUI.pageOpen:
 		s.handleBulkAllocUIForm(pkt, subCmd, resourceID, extra)
+	case s.mailSendUI.qtyOpen:
+		s.handleMailQtyUIForm(pkt, subCmd, resourceID, extra)
 	case s.mailSendUI.pageOpen:
 		s.handleMailSendUIForm(pkt, subCmd, resourceID, extra)
 	case s.mailInboxUI.pageOpen:

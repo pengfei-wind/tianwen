@@ -239,16 +239,92 @@ func (s *GameSession) refreshVipMainStatusInPlace() {
 	_ = s.SendPacket(batch.Packet())
 }
 
-func (s *GameSession) renderVipTrumpetView() {
-	if s.player == nil {
+// openNativeTrumpetForm 刷新 VIP 主界面文本以解除等待锁，并弹出原生千里传音窗体（Form 151）
+func (s *GameSession) openNativeTrumpetForm() {
+	if s == nil || s.player == nil {
 		return
 	}
-	s.vipUI.pageOpen = true
-	s.vipUI.subView = vipSubViewTrumpet
-	uiBytes := ui.BuildVipTrumpetUI()
-	s.sendUIFormOpen(ui.VipFormID, "322.ui", uiBytes)
-	_ = s.SendPacket(ui.VipTrumpetFlagsPacket())
-	s.refreshVipTrumpetInPlace()
+	s.refreshVipMainStatusInPlace()
+	_ = s.SendPacket(ui.OpenFormPacket(ui.TrumpetFormID))
+}
+
+func extractTrumpetVisibleText(cleaned string) string {
+	body := cleaned
+	if len(body) >= 2 && body[0] == '*' && body[1] >= '0' && body[1] <= '9' {
+		body = body[2:]
+	}
+	body = strings.TrimPrefix(body, "说")
+	return strings.TrimSpace(body)
+}
+
+// handlePlayerTrumpetChat 处理原生千里传音窗体（Form 151）上行的 2010 频道消息
+func (s *GameSession) handlePlayerTrumpetChat(rawMessage string) {
+	s.mu.Lock()
+	if s.stage != StageInWorld || s.player == nil {
+		s.mu.Unlock()
+		return
+	}
+	vip := s.effectiveVipLevel()
+	if vip <= 0 {
+		s.mu.Unlock()
+		msg := "【千里传音】需要 VIP1 及以上特权才能使用。"
+		s.SendFloatingNotice(msg)
+		s.SendSystemNotice(msg)
+		return
+	}
+	s.player.mu.RLock()
+	playerMuted := s.player.AccountStatus == 1
+	playerName := s.player.Name
+	s.player.mu.RUnlock()
+	if s.accountStatus == 1 || playerMuted {
+		s.mu.Unlock()
+		s.SendFloatingNotice("你的账号已被禁言，无法使用千里传音")
+		return
+	}
+
+	cleaned := sanitizeVipTrumpetText(rawMessage)
+	visible := extractTrumpetVisibleText(cleaned)
+	if visible == "" {
+		s.mu.Unlock()
+		s.SendFloatingNotice("请先输入传音内容")
+		return
+	}
+	if utf8.RuneCountInString(visible) > vipTrumpetMaxRunes {
+		s.mu.Unlock()
+		s.SendFloatingNotice(fmt.Sprintf("传音内容不能超过 %d 个字", vipTrumpetMaxRunes))
+		return
+	}
+
+	today := vipTodayKey(time.Now())
+	quota := VipFreeTrumpetQuota(vip)
+	s.player.mu.Lock()
+	s.player.syncVipTrumpetDay(today)
+	if s.player.VipPrivilege.TrumpetUsed >= quota {
+		s.player.mu.Unlock()
+		s.mu.Unlock()
+		msg := fmt.Sprintf("今日千里传音次数已用尽（%s 每日限 %d 条），请明日再来", FormatVipLabel(vip), quota)
+		s.SendFloatingNotice(msg)
+		s.SendSystemNotice(msg)
+		return
+	}
+	s.player.VipPrivilege.TrumpetUsed++
+	remain := quota - s.player.VipPrivilege.TrumpetUsed
+	s.player.mu.Unlock()
+	if remain < 0 {
+		remain = 0
+	}
+	_ = s.SavePlayer()
+	s.mu.Unlock()
+
+	delivered := OnlinePlayers.BroadcastPlayerTrumpet(playerName, vip, cleaned)
+	if delivered == 0 {
+		s.SendPlayerTrumpetNotice(playerName, vip, cleaned)
+	}
+	s.SendFloatingNotice(fmt.Sprintf("发送成功，阁下今日还可以%d次免费千里传音。", remain))
+}
+
+func (s *GameSession) renderVipTrumpetView() {
+	s.openNativeTrumpetForm()
 }
 
 func (s *GameSession) refreshVipTrumpetInPlace() {
@@ -718,7 +794,7 @@ func (s *GameSession) handleVipTaskDialog(idxTask int8) {
 		var shopLabel string
 		switch idxTask {
 		case 1:
-			shopNPCID, shopLabel = 70026, "仙晶商城"
+			shopNPCID, shopLabel = npc.CrystalMallNPCID, "仙晶商城"
 		case 2:
 			shopNPCID, shopLabel = 70012, "贵宾补给"
 		case 3:
@@ -799,8 +875,7 @@ func (s *GameSession) handleVipUIForm(pkt *protocol.Packet, subCmd, resourceID, 
 	case ui.VipBtnTrumpet:
 		s.vipUI.lastFocusBtn = resourceID
 		if _, ok := s.requireVipMember("千里传音"); ok {
-			s.vipUI.trumpetDraft = ""
-			s.renderVipTrumpetView()
+			s.openNativeTrumpetForm()
 		}
 	case ui.VipBtnEquip:
 		s.vipUI.lastFocusBtn = resourceID

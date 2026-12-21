@@ -81,6 +81,7 @@ const (
 	OpTeamControl                  = 1023 // 组队创建、邀请、申请、离队与跟随控制
 	OpTeamRoster                   = 1026 // 队伍成员名单同步
 	OpTeamFollowMove               = 1038 // 队长移动带动跟随队员同步位移
+	OpFriend                       = 1019 // 好友、加友与黑名单社交同步
 	OpUITextInjector               = 2500 // UI 文本与排版注入
 )
 

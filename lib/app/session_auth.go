@@ -363,6 +363,7 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 	s.sceneReady = false
 	s.loginNoticeSent = false
 	s.loginBulletinSent = false
+	s.friendSynced = false
 	s.stage = StageInWorld
 	OnlinePlayers.RegisterSession(s.accountID, s, player)
 

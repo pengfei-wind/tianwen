@@ -437,6 +437,15 @@ func (s *GameSession) giftMaterialToTarget(selected *Item) {
 	}
 
 	s.clearRemovedBagSelectionRefs(oldInstanceID)
+	var senderIntimacy, targetIntimacy int32
+	var intimacyChanged bool
+	senderID := senderPlayer.CharID
+	if senderPlayer.HasFriend(targetID) && targetPlayer.HasFriend(senderID) {
+		var ok1, ok2 bool
+		senderIntimacy, ok1 = senderPlayer.AddFriendIntimacy(targetID, friendGiftIntimacyDelta)
+		targetIntimacy, ok2 = targetPlayer.AddFriendIntimacy(senderID, friendGiftIntimacyDelta)
+		intimacyChanged = ok1 || ok2
+	}
 	_ = s.SavePlayer()
 	_ = targetSess.SavePlayer()
 
@@ -454,10 +463,16 @@ func (s *GameSession) giftMaterialToTarget(selected *Item) {
 	for _, pkt := range targetSyncPkts {
 		_ = targetSess.SendPacket(pkt)
 	}
+	if intimacyChanged {
+		_ = targetSess.SendPacket(newFriendIntimacyPacket(senderID, targetIntimacy))
+	}
 	itemLabel := formatGiftItemLabel(removedItem)
 	targetSess.SendNotice(fmt.Sprintf("玩家%s向您赠送了%s", senderName, itemLabel))
 
 	s.mu.Lock()
+	if intimacyChanged {
+		_ = s.SendPacket(newFriendIntimacyPacket(targetID, senderIntimacy))
+	}
 	s.sendInventoryRemovePacket(oldInstanceID)
 	s.SendNotice(fmt.Sprintf("已向玩家%s赠送了%s", targetName, itemLabel))
 	s.refreshGiftPanelInPlace()
@@ -532,6 +547,15 @@ func (s *GameSession) giftItemToTarget(selected *Item) {
 	}
 
 	s.clearRemovedBagSelectionRefs(oldInstanceID)
+	var senderIntimacy, targetIntimacy int32
+	var intimacyChanged bool
+	senderID := senderPlayer.CharID
+	if senderPlayer.HasFriend(targetID) && targetPlayer.HasFriend(senderID) {
+		var ok1, ok2 bool
+		senderIntimacy, ok1 = senderPlayer.AddFriendIntimacy(targetID, friendGiftIntimacyDelta)
+		targetIntimacy, ok2 = targetPlayer.AddFriendIntimacy(senderID, friendGiftIntimacyDelta)
+		intimacyChanged = ok1 || ok2
+	}
 	_ = s.SavePlayer()
 	_ = targetSess.SavePlayer()
 
@@ -542,10 +566,16 @@ func (s *GameSession) giftItemToTarget(selected *Item) {
 	if targetSyncPkt != nil {
 		_ = targetSess.SendPacket(targetSyncPkt)
 	}
+	if intimacyChanged {
+		_ = targetSess.SendPacket(newFriendIntimacyPacket(senderID, targetIntimacy))
+	}
 	itemLabel := formatGiftItemLabel(removedItem)
 	targetSess.SendNotice(fmt.Sprintf("玩家%s向您赠送了%s", senderName, itemLabel))
 
 	s.mu.Lock()
+	if intimacyChanged {
+		_ = s.SendPacket(newFriendIntimacyPacket(targetID, senderIntimacy))
+	}
 	s.sendInventoryRemovePacket(oldInstanceID)
 	s.SendNotice(fmt.Sprintf("已向玩家%s赠送了%s", targetName, itemLabel))
 	s.refreshGiftPanelInPlace()

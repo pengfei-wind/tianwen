@@ -192,12 +192,21 @@ func (s *GameSession) handleCameraAnchor(pkt *protocol.Packet) {
 		s.syncExistingScenePlayersToSelf()
 		s.SendSystemNotice("恭迎仙友降临天问修真仙境！世间万安！")
 		s.notifyUnreadMailsOnLogin()
+		shouldSyncFriends := !s.friendSynced
+		if shouldSyncFriends {
+			s.friendSynced = true
+			s.syncFriendsAndBlacklistOnLogin()
+		}
+		charID := s.player.CharID
 		playerName := s.player.Name
 		shouldBroadcastLogin := !s.loginNoticeSent
 		if shouldBroadcastLogin {
 			s.loginNoticeSent = true
 		}
 		s.mu.Unlock()
+		if shouldSyncFriends && playerName != "" {
+			notifyFriendsOnlineStatus(charID, playerName, true)
+		}
 		if shouldBroadcastLogin {
 			s.sendActiveSetActivationNotice()
 		}
@@ -597,9 +606,12 @@ func (s *GameSession) sendCharacterAttributesPanel() {
 	_ = s.SendPacket(uiResp)
 }
 
-const playerBaseSubCmdSpecSwitch int8 = 36
+const (
+	playerBaseSubCmdSpecSwitch    int8 = 36
+	playerBaseSubCmdFriendSetting int8 = 38
+)
 
-// handlePlayerBaseDataQuery 处理属性面板查询与双属性方案开启/切换（OpCode 1006）
+// handlePlayerBaseDataQuery 处理属性面板查询、双属性方案切换与交友设置（OpCode 1006）
 func (s *GameSession) handlePlayerBaseDataQuery(pkt *protocol.Packet) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -619,6 +631,19 @@ func (s *GameSession) handlePlayerBaseDataQuery(pkt *protocol.Packet) {
 
 	if subCmd == playerBaseSubCmdSpecSwitch {
 		s.handleStatSpecSwitch(pkt)
+		return
+	}
+	if subCmd == playerBaseSubCmdFriendSetting {
+		s.player.mu.Lock()
+		s.player.Social.RejectFriendAdd = !s.player.Social.RejectFriendAdd
+		rejected := s.player.Social.RejectFriendAdd
+		s.player.mu.Unlock()
+		_ = s.SavePlayer()
+		if rejected {
+			s.sendFriendNotice("已开启拒绝添加好友")
+		} else {
+			s.sendFriendNotice("已允许其他玩家添加您为好友")
+		}
 		return
 	}
 
@@ -761,6 +786,11 @@ func (s *GameSession) handleNPCDialog(pkt *protocol.Packet) {
 	}
 	if npcID == ShopSilverConfirmDialogID {
 		s.handleShopSilverConfirm()
+		s.mu.Unlock()
+		return
+	}
+	if npcID == ui.MailSendConfirmDialogID {
+		s.handleMailSendConfirmDialog()
 		s.mu.Unlock()
 		return
 	}

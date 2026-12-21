@@ -12,6 +12,7 @@ logs/
 .cursor/
 .gemini/
 *.sw?
+*pc_launcher
 
 # Test files & coverage
 test/

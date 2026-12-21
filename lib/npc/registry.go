@@ -157,6 +157,7 @@ func init() {
 	for _, def := range ChanganNPCDefinitions {
 		globalRegistry.Register(def)
 	}
+	globalRegistry.Register(CrystalMallDefinition)
 }
 
 // Register 向全局注册表添加或更新 NPC

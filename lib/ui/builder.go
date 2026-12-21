@@ -36,6 +36,7 @@ const (
 	ButtonTableFlag        int32 = 1
 	TextModeFree           byte  = 4
 	TextModeNumeric        byte  = 8
+	TextModeMultilineFlag  int32 = 0x10
 
 	BagGridCols       = 9
 	DefaultBagRows    = 3
@@ -308,11 +309,16 @@ func PlainFlagsPacket(formID int32, plainIDs ...int32) *protocol.Packet {
 	return StyleFlagsPacket(formID, nil, nil, flags...)
 }
 
-// WriteFormHeader 写入动态窗体二进制头
+// WriteFormHeader 写入动态窗体二进制头（默认左上角原点）
 func WriteFormHeader(buf *bytes.Buffer, formID int32, formType byte, width, height int16, focus, leftSoft, rightSoft int8, cmd int16, widgetCount byte) {
+	WriteFormHeaderAt(buf, formID, formType, 0, 0, width, height, focus, leftSoft, rightSoft, cmd, widgetCount)
+}
+
+// WriteFormHeaderAt 写入带自定义左上角坐标的动态窗体二进制头，供悬浮弹窗使用
+func WriteFormHeaderAt(buf *bytes.Buffer, formID int32, formType byte, x, y, width, height int16, focus, leftSoft, rightSoft int8, cmd int16, widgetCount byte) {
 	WriteI32(buf, formID)
 	_ = buf.WriteByte(formType)
-	WriteGeometry(buf, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 0, 0, width, height, 0, -1, cmd, FlagVisible)
+	WriteGeometry(buf, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, x, y, width, height, 0, -1, cmd, FlagVisible)
 	_ = buf.WriteByte(byte(focus))
 	_ = buf.WriteByte(byte(leftSoft))
 	_ = buf.WriteByte(byte(rightSoft))

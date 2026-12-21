@@ -78,7 +78,19 @@ func (s *GameSession) characterSkillDisplayRows(sectCode, tab, page int) []ui.Sk
 	})
 }
 
-// sendCharacterSkillList 下发角色已学招式列表（OpCode 1103 SubCmd 16/0/14）
+// sendPetSkillList 下发出战宠物主动技能列表（OpCode 1103 SubCmd 14，写入客户端 ax.t）
+func (s *GameSession) sendPetSkillList() {
+	if s == nil || s.player == nil {
+		return
+	}
+	if s.player.ActivePet() == nil {
+		_ = s.SendPacket(skill.PetSkillListPacket(nil))
+		return
+	}
+	_ = s.SendPacket(skill.PetSkillListPacket(skill.BuildPetBattleRecords()))
+}
+
+// sendCharacterSkillList 下发角色已学招式列表（OpCode 1103 SubCmd 16/0）及宠物招式列表（SubCmd 14）
 func (s *GameSession) sendCharacterSkillList() {
 	if s.player == nil {
 		return
@@ -103,12 +115,10 @@ func (s *GameSession) sendCharacterSkillList() {
 	})
 
 	_ = s.SendPacket(skill.SpecialListPacket(records))
-	if len(records) > 0 {
-		for _, rec := range records {
-			_ = s.SendPacket(skill.BattleSkillPacket(rec))
-		}
-		_ = s.SendPacket(skill.AssistListPacket(records))
+	for _, rec := range records {
+		_ = s.SendPacket(skill.BattleSkillPacket(rec))
 	}
+	s.sendPetSkillList()
 }
 
 // sendSkillListUI 下发 Form 187 技能面板布局（OpCode 1407 SubCmd 44）

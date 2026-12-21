@@ -90,6 +90,7 @@ type GameSession struct {
 	sceneReady        bool
 	loginNoticeSent   bool
 	loginBulletinSent bool
+	friendSynced      bool
 	buybackSynced     bool
 	mu                sync.Mutex
 	writeMu           sync.Mutex
@@ -487,6 +488,9 @@ func (s *GameSession) Dispatch(pkt *protocol.Packet) {
 	case protocol.OpTeamControl:
 		s.handleTeamPacket(pkt)
 
+	case protocol.OpFriend:
+		s.handleFriendPacket(pkt)
+
 	case protocol.OpPetData:
 		s.handlePetDataPacket(pkt)
 
@@ -577,6 +581,8 @@ func (s *GameSession) Close() {
 			s.broadcastTeamLeave(charID, charName)
 			npc.ClearPending(charID)
 			GlobalSparHub.ClearCharacter(charID)
+			GlobalFriendHub.ClearCharacter(charID)
+			notifyFriendsOnlineStatus(charID, charName, false)
 		}
 
 		if activeSpectating != nil {

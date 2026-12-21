@@ -166,13 +166,18 @@ func (h *ShopActionHandler) OnClick(ctx *ActionContext) error {
 		return nil
 	}
 
+	anchorX, anchorY := ctx.NPC.X, ctx.NPC.Y
+	if ctx.NPC.MapID == 0 {
+		_, anchorX, anchorY = ctx.Player.GetPosition()
+	}
+
 	// 打开商店窗体（OpCode 1010，Form 7，SubCmd 250）
 	openPkt := protocol.NewPacket(protocol.OpCameraAnchor)
 	openPkt.AddInt(ctx.NPC.ID)
 	openPkt.AddInt(ctx.Player.GetID())
-	openPkt.AddShort(ctx.NPC.X)
+	openPkt.AddShort(anchorX)
 	openPkt.AddShort(0)
-	openPkt.AddShort(ctx.NPC.Y)
+	openPkt.AddShort(anchorY)
 	openPkt.AddInt(7)
 	openPkt.AddShort(250)
 	if err := ctx.Session.SendPacket(openPkt); err != nil {

@@ -156,8 +156,37 @@ func BattleSkillPacket(rec Record) *protocol.Packet {
 	return pkt
 }
 
-// AssistListPacket 构造辅助招式选择列表包（OpCode 1103 SubCmd 14）
-func AssistListPacket(records []Record) *protocol.Packet {
+// BuildPetBattleRecords 构建出战宠物默认战斗技能记录（写入客户端 ax.t）
+func BuildPetBattleRecords() []Record {
+	skills := config.DefaultPetSkills()
+	records := make([]Record, 0, len(skills))
+	for _, logic := range skills {
+		if logic == nil {
+			continue
+		}
+		// 客户端 as.java 置灰检查对末位 2/4 一律读取人物蓝量，宠物技能用末位 0 保留耗蓝文本同时避免人物空蓝导致变灰
+		cost := int32(0)
+		if logic.CostMP > 0 {
+			cost = logic.CostMP * 10
+		}
+		records = append(records, Record{
+			Name:         logic.Name,
+			ClientID:     logic.ClientID,
+			Level:        10,
+			IconID:       config.PetSkillIconID(logic.ClientID),
+			ResourceType: 0,
+			Cost:         cost,
+			Category:     6,
+			Kind:         11,
+			AutoCast:     false,
+			Group:        1,
+		})
+	}
+	return records
+}
+
+// PetSkillListPacket 构造宠物战斗技能列表包（OpCode 1103 SubCmd 14，写入客户端 ax.t）
+func PetSkillListPacket(records []Record) *protocol.Packet {
 	pkt := protocol.NewPacket(protocol.OpSkillPacket)
 	pkt.AddByte(14)
 	pkt.AddByte(int8(len(records)))
@@ -165,6 +194,11 @@ func AssistListPacket(records []Record) *protocol.Packet {
 		appendSkillRecord(pkt, rec)
 	}
 	return pkt
+}
+
+// AssistListPacket 保留兼容别名，构造 OpCode 1103 SubCmd 14 列表包
+func AssistListPacket(records []Record) *protocol.Packet {
+	return PetSkillListPacket(records)
 }
 
 // AutoToggleAckPacket 构造自动施放开关回执封包（OpCode 1103 SubCmd 12）

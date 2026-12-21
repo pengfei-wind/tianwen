@@ -1055,6 +1055,58 @@ func (p *Player) RemoveBagItem(instanceID int64) (*Item, int16, error) {
 	return nil, 0, fmt.Errorf("随身背包中未找到该物品")
 }
 
+func removeInventoryItemCount(inv *Inventory, instanceID int64, count int32, notFoundMsg string) (*Item, *Item, int16, error) {
+	if inv == nil {
+		return nil, nil, 0, fmt.Errorf("%s", notFoundMsg)
+	}
+	if instanceID <= 0 {
+		return nil, nil, 0, fmt.Errorf("%s", notFoundMsg)
+	}
+	if count <= 0 {
+		return nil, nil, 0, fmt.Errorf("扣除数量必须大于 0")
+	}
+
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
+
+	for slot, it := range inv.Slots {
+		if it == nil || (it.InstanceID != instanceID && int32(it.InstanceID) != int32(instanceID)) {
+			continue
+		}
+		avail := it.Count
+		if avail <= 0 {
+			avail = 1
+		}
+		if count > avail {
+			return nil, nil, 0, fmt.Errorf("物品数量不足（当前 %d，需要 %d）", avail, count)
+		}
+		if count >= avail {
+			delete(inv.Slots, slot)
+			return it, nil, slot, nil
+		}
+		detached := cloneItemForSplit(it, NextItemInstanceID(), count)
+		it.Count = avail - count
+		return detached, it, slot, nil
+	}
+	return nil, nil, 0, fmt.Errorf("%s", notFoundMsg)
+}
+
+// RemoveBagItemCount 按实例 ID 从随身背包扣除指定数量，全部扣除时返回 nil remaining
+func (p *Player) RemoveBagItemCount(instanceID int64, count int32) (*Item, *Item, int16, error) {
+	if p == nil || p.Bag == nil {
+		return nil, nil, 0, fmt.Errorf("角色背包系统未就绪")
+	}
+	return removeInventoryItemCount(p.Bag, instanceID, count, "随身背包中未找到该物品")
+}
+
+// RemoveMaterialBagItemCount 按实例 ID 从材料背包扣除指定数量，全部扣除时返回 nil remaining
+func (p *Player) RemoveMaterialBagItemCount(instanceID int64, count int32) (*Item, *Item, int16, error) {
+	if p == nil || p.MaterialBag == nil {
+		return nil, nil, 0, fmt.Errorf("材料背包尚未就绪")
+	}
+	return removeInventoryItemCount(p.MaterialBag, instanceID, count, "材料背包中未找到该物品")
+}
+
 // RemoveMaterialBagItem 按实例 ID 从材料背包移除物品
 func (p *Player) RemoveMaterialBagItem(instanceID int64) (*Item, int16, error) {
 	if p == nil || p.MaterialBag == nil {

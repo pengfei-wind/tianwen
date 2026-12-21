@@ -98,7 +98,7 @@ var builtinShortcutMeta = map[int32]shortcutMeta{
 	6:  {name: "地图", extra: 0},
 	7:  {name: "画质", extra: 0},
 	8:  {name: "搜索", extra: 15},
-	9:  {name: "好友", extra: 0},
+	9:  {name: "好友", extra: 12},
 	10: {name: "聊天", extra: 21},
 	11: {name: "选择对象", extra: 0},
 	12: {name: "左", extra: 0},

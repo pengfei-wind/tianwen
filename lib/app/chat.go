@@ -26,7 +26,8 @@ const (
 	chatChannelFamily        int16 = 2006 // 家族频道
 	chatChannelFamilyAlt     int16 = 2022 // 家族兼容频道
 	chatChannelFamilyWhisper int16 = 2009 // 家族密语频道
-	chatChannelHelp          int16 = 2010 // 问答求助频道
+	chatChannelHelp          int16 = 2010 // 问答求助与原生千里传音频道（[传]）
+	chatChannelPlayerTrumpet int16 = 2010 // 玩家千里传音（原生 Form 151 上行，世界/综合显示为 [传] 并顶部滚屏）
 	chatChannelTrumpet       int16 = 2011 // 千里传音（顶部滚动条 + [传]频道）
 	chatChannelNotice        int16 = 2023 // 系统公告频道
 	chatChannelMarquee       int16 = 2024 // 纯顶部滚动条公告
@@ -95,7 +96,7 @@ func (s *GameSession) handleChatPacket(pkt *protocol.Packet) {
 		s.SendSystemNotice("您所输入的字符超过了当前规定的字符上限,请重新输入")
 		return
 	}
-	if accountStatus == accountStatusMuted || playerStatus == accountStatusMuted {
+	if channel != chatChannelPlayerTrumpet && (accountStatus == accountStatusMuted || playerStatus == accountStatusMuted) {
 		s.SendSystemNotice("你已被禁言")
 		return
 	}
@@ -111,7 +112,9 @@ func (s *GameSession) handleChatPacket(pkt *protocol.Packet) {
 		s.broadcastGeneralChat(senderID, senderName, senderVip, mapID, targetName, message)
 	case chatChannelTeam:
 		s.broadcastTeamChat(senderID, senderName, senderVip, teamID, targetName, message)
-	case chatChannelGuild, chatChannelFamily, chatChannelFamilyAlt, chatChannelHelp:
+	case chatChannelPlayerTrumpet:
+		s.handlePlayerTrumpetChat(message)
+	case chatChannelGuild, chatChannelFamily, chatChannelFamilyAlt:
 		s.SendSystemNotice("该频道尚未开放。")
 	default:
 		s.broadcastGeneralChat(senderID, senderName, senderVip, mapID, targetName, message)
@@ -319,14 +322,6 @@ func formatAnnouncementChatText(msg string) string {
 	return "*6" + msg
 }
 
-func formatPrefixedAnnouncementText(prefix, msg string) string {
-	label := strings.TrimSpace(prefix)
-	if label == "" || strings.EqualFold(label, "GM") {
-		label = "系统"
-	}
-	return fmt.Sprintf("*6[%s]：%s", label, msg)
-}
-
 // NormalizeAnnouncementMode 校验并规范化公告下发方式，空值默认为 trumpet
 func NormalizeAnnouncementMode(mode string) (string, bool) {
 	m := strings.ToLower(strings.TrimSpace(mode))
@@ -341,7 +336,14 @@ func NormalizeAnnouncementMode(mode string) (string, bool) {
 	}
 }
 
-// SendPlayerTrumpetNotice 通过顶部滚动条（2024）与综合频道（2000）发送带官方 VIP 图标的千里传音
+func formatTrumpetChatText(msg string) string {
+	if len(msg) >= 2 && msg[0] == '*' && msg[1] >= '0' && msg[1] <= '9' {
+		return msg
+	}
+	return "*0" + msg
+}
+
+// SendPlayerTrumpetNotice 通过频道 2010 发送带 VIP 图标、颜色与表情的玩家千里传音（[传]）
 func (s *GameSession) SendPlayerTrumpetNotice(sender string, vipLevel int8, msg string) {
 	if s == nil || msg == "" || s.isClosed() {
 		return
@@ -351,17 +353,19 @@ func (s *GameSession) SendPlayerTrumpetNotice(sender string, vipLevel int8, msg 
 		label = "系统"
 	}
 	vip := ClampVipLevel(vipLevel)
-	marqueeText := formatPrefixedAnnouncementText(label, msg)
-	if vip > 0 {
-		marqueeText = fmt.Sprintf("#(%d,0) *6%s：%s", 200+int(vip)-1, label, msg)
-	}
-	_ = s.SendPacket(newChatPacket(chatChannelMarquee, "", "", marqueeText, vip))
-	_ = s.SendPacket(newChatPacket(chatChannelGeneral, label, "", formatAnnouncementChatText(msg), vip))
+	_ = s.SendPacket(newChatPacket(chatChannelPlayerTrumpet, label, "", formatTrumpetChatText(msg), vip))
 }
 
-// SendTrumpetNotice 通过顶部滚动条（2024）与综合频道（2000）发送带前缀的系统传音，避免客户端 2011 硬编码 GM 前缀
+// SendTrumpetNotice 复用玩家千里传音逻辑（频道 2010），与顶部滚动（2024）和屏幕飘字（2023）彻底分离
 func (s *GameSession) SendTrumpetNotice(sender, msg string) {
-	s.SendPlayerTrumpetNotice(sender, 0, msg)
+	if s == nil || msg == "" || s.isClosed() {
+		return
+	}
+	label := strings.TrimSpace(sender)
+	if label == "" || strings.EqualFold(label, "GM") || label == "系统" {
+		label = "系统服务"
+	}
+	s.SendPlayerTrumpetNotice(label, 0, msg)
 }
 
 // SendMarqueeNotice 通过频道 2024 发送纯顶部滚动条公告
@@ -386,14 +390,14 @@ func (s *GameSession) SendConfiguredNotice(message, mode string) {
 	case "marquee":
 		s.SendMarqueeNotice(msg)
 	case "both":
-		s.SendTrumpetNotice("系统", msg)
+		s.SendTrumpetNotice("系统服务", msg)
 		s.SendFloatingNotice(msg)
 	case "floating":
 		s.SendFloatingNotice(msg)
 	case "system":
 		s.SendPrivateSystemNotice("", msg)
 	default:
-		s.SendTrumpetNotice("系统", msg)
+		s.SendTrumpetNotice("系统服务", msg)
 	}
 }
 

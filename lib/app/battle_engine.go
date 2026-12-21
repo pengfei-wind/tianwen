@@ -8,9 +8,10 @@ import (
 )
 
 var (
-	battleTimerCfgMu    sync.RWMutex
-	battleAckTimeout    = 10 * time.Second
-	autoBattleTurnDelay = 500 * time.Millisecond
+	battleTimerCfgMu        sync.RWMutex
+	battleAckTimeout        = 10 * time.Second
+	autoBattleTurnDelay     = 500 * time.Millisecond
+	battleManualTurnTimeout = 30 * time.Second
 )
 
 func getBattleAckTimeout() time.Duration {
@@ -31,6 +32,31 @@ func getAutoBattleTurnDelay() time.Duration {
 		return 500 * time.Millisecond
 	}
 	return d
+}
+
+func getBattleManualTurnTimeout() time.Duration {
+	battleTimerCfgMu.RLock()
+	d := battleManualTurnTimeout
+	battleTimerCfgMu.RUnlock()
+	if d <= 0 {
+		return 30 * time.Second
+	}
+	return d
+}
+
+// SetBattleManualTurnTimeoutForTest 调整手动回合超时自动攻击时限并返回恢复函数（测试用）
+func SetBattleManualTurnTimeoutForTest(d time.Duration) func() {
+	battleTimerCfgMu.Lock()
+	prev := battleManualTurnTimeout
+	if d > 0 {
+		battleManualTurnTimeout = d
+	}
+	battleTimerCfgMu.Unlock()
+	return func() {
+		battleTimerCfgMu.Lock()
+		battleManualTurnTimeout = prev
+		battleTimerCfgMu.Unlock()
+	}
 }
 
 // SetAutoBattleTurnDelayForTest 调整自动战斗回合延迟并返回恢复函数（测试用）
@@ -61,11 +87,15 @@ func (c *battleAckController) stopLocked() {
 }
 
 func (c *battleAckController) scheduleLocked(canSchedule bool, onTimeout func()) {
-	if c == nil || !canSchedule || onTimeout == nil {
+	c.scheduleAfterLocked(canSchedule, getBattleAckTimeout(), onTimeout)
+}
+
+func (c *battleAckController) scheduleAfterLocked(canSchedule bool, delay time.Duration, onTimeout func()) {
+	if c == nil || !canSchedule || delay <= 0 || onTimeout == nil {
 		return
 	}
 	c.stopLocked()
-	c.timer = time.AfterFunc(getBattleAckTimeout(), onTimeout)
+	c.timer = time.AfterFunc(delay, onTimeout)
 }
 
 // battleFighterSnapshot 统一参战角色的初始外观与基础属性快照
@@ -78,13 +108,14 @@ type battleFighterSnapshot struct {
 	maxHP       int32
 	maxMP       int32
 	maxSP       int16
+	position    int16
 	speed       int16
 	curseResist int16
 	baseStats   battleCombatantStats
 	pet         *battlePetCombatant
 }
 
-func captureBattleFighterSnapshot(p *Player, camp, position int16, isSpar bool) battleFighterSnapshot {
+func captureBattleFighterSnapshot(p *Player, camp, slot int16, isSpar bool) battleFighterSnapshot {
 	p.RecalculateStats()
 	modelID := p.SpriteID
 	if modelID <= 0 {
@@ -101,6 +132,7 @@ func captureBattleFighterSnapshot(p *Player, camp, position int16, isSpar bool) 
 	if !isSpar && speed <= 0 {
 		speed = 100
 	}
+	playerPos, _ := resolvePlayerAndPetBattlePositions(p, slot)
 	return battleFighterSnapshot{
 		name:        name,
 		sectID:      p.SectID,
@@ -110,10 +142,11 @@ func captureBattleFighterSnapshot(p *Player, camp, position int16, isSpar bool) 
 		maxHP:       p.TotalStats.MaxHP,
 		maxMP:       p.TotalStats.MaxMP,
 		maxSP:       resolvePlayerMaxSP(p),
+		position:    playerPos,
 		speed:       speed,
 		curseResist: p.TotalStats.CurseResist,
 		baseStats:   capturePlayerCombatantStats(p, p.CharID),
-		pet:         newBattlePetCombatantFromPlayer(p, camp, position, isSpar),
+		pet:         newBattlePetCombatantFromPlayer(p, camp, slot, isSpar),
 	}
 }
 

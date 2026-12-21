@@ -19,11 +19,11 @@ const (
 	// MailMaxInboxCount 单个角色信箱最大容纳信件数量
 	MailMaxInboxCount   = 50
 	MailMaxTitleRunes   = 24
-	MailMaxContentRunes = 100
+	MailMaxContentRunes = 80
 	MailExpireDays      = 30
 
-	mailSendSubViewCompose int8 = 0
-	mailSendSubViewAttach  int8 = 1
+	mailSendSubViewCompose    int8 = 0
+	mailSendSubViewRecipients int8 = 1
 
 	mailInboxSubViewList   int8 = 0
 	mailInboxSubViewDetail int8 = 1
@@ -31,21 +31,41 @@ const (
 	mailAttachNone     = storage.MailAttachNone
 	mailAttachBag      = storage.MailAttachBag
 	mailAttachMaterial = storage.MailAttachMaterial
-
-	mailAttachTabBag      int8 = 0
-	mailAttachTabMaterial int8 = 1
 )
 
-// mailSendPanelState 发信窗体（Form 235）草稿与附件选中状态
-type mailSendPanelState struct {
-	pageOpen      bool
-	subView       int8
-	bagTab        int8
-	draftInputs   [4]string // 收件人、主题、正文、银两
+type mailSendRequest struct {
+	toName        string
+	title         string
+	content       string
+	silverRaw     string
 	attachBagKind int8
 	attachItemID  int64
-	attachName    string
 	attachCount   int32
+}
+
+type mailSendConfirmState struct {
+	active bool
+	req    mailSendRequest
+}
+
+// mailSendPanelState 发信窗体（Form 235）草稿、附件、好友收件人列表与数量弹窗状态
+type mailSendPanelState struct {
+	pageOpen       bool
+	subView        int8
+	draftInputs    [4]string // 收件人、主题、正文、银两
+	attachBagKind  int8
+	attachItemID   int64
+	attachName     string
+	attachCount    int32
+	recipPage      int
+	recipPageNames []string
+	qtyOpen        bool
+	qtyBagKind     int8
+	qtyItemID      int64
+	qtyItemName    string
+	qtyMaxCount    int32
+	qtyInputText   string
+	pendingConfirm mailSendConfirmState
 }
 
 func (st *mailSendPanelState) clearAttachment() {
@@ -55,9 +75,24 @@ func (st *mailSendPanelState) clearAttachment() {
 	st.attachCount = 0
 }
 
+func (st *mailSendPanelState) clearQtyState() {
+	st.qtyOpen = false
+	st.qtyBagKind = mailAttachNone
+	st.qtyItemID = 0
+	st.qtyItemName = ""
+	st.qtyMaxCount = 0
+	st.qtyInputText = ""
+}
+
+func (st *mailSendPanelState) clearPendingConfirm() {
+	st.pendingConfirm = mailSendConfirmState{}
+}
+
 func (st *mailSendPanelState) close() {
 	st.pageOpen = false
 	st.subView = mailSendSubViewCompose
+	st.clearQtyState()
+	st.clearPendingConfirm()
 }
 
 func (st *mailSendPanelState) reset() {
@@ -112,15 +147,11 @@ func formatMailRemainDays(createdAt int64) string {
 	return fmt.Sprintf("%d天", remain)
 }
 
-func resolveMailAttachmentClientProto(m *storage.MailRecord) (int32, bool) {
-	if m == nil || m.AttachmentType == mailAttachNone || len(m.AttachmentData) == 0 {
+func resolveItemClientProto(item *Item, isMaterial bool) (int32, bool) {
+	if item == nil {
 		return 0, false
 	}
-	var item Item
-	if err := json.Unmarshal(m.AttachmentData, &item); err != nil {
-		return 0, false
-	}
-	if m.AttachmentType == mailAttachMaterial {
+	if isMaterial {
 		return item.TemplateID, item.TemplateID != 0
 	}
 	cProto := item.TemplateID
@@ -131,6 +162,17 @@ func resolveMailAttachmentClientProto(m *storage.MailRecord) (int32, bool) {
 		cProto = config.NormalizeItemTemplateID(item.TemplateID)
 	}
 	return cProto, cProto != 0
+}
+
+func resolveMailAttachmentClientProto(m *storage.MailRecord) (int32, bool) {
+	if m == nil || m.AttachmentType == mailAttachNone || len(m.AttachmentData) == 0 {
+		return 0, false
+	}
+	var item Item
+	if err := json.Unmarshal(m.AttachmentData, &item); err != nil {
+		return 0, false
+	}
+	return resolveItemClientProto(&item, m.AttachmentType == mailAttachMaterial)
 }
 
 func formatMailClaimAllItemLabel(m *storage.MailRecord) string {
@@ -221,18 +263,15 @@ func formatMailAttachmentSummary(m *storage.MailRecord) string {
 	return strings.Join(parts, " + ")
 }
 
-func formatMailDraftAttachLabel(st *mailSendPanelState) string {
-	if st == nil || st.attachBagKind == mailAttachNone || st.attachItemID == 0 {
-		return "附件：无"
+func formatMailSendConfirmSummary(attachName string, silver int64) string {
+	name := sanitizeMailLabelText(attachName)
+	if name != "" && silver > 0 {
+		return fmt.Sprintf("%s、%d银两", name, silver)
 	}
-	name := sanitizeMailLabelText(st.attachName)
-	if name == "" {
-		name = "物品"
+	if name != "" {
+		return name
 	}
-	if st.attachCount > 1 {
-		return fmt.Sprintf("附件：【%s】x%d", name, st.attachCount)
-	}
-	return fmt.Sprintf("附件：【%s】", name)
+	return fmt.Sprintf("%d银两", silver)
 }
 
 func formatMailReplyTitle(orig string) string {
@@ -397,6 +436,9 @@ func (s *GameSession) OpenMailSendPanel(prefillTo, prefillTitle string) {
 }
 
 func (s *GameSession) closeMailSendPanel() {
+	if s.mailSendUI.qtyOpen {
+		s.sendUIFormClose(ui.MailQtyFormID)
+	}
 	s.mailSendUI.close()
 	s.sendUIFormClose(ui.MailSendFormID)
 }
@@ -406,154 +448,235 @@ func (s *GameSession) renderMailSendComposeForm() {
 		return
 	}
 	s.mailSendUI.subView = mailSendSubViewCompose
-	s.sendUIFormOpen(ui.MailSendFormID, "235.ui", ui.BuildMailSendUI())
+	s.sendUIFormOpen(ui.MailSendFormID, "235.ui", ui.BuildMailSendUI(), ui.MailSendBagPopupMenuSpec)
 	_ = s.SendPacket(ui.MailSendStyleFlagsPacket())
 	s.refreshMailSendComposeInPlace()
+}
+
+func (s *GameSession) formatMailSendAttachSlotCells() (string, string) {
+	trigger := ui.MailSendAttachPickTrigger
+	emptyIcon := fmt.Sprintf("$%d@%d@0", ui.MailAttachEmptyIconID, trigger)
+	emptyName := fmt.Sprintf("9点击放入道具@%d@0", trigger)
+	if s.player == nil || s.mailSendUI.attachBagKind == mailAttachNone || s.mailSendUI.attachItemID <= 0 {
+		return emptyIcon, emptyName
+	}
+
+	isMat := s.mailSendUI.attachBagKind == mailAttachMaterial
+	var item *Item
+	var ok bool
+	if isMat {
+		item, _, ok = s.player.FindMaterialBagItem(s.mailSendUI.attachItemID)
+	} else {
+		item, _, ok = s.player.FindBagItem(s.mailSendUI.attachItemID)
+	}
+	if !ok || item == nil || item.IsBind {
+		s.mailSendUI.clearAttachment()
+		return emptyIcon, emptyName
+	}
+
+	avail := item.Count
+	if avail <= 0 {
+		avail = 1
+	}
+	cnt := s.mailSendUI.attachCount
+	if cnt <= 0 {
+		cnt = 1
+	}
+	if cnt > avail {
+		cnt = avail
+	}
+	s.mailSendUI.attachName = item.Name
+	s.mailSendUI.attachCount = cnt
+
+	cProto, hasProto := resolveItemClientProto(item, isMat)
+	var iconCell string
+	if !hasProto {
+		iconCell = emptyIcon
+	} else if cnt > 1 {
+		iconCell = fmt.Sprintf("#%d@%d@%d@0", uint32(cProto), cnt, trigger)
+	} else {
+		iconCell = fmt.Sprintf("#%d@0@%d@0", uint32(cProto), trigger)
+	}
+	nameCell := fmt.Sprintf("9%s@%d@0", sanitizeMailLabelText(item.Name), trigger)
+	return iconCell, nameCell
+}
+
+func (s *GameSession) refreshMailSendAttachSlotInPlace() {
+	if s.player == nil {
+		return
+	}
+	iconCell, nameCell := s.formatMailSendAttachSlotCells()
+	s.sendUIText(ui.MailSendAttachSlotTable, iconCell+"_@"+nameCell)
 }
 
 func (s *GameSession) refreshMailSendComposeInPlace() {
 	if s.player == nil {
 		return
 	}
-	s.player.mu.RLock()
-	silver := s.player.Wealth.SilverCoins
-	s.player.mu.RUnlock()
-
-	pkt := protocol.NewPacket(protocol.OpUITextInjector)
-	pkt.AddByte(0)
-	pkt.AddInt(ui.MailSendFormBase)
-	pkt.AddShort(1)
-	pkt.AddString("飞鸽传书_@确定_@返回")
-
-	pkt.AddInt(ui.MailSendToLabel)
-	pkt.AddShort(1)
-	pkt.AddString("9收件人")
-
-	pkt.AddInt(ui.MailSendToInput)
-	pkt.AddShort(1)
-	pkt.AddString(s.mailSendUI.draftInputs[0])
-
-	pkt.AddInt(ui.MailSendTitleLabel)
-	pkt.AddShort(1)
-	pkt.AddString("9主题")
-
-	pkt.AddInt(ui.MailSendTitleInput)
-	pkt.AddShort(1)
-	pkt.AddString(s.mailSendUI.draftInputs[1])
-
-	pkt.AddInt(ui.MailSendContentLabel)
-	pkt.AddShort(1)
-	pkt.AddString("9正文")
-
-	pkt.AddInt(ui.MailSendContentInput)
-	pkt.AddShort(1)
-	pkt.AddString(s.mailSendUI.draftInputs[2])
-
-	pkt.AddInt(ui.MailSendSilverLabel)
-	pkt.AddShort(1)
-	pkt.AddString("9银两")
-
-	pkt.AddInt(ui.MailSendSilverInput)
-	pkt.AddShort(1)
-	pkt.AddString(s.mailSendUI.draftInputs[3])
-
-	pkt.AddInt(ui.MailSendWealthLabel)
-	pkt.AddShort(1)
-	pkt.AddString(fmt.Sprintf("9随身银两：%d", silver))
-
-	pkt.AddInt(ui.MailSendAttachLabel)
-	pkt.AddShort(1)
-	pkt.AddString("3" + formatMailDraftAttachLabel(&s.mailSendUI))
-
-	pkt.AddInt(ui.MailSendHintLabel)
-	pkt.AddShort(1)
-	pkt.AddString("0绑定物品不可作为附件寄送")
-
-	pkt.AddInt(ui.MailSendActionTable)
-	pkt.AddShort(1)
-	pkt.AddString("9发送邮件@21@1_@9添加附件@21@2_@9清除附件@21@3_@9清空重填@21@4")
-
+	iconCell, nameCell := s.formatMailSendAttachSlotCells()
+	pkt := ui.NewTextBatch().
+		Add(ui.MailSendFormBase, "发送邮件_@操作_@返回").
+		Add(ui.MailSendToLabel, "9收件人").
+		Add(ui.MailSendToInput, s.mailSendUI.draftInputs[0]).
+		Add(ui.MailSendRecipTable, "9收件人列表@21@5").
+		Add(ui.MailSendTitleLabel, "9主  题").
+		Add(ui.MailSendTitleInput, s.mailSendUI.draftInputs[1]).
+		Add(ui.MailSendContentInput, s.mailSendUI.draftInputs[2]).
+		Add(ui.MailSendAttachPromptLabel, "9请选择需要邮寄的物品").
+		Add(ui.MailSendAttachSlotTable, iconCell+"_@"+nameCell).
+		Add(ui.MailSendClearTable, "9清除@21@3").
+		Add(ui.MailSendSilverIcon, fmt.Sprintf("$%d", ui.MailSilverIconID)).
+		Add(ui.MailSendSilverInput, s.mailSendUI.draftInputs[3]).
+		Add(ui.MailSendActionTable, "9发送@21@1").
+		Packet()
 	_ = s.SendPacket(pkt)
 }
 
-func (s *GameSession) currentMailAttachBagRows() int {
-	if s.mailSendUI.bagTab == mailAttachTabMaterial {
-		return equipCraftMaterialBagRowCount(s.player)
-	}
-	return forgeBagRowCount(s.player)
+type mailFriendEntry struct {
+	name     string
+	level    int8
+	intimacy int32
 }
 
-func (s *GameSession) renderMailAttachBagForm() {
+func (s *GameSession) collectMailFriendEntries() []mailFriendEntry {
 	if s.player == nil {
-		return
+		return nil
 	}
-	s.mailSendUI.subView = mailSendSubViewAttach
-	uiBytes := ui.BuildMailAttachBagUI(s.currentMailAttachBagRows())
-	s.sendUIFormOpen(ui.MailSendFormID, "235.ui", uiBytes, ui.MailAttachPopupMenuSpec)
-	_ = s.SendPacket(ui.MailAttachStyleFlagsPacket())
-	s.refreshMailAttachBagInPlace()
-}
+	s.player.mu.RLock()
+	friendIDs := make([]int32, len(s.player.Social.Friends))
+	copy(friendIDs, s.player.Social.Friends)
+	s.player.mu.RUnlock()
 
-func (s *GameSession) refreshMailAttachBagInPlace() {
-	if s.player == nil {
-		return
-	}
-	s.sendUIText(ui.MailSendFormBase, "选择附件_@_@返回")
-	s.sendUIText(ui.MailAttachHintLabel, "9选择非绑定物品作为附件")
-	s.sendUIText(ui.MailAttachBtnBack, "9返回写信")
-
-	if s.mailSendUI.bagTab == mailAttachTabMaterial {
-		s.sendUIText(ui.MailAttachTabBag, "0背包")
-		s.sendUIText(ui.MailAttachTabMat, "3材料")
-		grid := s.buildEquipCraftMaterialBagCells()
-		cells := make([]string, len(grid))
-		for i, it := range grid {
-			if it == nil {
-				cells[i] = "&"
-				continue
-			}
-			badge := int32(0)
-			if it.Count > 1 {
-				badge = it.Count
-			}
-			cells[i] = fmt.Sprintf("#%d@%d@0@%d", uint32(it.TemplateID), badge, it.InstanceID)
-		}
-		s.sendUIText(ui.MailAttachBagTable, strings.Join(cells, "_@"))
-		return
-	}
-
-	s.sendUIText(ui.MailAttachTabBag, "3背包")
-	s.sendUIText(ui.MailAttachTabMat, "0材料")
-	grid := s.buildForgeBagGridCells()
-	cells := make([]string, len(grid))
-	for i, it := range grid {
-		if it == nil {
-			cells[i] = "&"
+	entries := make([]mailFriendEntry, 0, len(friendIDs))
+	seen := make(map[int32]bool, len(friendIDs))
+	for _, cid := range friendIDs {
+		if cid <= 0 || seen[cid] {
 			continue
 		}
-		cProto := it.TemplateID
-		if it.Type == ItemTypeEquip || it.Slot != EquipSlotNone {
-			it.SyncMetaFromTemplate()
-			cProto = config.ClientPrototypeID(it.TemplateID, it.Quality)
-		} else if !config.IsCraftedFeatherTemplateID(it.TemplateID) && !config.IsFeatherTemplateID(it.TemplateID) {
-			cProto = config.NormalizeItemTemplateID(it.TemplateID)
+		seen[cid] = true
+		intimacy := s.player.GetFriendIntimacy(cid)
+		if online, ok := OnlinePlayers.FindPlayerByCharID(cid); ok && online != nil {
+			online.mu.RLock()
+			name, lvl := online.Name, online.Level
+			online.mu.RUnlock()
+			if name != "" {
+				entries = append(entries, mailFriendEntry{name: name, level: lvl, intimacy: intimacy})
+			}
+			continue
 		}
-		badge := int32(0)
-		if it.Count > 1 {
-			badge = it.Count
+		if GlobalStore != nil {
+			if rec, err := GlobalStore.GetCharacter(cid); err == nil && rec != nil && rec.Name != "" {
+				entries = append(entries, mailFriendEntry{name: rec.Name, level: rec.Level, intimacy: intimacy})
+			}
 		}
-		cells[i] = fmt.Sprintf("#%d@%d@0@%d", uint32(cProto), badge, it.InstanceID)
 	}
-	s.sendUIText(ui.MailAttachBagTable, strings.Join(cells, "_@"))
+	return entries
+}
+
+func (s *GameSession) renderMailRecipientListForm() {
+	if s.player == nil {
+		return
+	}
+	entries := s.collectMailFriendEntries()
+	totalPages := 1
+	if len(entries) > 0 {
+		totalPages = (len(entries) + ui.MailRecipPageSize - 1) / ui.MailRecipPageSize
+	}
+	if s.mailSendUI.recipPage < 0 {
+		s.mailSendUI.recipPage = 0
+	}
+	if s.mailSendUI.recipPage >= totalPages {
+		s.mailSendUI.recipPage = totalPages - 1
+	}
+
+	start := s.mailSendUI.recipPage * ui.MailRecipPageSize
+	end := start + ui.MailRecipPageSize
+	if end > len(entries) {
+		end = len(entries)
+	}
+	var pageEntries []mailFriendEntry
+	if start < len(entries) {
+		pageEntries = entries[start:end]
+	}
+
+	s.mailSendUI.subView = mailSendSubViewRecipients
+	s.mailSendUI.recipPageNames = make([]string, len(pageEntries))
+	for i, e := range pageEntries {
+		s.mailSendUI.recipPageNames[i] = e.name
+	}
+
+	s.sendUIFormOpen(ui.MailSendFormID, "235.ui", ui.BuildMailRecipientListUI(len(pageEntries)))
+	_ = s.SendPacket(ui.MailRecipientListStyleFlagsPacket(len(pageEntries) > 0))
+
+	batch := ui.NewTextBatch().
+		Add(ui.MailSendFormBase, fmt.Sprintf("收件人_@操作_@返回_@%d/%d", s.mailSendUI.recipPage+1, totalPages)).
+		Add(ui.MailRecipColName, "9姓名").
+		Add(ui.MailRecipColLevel, "9等级").
+		Add(ui.MailRecipColFriend, "9好友度")
+
+	if len(pageEntries) > 0 {
+		cells := make([]string, 0, len(pageEntries)*3)
+		for i, e := range pageEntries {
+			tag := ui.MailRecipRowClickBase + i
+			cells = append(cells,
+				fmt.Sprintf("9%s@%d@0", sanitizeMailLabelText(e.name), tag),
+				fmt.Sprintf("9%d@%d@0", e.level, tag),
+				fmt.Sprintf("9%d@%d@0", e.intimacy, tag),
+			)
+		}
+		batch.Add(ui.MailRecipListTable, strings.Join(cells, "_@"))
+	} else {
+		batch.Add(ui.MailRecipEmptyLabel, "0暂无好友")
+	}
+	_ = s.SendPacket(batch.Packet())
+}
+
+func (s *GameSession) openMailQtyModal(item *Item, bagKind int8, maxCount int32) {
+	if s.player == nil || item == nil {
+		return
+	}
+	s.mailSendUI.qtyOpen = true
+	s.mailSendUI.qtyBagKind = bagKind
+	s.mailSendUI.qtyItemID = item.InstanceID
+	s.mailSendUI.qtyItemName = item.Name
+	s.mailSendUI.qtyMaxCount = maxCount
+	s.mailSendUI.qtyInputText = ""
+
+	s.sendUIFormOpen(ui.MailQtyFormID, "238.ui", ui.BuildMailQtyUI())
+	_ = s.SendPacket(ui.MailQtyStyleFlagsPacket())
+
+	// 动作表格必须放在最后一项注入，客户端才会按它底部坐标计算悬浮弹窗高度
+	pkt := ui.NewTextBatch().
+		Add(ui.MailQtyTitleLabel, "9请输入数量").
+		Add(ui.MailQtyInput, "").
+		Add(ui.MailQtyActionTable, "9确认@21@1_@&_@9返回@21@2").
+		Packet()
+	_ = s.SendPacket(pkt)
+}
+
+func (s *GameSession) closeMailQtyModal() {
+	s.mailSendUI.clearQtyState()
+	s.sendUIFormClose(ui.MailQtyFormID)
 }
 
 func (s *GameSession) handleMailSendTextBatch(pkt *protocol.Packet) {
-	if !s.mailSendUI.pageOpen || s.mailSendUI.subView != mailSendSubViewCompose || len(pkt.Elements) < 3 {
+	if len(pkt.Elements) < 3 {
 		return
 	}
 	batchIdx, okBatch := pkt.GetInteger(1)
 	count, okCount := pkt.GetInteger(2)
 	if !okBatch || !okCount || batchIdx < 0 || count < 0 {
+		return
+	}
+	if s.mailSendUI.qtyOpen {
+		if batchIdx == 0 && count >= 1 {
+			if val, ok := pkt.GetString(3); ok {
+				s.mailSendUI.qtyInputText = val
+			}
+		}
+		return
+	}
+	if !s.mailSendUI.pageOpen || s.mailSendUI.subView != mailSendSubViewCompose {
 		return
 	}
 	for i := int64(0); i < count; i++ {
@@ -568,55 +691,150 @@ func (s *GameSession) handleMailSendTextBatch(pkt *protocol.Packet) {
 }
 
 func extractMailSendAction(pkt *protocol.Packet, extra int32) int32 {
-	if extra >= ui.MailSendActionSubmit && extra <= ui.MailSendActionReset {
+	valid := func(a int32) bool {
+		return a == ui.MailSendActionSubmit || a == ui.MailSendActionClearAttach || a == ui.MailSendActionRecipList
+	}
+	if valid(extra) {
+		return extra
+	}
+	if len(pkt.Elements) >= 4 {
+		if eVal, ok := pkt.GetInteger(3); ok && valid(int32(eVal)) {
+			return int32(eVal)
+		}
+	}
+	return 0
+}
+
+func extractMailQtyAction(pkt *protocol.Packet, extra int32) int32 {
+	if extra == ui.MailQtyActionConfirm || extra == ui.MailQtyActionCancel {
 		return extra
 	}
 	if len(pkt.Elements) >= 4 {
 		if eVal, ok := pkt.GetInteger(3); ok {
 			a := int32(eVal)
-			if a >= ui.MailSendActionSubmit && a <= ui.MailSendActionReset {
+			if a == ui.MailQtyActionConfirm || a == ui.MailQtyActionCancel {
 				return a
 			}
 		}
 	}
 	if len(pkt.Elements) >= 9 {
 		if cellIdx, ok := pkt.GetInteger(8); ok {
-			if cellIdx >= 0 && cellIdx <= 3 {
-				return int32(cellIdx) + 1
+			if cellIdx == 0 {
+				return ui.MailQtyActionConfirm
+			}
+			if cellIdx == 1 || cellIdx == 2 {
+				return ui.MailQtyActionCancel
 			}
 		}
 	}
 	return 0
 }
 
-func (s *GameSession) handleMailSendUIForm(pkt *protocol.Packet, subCmd, resourceID, extra int32) {
-	if s.player == nil || subCmd != 2 {
+func extractMailRecipRow(pkt *protocol.Packet, extra int32) (int, bool) {
+	if extra >= ui.MailRecipRowClickBase && extra < ui.MailRecipRowClickBase+ui.MailRecipPageSize {
+		return int(extra - ui.MailRecipRowClickBase), true
+	}
+	if len(pkt.Elements) >= 4 {
+		if eVal, ok := pkt.GetInteger(3); ok && eVal >= 0 && eVal < ui.MailRecipPageSize {
+			return int(eVal), true
+		}
+	}
+	if len(pkt.Elements) >= 9 {
+		if cellIdx, ok := pkt.GetInteger(8); ok {
+			row := int(cellIdx) / 3
+			if row >= 0 && row < ui.MailRecipPageSize {
+				return row, true
+			}
+		}
+	}
+	return -1, false
+}
+
+func (s *GameSession) findMailAttachCandidate(instanceID int64, bagKind int8) (*Item, bool) {
+	if s.player == nil || instanceID <= 0 {
+		return nil, false
+	}
+	if bagKind == mailAttachMaterial {
+		it, _, ok := s.player.FindMaterialBagItem(instanceID)
+		return it, ok && it != nil
+	}
+	it, _, ok := s.player.FindBagItem(instanceID)
+	return it, ok && it != nil
+}
+
+func (s *GameSession) handleMailQtyUIForm(pkt *protocol.Packet, subCmd, resourceID, extra int32) {
+	if s.player == nil || subCmd != 2 || !s.mailSendUI.qtyOpen {
 		return
 	}
-	if !s.mailSendUI.pageOpen {
+	switch resourceID {
+	case ui.MailQtySoftRight, ui.SkillSoftRight:
+		s.closeMailQtyModal()
+	case ui.MailQtyActionTable:
+		switch extractMailQtyAction(pkt, extra) {
+		case ui.MailQtyActionCancel:
+			s.closeMailQtyModal()
+		case ui.MailQtyActionConfirm:
+			s.confirmMailQtySelection()
+		}
+	}
+}
+
+func (s *GameSession) confirmMailQtySelection() {
+	candidate, ok := s.findMailAttachCandidate(s.mailSendUI.qtyItemID, s.mailSendUI.qtyBagKind)
+	if !ok {
+		s.closeMailQtyModal()
+		s.SendFloatingNotice("所选物品已不在背包中")
+		return
+	}
+	if candidate.IsBind {
+		s.closeMailQtyModal()
+		s.SendFloatingNotice("绑定物品不可作为附件寄送")
+		return
+	}
+	maxCnt := candidate.Count
+	if maxCnt <= 0 {
+		maxCnt = 1
+	}
+
+	raw := strings.TrimSpace(s.mailSendUI.qtyInputText)
+	qty, err := strconv.Atoi(raw)
+	if err != nil || qty < 1 || int32(qty) > maxCnt {
+		s.SendFloatingNotice(fmt.Sprintf("请输入 1~%d 之间的数量", maxCnt))
 		return
 	}
 
-	if s.mailSendUI.subView == mailSendSubViewAttach {
+	s.mailSendUI.attachBagKind = s.mailSendUI.qtyBagKind
+	s.mailSendUI.attachItemID = candidate.InstanceID
+	s.mailSendUI.attachName = candidate.Name
+	s.mailSendUI.attachCount = int32(qty)
+	s.closeMailQtyModal()
+	s.sendUIFormClose(93)
+	s.refreshMailSendAttachSlotInPlace()
+}
+
+func (s *GameSession) handleMailSendUIForm(pkt *protocol.Packet, subCmd, resourceID, extra int32) {
+	if s.player == nil || subCmd != 2 || !s.mailSendUI.pageOpen {
+		return
+	}
+
+	if s.mailSendUI.subView == mailSendSubViewRecipients {
 		switch resourceID {
-		case ui.MailSendSoftRight, ui.MailAttachBtnBack, ui.SkillSoftRight:
+		case ui.MailSendSoftRight, ui.SkillSoftRight:
 			s.renderMailSendComposeForm()
-		case ui.MailAttachTabBag:
-			if s.mailSendUI.bagTab != mailAttachTabBag {
-				s.mailSendUI.bagTab = mailAttachTabBag
-				s.renderMailAttachBagForm()
-			} else {
-				s.refreshMailAttachBagInPlace()
+		case ui.MailSendPagePrev:
+			if s.mailSendUI.recipPage > 0 {
+				s.mailSendUI.recipPage--
 			}
-		case ui.MailAttachTabMat:
-			if s.mailSendUI.bagTab != mailAttachTabMaterial {
-				s.mailSendUI.bagTab = mailAttachTabMaterial
-				s.renderMailAttachBagForm()
-			} else {
-				s.refreshMailAttachBagInPlace()
+			s.renderMailRecipientListForm()
+		case ui.MailSendPageNext:
+			s.mailSendUI.recipPage++
+			s.renderMailRecipientListForm()
+		case ui.MailRecipListTable:
+			row, ok := extractMailRecipRow(pkt, extra)
+			if ok && row >= 0 && row < len(s.mailSendUI.recipPageNames) {
+				s.mailSendUI.draftInputs[0] = s.mailSendUI.recipPageNames[row]
+				s.renderMailSendComposeForm()
 			}
-		case ui.MailAttachBagTable:
-			s.handleMailAttachBagCellClick(pkt, extra)
 		}
 		return
 	}
@@ -624,60 +842,50 @@ func (s *GameSession) handleMailSendUIForm(pkt *protocol.Packet, subCmd, resourc
 	switch resourceID {
 	case ui.MailSendSoftRight, ui.SkillSoftRight:
 		s.closeMailSendPanel()
+	case ui.MailSendRecipTable:
+		s.mailSendUI.recipPage = 0
+		s.renderMailRecipientListForm()
+	case ui.MailSendClearTable:
+		s.mailSendUI.clearAttachment()
+		s.refreshMailSendAttachSlotInPlace()
+	case ui.MailSendAttachSlotTable:
+		s.handleMailSendAttachSlotPick(pkt)
 	case ui.MailSendActionTable:
 		switch extractMailSendAction(pkt, extra) {
 		case ui.MailSendActionSubmit:
-			s.submitMailSend()
-		case ui.MailSendActionPickAttach:
-			s.renderMailAttachBagForm()
+			s.requestMailSend()
 		case ui.MailSendActionClearAttach:
 			s.mailSendUI.clearAttachment()
-			s.refreshMailSendComposeInPlace()
-		case ui.MailSendActionReset:
-			s.mailSendUI.draftInputs = [4]string{}
-			s.mailSendUI.clearAttachment()
-			s.refreshMailSendComposeInPlace()
+			s.refreshMailSendAttachSlotInPlace()
+		case ui.MailSendActionRecipList:
+			s.mailSendUI.recipPage = 0
+			s.renderMailRecipientListForm()
 		}
 	}
 }
 
-func (s *GameSession) handleMailAttachBagCellClick(pkt *protocol.Packet, extra int32) {
-	isMatTab := s.mailSendUI.bagTab == mailAttachTabMaterial
-	var grid []*Item
-	if isMatTab {
-		grid = s.buildEquipCraftMaterialBagCells()
-	} else {
-		grid = s.buildForgeBagGridCells()
+func (s *GameSession) handleMailSendAttachSlotPick(pkt *protocol.Packet) {
+	var itemID int64
+	if len(pkt.Elements) >= 4 {
+		if idVal, ok := pkt.GetInteger(3); ok && idVal > 0 {
+			itemID = idVal
+		}
+	}
+	if itemID <= 0 {
+		return
 	}
 
 	var selected *Item
-	if len(pkt.Elements) >= 9 {
-		if cellVal, ok := pkt.GetInteger(8); ok {
-			idx := int(cellVal)
-			if idx >= 0 && idx < len(grid) {
-				selected = grid[idx]
-			}
-		}
-	}
-	if selected == nil && len(pkt.Elements) >= 4 {
-		if idVal, ok := pkt.GetInteger(3); ok && idVal > 0 {
-			if isMatTab {
-				if it, _, found := s.player.FindMaterialBagItem(idVal); found {
-					selected = it
-				}
-			} else {
-				if it, _, found := s.player.FindBagItem(idVal); found {
-					selected = it
-				}
-			}
-		}
-	}
-	if selected == nil && len(pkt.Elements) < 9 && extra >= 0 && int(extra) < len(grid) {
-		selected = grid[int(extra)]
+	var bagKind int8
+	if it, _, found := s.player.FindBagItem(itemID); found && it != nil {
+		selected = it
+		bagKind = mailAttachBag
+	} else if it, _, found := s.player.FindMaterialBagItem(itemID); found && it != nil {
+		selected = it
+		bagKind = mailAttachMaterial
 	}
 	if selected == nil {
-		s.SendFloatingNotice("该格子为空")
-		s.refreshMailAttachBagInPlace()
+		s.SendFloatingNotice("所选物品已不在背包中")
 		return
 	}
 
@@ -693,24 +901,22 @@ func (s *GameSession) handleMailAttachBagCellClick(pkt *protocol.Packet, extra i
 	case 1:
 		if selected.IsBind {
 			s.SendFloatingNotice("绑定物品不可作为附件寄送")
-			s.refreshMailAttachBagInPlace()
 			return
 		}
-		cnt := selected.Count
-		if cnt <= 0 {
-			cnt = 1
+		maxCnt := selected.Count
+		if maxCnt <= 0 {
+			maxCnt = 1
 		}
-		if isMatTab {
-			s.mailSendUI.attachBagKind = mailAttachMaterial
-		} else {
-			s.mailSendUI.attachBagKind = mailAttachBag
+		if maxCnt <= 1 {
+			s.mailSendUI.attachBagKind = bagKind
+			s.mailSendUI.attachItemID = selected.InstanceID
+			s.mailSendUI.attachName = selected.Name
+			s.mailSendUI.attachCount = 1
+			s.sendUIFormClose(93)
+			s.refreshMailSendAttachSlotInPlace()
+			return
 		}
-		s.mailSendUI.attachItemID = selected.InstanceID
-		s.mailSendUI.attachName = selected.Name
-		s.mailSendUI.attachCount = cnt
-		s.renderMailSendComposeForm()
-	default:
-		s.refreshMailAttachBagInPlace()
+		s.openMailQtyModal(selected, bagKind, maxCnt)
 	}
 }
 
@@ -718,60 +924,80 @@ func (s *GameSession) clearRemovedMailAttachmentRef(removedID int64) {
 	if s.mailSendUI.attachItemID == removedID || int32(s.mailSendUI.attachItemID) == int32(removedID) {
 		s.mailSendUI.clearAttachment()
 	}
+	if s.mailSendUI.qtyItemID == removedID || int32(s.mailSendUI.qtyItemID) == int32(removedID) {
+		s.mailSendUI.clearQtyState()
+	}
 }
 
-func (s *GameSession) submitMailSend() {
+type validatedMailSend struct {
+	store        storage.Store
+	toName       string
+	title        string
+	content      string
+	silver       int64
+	receiverID   int32
+	receiverName string
+	receiverSess *GameSession
+	hasAttach    bool
+	attachKind   int8
+	attachItemID int64
+	attachName   string
+	attachCount  int32
+}
+
+func (s *GameSession) currentMailSendRequest() mailSendRequest {
+	return mailSendRequest{
+		toName:        s.mailSendUI.draftInputs[0],
+		title:         s.mailSendUI.draftInputs[1],
+		content:       s.mailSendUI.draftInputs[2],
+		silverRaw:     s.mailSendUI.draftInputs[3],
+		attachBagKind: s.mailSendUI.attachBagKind,
+		attachItemID:  s.mailSendUI.attachItemID,
+		attachCount:   s.mailSendUI.attachCount,
+	}
+}
+
+func (s *GameSession) validateMailSendRequest(req mailSendRequest) (*validatedMailSend, string) {
 	if s.player == nil {
-		return
+		return nil, "角色状态异常"
 	}
 	if s.mailInBattleBlocked() {
-		s.SendFloatingNotice("战斗中无法发送邮件")
-		return
+		return nil, "战斗中无法发送邮件"
 	}
 	store := GlobalStore
 	if store == nil {
-		s.SendFloatingNotice("邮件服务暂不可用")
-		return
+		return nil, "邮件服务暂不可用"
 	}
 
-	toName := strings.TrimSpace(s.mailSendUI.draftInputs[0])
-	title := strings.TrimSpace(s.mailSendUI.draftInputs[1])
-	content := strings.TrimSpace(s.mailSendUI.draftInputs[2])
-	silverRaw := strings.TrimSpace(s.mailSendUI.draftInputs[3])
-
+	toName := strings.TrimSpace(req.toName)
+	title := strings.TrimSpace(req.title)
+	content := strings.TrimSpace(req.content)
 	if toName == "" {
-		s.SendFloatingNotice("请输入收件人角色名")
-		return
+		return nil, "请输入收件人角色名"
 	}
 	if len([]rune(title)) > MailMaxTitleRunes {
-		s.SendFloatingNotice(fmt.Sprintf("主题不能超过 %d 个字", MailMaxTitleRunes))
-		return
+		return nil, fmt.Sprintf("主题不能超过 %d 个字", MailMaxTitleRunes)
 	}
 	if len([]rune(content)) > MailMaxContentRunes {
-		s.SendFloatingNotice(fmt.Sprintf("正文不能超过 %d 个字", MailMaxContentRunes))
-		return
+		return nil, fmt.Sprintf("正文不能超过 %d 个字", MailMaxContentRunes)
 	}
 
-	silver, err := parseMailSilverInput(silverRaw)
+	silver, err := parseMailSilverInput(req.silverRaw)
 	if err != nil {
-		s.SendFloatingNotice(err.Error())
-		return
+		return nil, err.Error()
 	}
 
 	receiverID, receiverName, receiverSess, found := resolveMailReceiver(store, toName)
 	if !found || receiverID <= 0 {
-		s.SendFloatingNotice("未找到该收件人角色")
-		return
+		return nil, "未找到该收件人角色"
 	}
 	if receiverID == s.player.CharID {
-		s.SendFloatingNotice("不能给自己发送邮件")
-		return
+		return nil, "不能给自己发送邮件"
 	}
 
-	hasAttach := s.mailSendUI.attachBagKind != mailAttachNone && s.mailSendUI.attachItemID > 0
+	hasAttach := req.attachBagKind != mailAttachNone && req.attachItemID > 0
 	if title == "" && content == "" && silver <= 0 && !hasAttach {
-		s.SendFloatingNotice("请至少填写主题、正文或添加附件")
-		return
+		return nil, "请至少填写主题、正文或添加附件"
 	}
 	if title == "" {
 		title = "无主题"
@@ -779,159 +1005,233 @@ func (s *GameSession) submitMailSend() {
 
 	existingMails, err := store.ListMailsByReceiver(receiverID, MailMaxInboxCount+1)
 	if err != nil {
-		s.SendFloatingNotice("查询对方信箱失败，请稍后重试")
-		return
+		return nil, "查询对方信箱失败，请稍后重试"
 	}
 	if len(existingMails) >= MailMaxInboxCount {
-		s.SendFloatingNotice("对方信箱已满，无法发送")
-		return
+		return nil, "对方信箱已满，无法发送"
 	}
 
 	s.player.mu.RLock()
 	curSilver := s.player.Wealth.SilverCoins
 	s.player.mu.RUnlock()
 	if curSilver < silver {
-		s.SendFloatingNotice("随身银两不足")
+		return nil, "随身银两不足"
+	}
+
+	out := &validatedMailSend{
+		store:        store,
+		toName:       toName,
+		title:        title,
+		content:      content,
+		silver:       silver,
+		receiverID:   receiverID,
+		receiverName: receiverName,
+		receiverSess: receiverSess,
+		hasAttach:    hasAttach,
+	}
+
+	if hasAttach {
+		candidate, ok := s.findMailAttachCandidate(req.attachItemID, req.attachBagKind)
+		if !ok {
+			s.mailSendUI.clearAttachment()
+			s.refreshMailSendAttachSlotInPlace()
+			return nil, "所选附件物品已不在背包中"
+		}
+		if candidate.IsBind {
+			s.mailSendUI.clearAttachment()
+			s.refreshMailSendAttachSlotInPlace()
+			return nil, "绑定物品不可作为附件寄送"
+		}
+		avail := candidate.Count
+		if avail <= 0 {
+			avail = 1
+		}
+		sendCnt := req.attachCount
+		if sendCnt <= 0 {
+			sendCnt = avail
+		}
+		if sendCnt > avail {
+			return nil, fmt.Sprintf("物品数量不足（当前 %d）", avail)
+		}
+		out.attachKind = req.attachBagKind
+		out.attachItemID = candidate.InstanceID
+		out.attachName = candidate.Name
+		out.attachCount = sendCnt
+	}
+
+	return out, ""
+}
+
+func (s *GameSession) requestMailSend() {
+	req := s.currentMailSendRequest()
+	valid, errMsg := s.validateMailSendRequest(req)
+	if errMsg != "" {
+		s.SendFloatingNotice(errMsg)
+		return
+	}
+	if valid.hasAttach || valid.silver > 0 {
+		s.clearAllPendingNPCDialogs()
+		s.mailSendUI.pendingConfirm = mailSendConfirmState{
+			active: true,
+			req:    req,
+		}
+		summary := formatMailSendConfirmSummary(valid.attachName, valid.silver)
+		s.sendConfirmDialogPacket(ui.MailSendConfirmDialogID, fmt.Sprintf("该邮件含有附件%s，阁下确定要发送吗？", summary))
+		return
+	}
+	s.executeMailSend(req)
+}
+
+func (s *GameSession) handleMailSendConfirmDialog() {
+	pending := s.mailSendUI.pendingConfirm
+	s.mailSendUI.clearPendingConfirm()
+	if !pending.active || !s.mailSendUI.pageOpen {
+		return
+	}
+	s.executeMailSend(pending.req)
+}
+
+func (s *GameSession) rollbackPartialMailAttachment(attachKind int8, detached, remaining *Item, origSlot int16, oldInstanceID int64) {
+	if detached == nil {
+		return
+	}
+	if remaining != nil {
+		inv := s.player.Bag
+		if attachKind == mailAttachMaterial {
+			inv = s.player.MaterialBag
+		}
+		if inv != nil {
+			inv.mu.Lock()
+			remaining.Count += detached.Count
+			inv.mu.Unlock()
+		}
+		return
+	}
+	if attachKind == mailAttachMaterial {
+		s.rollbackGiftMaterialItem(detached, origSlot, oldInstanceID)
+		return
+	}
+	s.rollbackGiftItem(detached, origSlot, oldInstanceID)
+}
+
+func (s *GameSession) executeMailSend(req mailSendRequest) {
+	valid, errMsg := s.validateMailSendRequest(req)
+	if errMsg != "" {
+		s.SendFloatingNotice(errMsg)
 		return
 	}
 
 	var (
-		removedItem   *Item
+		detached      *Item
+		remaining     *Item
 		origSlot      int16
 		oldInstanceID int64
 		attachType    int8
 		attachData    []byte
 		attachName    string
 		attachCount   int32
+		err           error
 	)
-	if hasAttach {
-		attachType = s.mailSendUI.attachBagKind
-		targetItemID := s.mailSendUI.attachItemID
-		var candidate *Item
-		var ok bool
+	if valid.hasAttach {
+		attachType = valid.attachKind
+		oldInstanceID = valid.attachItemID
 		if attachType == mailAttachMaterial {
-			candidate, _, ok = s.player.FindMaterialBagItem(targetItemID)
+			detached, remaining, origSlot, err = s.player.RemoveMaterialBagItemCount(valid.attachItemID, valid.attachCount)
 		} else {
-			candidate, _, ok = s.player.FindBagItem(targetItemID)
-		}
-		if !ok || candidate == nil {
-			s.mailSendUI.clearAttachment()
-			s.refreshMailSendComposeInPlace()
-			s.SendFloatingNotice("所选附件物品已不在背包中")
-			return
-		}
-		if candidate.IsBind {
-			s.mailSendUI.clearAttachment()
-			s.refreshMailSendComposeInPlace()
-			s.SendFloatingNotice("绑定物品不可作为附件寄送")
-			return
-		}
-
-		if attachType == mailAttachMaterial {
-			removedItem, origSlot, err = s.player.RemoveMaterialBagItem(candidate.InstanceID)
-		} else {
-			removedItem, origSlot, err = s.player.RemoveBagItem(candidate.InstanceID)
+			detached, remaining, origSlot, err = s.player.RemoveBagItemCount(valid.attachItemID, valid.attachCount)
 		}
 		if err != nil {
 			s.mailSendUI.clearAttachment()
-			s.refreshMailSendComposeInPlace()
+			s.refreshMailSendAttachSlotInPlace()
 			s.SendFloatingNotice(err.Error())
 			return
 		}
-		oldInstanceID = removedItem.InstanceID
-		attachName = removedItem.Name
-		attachCount = removedItem.Count
+		attachName = detached.Name
+		attachCount = detached.Count
 		if attachCount <= 0 {
 			attachCount = 1
 		}
-		attachData, err = json.Marshal(removedItem)
+		attachData, err = json.Marshal(detached)
 		if err != nil {
-			if attachType == mailAttachMaterial {
-				s.rollbackGiftMaterialItem(removedItem, origSlot, oldInstanceID)
-			} else {
-				s.rollbackGiftItem(removedItem, origSlot, oldInstanceID)
-			}
+			s.rollbackPartialMailAttachment(attachType, detached, remaining, origSlot, oldInstanceID)
 			s.SendFloatingNotice("附件序列化失败，发送已取消")
 			return
 		}
 	}
 
-	if silver > 0 {
+	if valid.silver > 0 {
 		s.player.mu.Lock()
-		if s.player.Wealth.SilverCoins < silver {
+		if s.player.Wealth.SilverCoins < valid.silver {
 			s.player.mu.Unlock()
-			if removedItem != nil {
-				if attachType == mailAttachMaterial {
-					s.rollbackGiftMaterialItem(removedItem, origSlot, oldInstanceID)
-				} else {
-					s.rollbackGiftItem(removedItem, origSlot, oldInstanceID)
-				}
-			}
+			s.rollbackPartialMailAttachment(attachType, detached, remaining, origSlot, oldInstanceID)
 			s.SendFloatingNotice("随身银两不足")
 			return
 		}
-		s.player.Wealth.SilverCoins -= silver
+		s.player.Wealth.SilverCoins -= valid.silver
 		s.player.mu.Unlock()
 	}
 
 	record := &storage.MailRecord{
 		SenderCharID:    s.player.CharID,
 		SenderName:      s.player.Name,
-		ReceiverCharID:  receiverID,
-		ReceiverName:    receiverName,
-		Title:           title,
-		Content:         content,
-		SilverCoins:     silver,
+		ReceiverCharID:  valid.receiverID,
+		ReceiverName:    valid.receiverName,
+		Title:           valid.title,
+		Content:         valid.content,
+		SilverCoins:     valid.silver,
 		AttachmentType:  attachType,
 		AttachmentData:  attachData,
 		AttachmentName:  attachName,
 		AttachmentCount: attachCount,
 	}
 
-	created, err := store.CreateMail(record)
+	created, err := valid.store.CreateMail(record)
 	if err != nil {
-		if silver > 0 {
+		if valid.silver > 0 {
 			s.player.mu.Lock()
-			s.player.Wealth.SilverCoins += silver
+			s.player.Wealth.SilverCoins += valid.silver
 			s.player.mu.Unlock()
 		}
-		if removedItem != nil {
-			if attachType == mailAttachMaterial {
-				s.rollbackGiftMaterialItem(removedItem, origSlot, oldInstanceID)
-			} else {
-				s.rollbackGiftItem(removedItem, origSlot, oldInstanceID)
-			}
-		}
+		s.rollbackPartialMailAttachment(attachType, detached, remaining, origSlot, oldInstanceID)
 		s.SendFloatingNotice("邮件发送失败，请稍后重试")
 		return
 	}
 
-	if removedItem != nil {
-		s.clearRemovedBagSelectionRefs(oldInstanceID)
-		s.sendInventoryRemovePacket(oldInstanceID)
+	if detached != nil {
+		if remaining != nil {
+			gridSlot := origSlot - 1
+			if attachType == mailAttachMaterial {
+				gridSlot = MaterialBagGridSlotOffset + origSlot - 1
+				if gridSlot < MaterialBagGridSlotOffset {
+					gridSlot = MaterialBagGridSlotOffset
+				}
+			} else if gridSlot < 0 {
+				gridSlot = 0
+			}
+			s.sendItemSyncPacket(remaining, 0, gridSlot)
+		} else {
+			s.clearRemovedBagSelectionRefs(oldInstanceID)
+			s.sendInventoryRemovePacket(oldInstanceID)
+		}
 	}
-	if silver > 0 {
+	if valid.silver > 0 {
 		s.SyncWealth()
 	}
 	_ = s.SavePlayer()
 
-	s.mailSendUI.draftInputs = [4]string{}
-	s.mailSendUI.clearAttachment()
-	s.refreshMailSendComposeInPlace()
+	s.closeMailSendPanel()
+	s.SendFloatingNotice("发送成功！")
+	s.SendSystemNotice(fmt.Sprintf("已向玩家 %s 发送信件《%s》。", valid.receiverName, created.Title))
 
-	sendMsg := fmt.Sprintf("邮件已发送给 %s！", receiverName)
-	s.SendFloatingNotice(sendMsg)
-	s.SendSystemNotice(fmt.Sprintf("已向玩家 %s 发送信件《%s》。", receiverName, created.Title))
-
-	if receiverSess != nil && receiverSess != s {
+	if valid.receiverSess != nil && valid.receiverSess != s {
 		unread := 1
-		if c, cErr := store.CountUnreadMails(receiverID); cErr == nil && c > 0 {
+		if c, cErr := valid.store.CountUnreadMails(valid.receiverID); cErr == nil && c > 0 {
 			unread = c
 		}
-		_ = receiverSess.SendPacket(newMailBadgePacket(unread))
+		_ = valid.receiverSess.SendPacket(newMailBadgePacket(unread))
 		notify := fmt.Sprintf("您收到来自 %s 的新信件《%s》", s.player.Name, created.Title)
-		receiverSess.SendFloatingNotice(notify)
-		receiverSess.SendSystemNotice(notify)
+		valid.receiverSess.SendFloatingNotice(notify)
+		valid.receiverSess.SendSystemNotice(notify)
 	}
 }
 

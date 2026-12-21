@@ -17,21 +17,28 @@ type SessionBridge interface {
 	ActivePetInfo() (Info, bool)
 	FindPetAttrSummary(petID int32) (AttrSummary, bool)
 	SetActivePetByID(petID int32, active bool) (Info, bool)
+	SetActivePetWithPositionByID(petID int32, active bool, backRow bool) (Info, bool)
+	SetPetFollowingByID(petID int32, following bool) (Info, bool)
 	RenamePetByID(petID int32, newName string) (Info, bool)
+	SyncPetSkills()
 }
 
-// SendAll 下发宠物栏位上限、全部宠物资料与当前出战宠物气血法力
+// SendAll 下发宠物星级除数、全部宠物资料、当前出战宠物气血法力、跟随外显与宠物技能列表
 func SendAll(s SessionBridge) {
 	if s == nil {
 		return
 	}
-	_ = s.SendPacket(SlotCapacityPacket(DefaultSlotCapacity))
+	_ = s.SendPacket(StarDivisorPacket(StarScoreDivisor))
 	for _, info := range s.ListPetInfos() {
 		_ = s.SendPacket(InfoPacket(info))
 		if info.Active {
 			_ = s.SendPacket(VitalsPacket(info))
+			if info.Following {
+				_ = s.SendPacket(FollowShowPacket(info))
+			}
 		}
 	}
+	s.SyncPetSkills()
 }
 
 // SendActiveVitals 同步当前出战宠物气血与法力
@@ -107,28 +114,53 @@ func HandleControlPacket(s SessionBridge, pkt *protocol.Packet) {
 			s.SendFloatingNotice("战斗中无法直接切换宠物出战状态")
 			return
 		}
-		active := statusVal == 1 || statusVal == 3
-		info, changed := s.SetActivePetByID(int32(petIDVal), active)
+		active := statusVal == int64(StatusFront) || statusVal == int64(StatusBack)
+		backRow := statusVal == int64(StatusBack)
+		info, changed := s.SetActivePetWithPositionByID(int32(petIDVal), active, backRow)
 		if !changed {
 			s.SendFloatingNotice("未找到对应宠物")
 			return
 		}
-		ackStatus := int8(0)
-		if info.Active {
-			if statusVal == 3 {
-				ackStatus = 3
-			} else {
-				ackStatus = 1
-			}
-		}
+		ackStatus := info.StatusByte()
 		_ = s.SendPacket(StatusAckPacket(info.ID, ackStatus))
+		if !info.Active {
+			_ = s.SendPacket(FollowHidePacket(info.OwnerID))
+		}
 		SendAll(s)
 		_ = s.SavePlayer()
 		if info.Active {
-			s.SendFloatingNotice(fmt.Sprintf("宠物【%s】已出战", info.Name))
+			if info.BackRow {
+				s.SendFloatingNotice(fmt.Sprintf("宠物【%s】已出战（后方）", info.Name))
+			} else {
+				s.SendFloatingNotice(fmt.Sprintf("宠物【%s】已出战（前方）", info.Name))
+			}
 		} else {
 			s.SendFloatingNotice(fmt.Sprintf("宠物【%s】已休息", info.Name))
 		}
+	case 48:
+		if len(pkt.Elements) < 3 {
+			return
+		}
+		petIDVal, okID := pkt.GetInteger(1)
+		flagVal, okFlag := pkt.GetInteger(2)
+		if !okID || !okFlag {
+			return
+		}
+		following := flagVal == 1
+		info, ok := s.SetPetFollowingByID(int32(petIDVal), following)
+		if !ok {
+			s.SendFloatingNotice("未找到对应宠物")
+			return
+		}
+		_ = s.SendPacket(InfoPacket(info))
+		if following {
+			_ = s.SendPacket(FollowShowPacket(info))
+			s.SendFloatingNotice(fmt.Sprintf("已显示跟随宠物【%s】", info.Name))
+		} else {
+			_ = s.SendPacket(FollowHidePacket(info.OwnerID))
+			s.SendFloatingNotice(fmt.Sprintf("已隐藏跟随宠物【%s】", info.Name))
+		}
+		_ = s.SavePlayer()
 	case 15:
 		if len(pkt.Elements) < 3 {
 			return

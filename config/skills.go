@@ -1392,8 +1392,12 @@ func RegisterSkillLogicByName(name string, logic *SkillLogic) {
 // GetSkillLogicByID 按客户端技能编号查询战斗逻辑
 func GetSkillLogicByID(clientID int32) *SkillLogic {
 	skillMu.RLock()
-	defer skillMu.RUnlock()
-	return registeredSkillLogicsByID[clientID]
+	logic := registeredSkillLogicsByID[clientID]
+	skillMu.RUnlock()
+	if logic != nil {
+		return logic
+	}
+	return GetPetSkillLogicByID(clientID)
 }
 
 // RegisterSkillRow 注册单条技能配置并更新战斗逻辑

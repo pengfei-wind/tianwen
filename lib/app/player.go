@@ -223,13 +223,15 @@ type TeamInfo struct {
 
 // SocialInfo 社交与宗族信息
 type SocialInfo struct {
-	Spouse       string
-	GuildID      int64
-	GuildName    string
-	FamilyName   string
-	PreviousName string
-	Friends      []int32
-	Blacklist    []int32
+	Spouse          string
+	GuildID         int64
+	GuildName       string
+	FamilyName      string
+	PreviousName    string
+	Friends         []int32
+	Blacklist       []int32
+	FriendIntimacy  map[int32]int32 `json:"friend_intimacy,omitempty"`
+	RejectFriendAdd bool            `json:"reject_friend_add,omitempty"`
 }
 
 // BattleState 战斗状态
@@ -471,8 +473,9 @@ func NewPlayer(conn net.Conn, accountID int64, slotIndex int8, charID int32, nam
 			PKValue: 0,
 		},
 		Social: SocialInfo{
-			Friends:   make([]int32, 0),
-			Blacklist: make([]int32, 0),
+			Friends:        make([]int32, 0),
+			Blacklist:      make([]int32, 0),
+			FriendIntimacy: make(map[int32]int32),
 		},
 
 		Components: make(map[string]any),
