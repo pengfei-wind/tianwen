@@ -1,6 +1,9 @@
 package npc
 
-import "tw_wind/config"
+import (
+	"tw_wind/config"
+	"tw_wind/lib/fabao"
+)
 
 // changanArenaMasterModel 擂主模型 ID
 const changanArenaMasterModel int32 = 100512
@@ -19,21 +22,28 @@ var CrystalMallDefinition = Definition{
 		StoreTitle: "长安仙晶百宝阁",
 		Goods: []ShopGoods{
 			{
-				PrototypeID:  1820090029,
-				Name:         "八卦镜",
-				PriceCrystal: 50,
+				PrototypeID:  fabao.TemplateHaoTianTaID,
+				Name:         "昊天塔",
+				PriceCrystal: 200,
 				Slot:         15,
-				EquipStats: CombatStats{
-					PhysAtk: 8,
-					MagAtk:  8,
-					PhysDef: 10,
-					MagDef:  10,
-					MaxHP:   45,
-					MaxMP:   30,
-					Speed:   3,
-				},
-				MaxBuyCount: 99,
-				Description: "镌刻先天八卦纹路的青铜护身镜，可宁神辟邪，售价 50 仙晶",
+				MaxBuyCount:  99,
+				Description:  "物理向赤炎宝塔法宝，提供生命与防御忽视，追加提升物理伤害与防御忽视，售价 200 仙晶",
+			},
+			{
+				PrototypeID:  fabao.TemplateDongHuangID,
+				Name:         "东皇钟",
+				PriceCrystal: 200,
+				Slot:         15,
+				MaxBuyCount:  99,
+				Description:  "防御向古铜钟鸣法宝，提供生命与防御强化，追加提升物理免伤与法术免伤，售价 200 仙晶",
+			},
+			{
+				PrototypeID:  fabao.TemplateKunLunJingID,
+				Name:         "昆仑镜",
+				PriceCrystal: 200,
+				Slot:         15,
+				MaxBuyCount:  99,
+				Description:  "法师向紫芒仙镜法宝，提供生命与法防忽视，追加提升法术伤害与法防忽视，售价 200 仙晶",
 			},
 			{
 				PrototypeID:  1903953300,
@@ -219,9 +229,9 @@ var ChanganNPCDefinitions = []Definition{
 		MapID:           2,
 		X:               24,
 		Y:               21,
-		InteractionType: 1,
+		InteractionType: 3,
 		Category:        CategoryRealm,
-		Greeting:        "吾乃陈塘关李靖降世元神，在此指引天下有志仙友。",
+		Greeting:        "吾乃陈塘关李靖降世元神，在此镇守【玲珑妖塔】副本入口，需组队方可入塔试炼。",
 		Stats: CombatStats{
 			Level:   50,
 			HP:      5000,
@@ -235,14 +245,14 @@ var ChanganNPCDefinitions = []Definition{
 			Speed:   150,
 		},
 		Realm: &RealmConfig{
-			RealmType:     "神话试炼",
+			RealmType:     "玲珑妖塔",
 			TargetMapID:   4,
-			TargetMapName: "封神演武神殿",
-			TargetX:       20,
-			TargetY:       20,
-			MinLevel:      20,
-			Prompt:        "李靖元神：吾在此守护通天神殿。是否随吾踏入【封神试炼秘境】？（需等级 ≥ 20）",
-			Description:   "远古神话遗留的演武神殿，布满九幽降魔大阵，内有通天造化与神兵器胚。",
+			TargetMapName: "玲珑妖塔·第1层",
+			TargetX:       42,
+			TargetY:       42,
+			MinLevel:      1,
+			Prompt:        "李靖元神：玲珑妖塔内妖气深重，须由队长率队进入。是否随吾踏入【玲珑妖塔·第1层】？",
+			Description:   "镇守妖塔的降世元神，可引领结队修士踏入玲珑妖塔历练。",
 		},
 	},
 	{
@@ -316,35 +326,33 @@ var ChanganNPCDefinitions = []Definition{
 	},
 	{
 		ID:              70031,
-		Name:            "新手问答",
-		Title:           "仙途引路儒生",
+		Name:            "法宝大师",
+		Title:           "仙宝淬炼宗师",
 		ModelID:         430327,
 		MapID:           2,
 		X:               47,
 		Y:               37,
-		InteractionType: 1,
-		Category:        CategoryReward,
-		Greeting:        "学海无涯，道法自然。小生在此为初入修真界的少侠解惑。",
+		InteractionType: 3,
+		Category:        CategoryFunction,
+		Greeting:        "灵宝通玄，淬炼成仙。少侠可在此办理法宝改良、法宝追加与法宝洗炼业务。",
 		Stats: CombatStats{
-			Level:   15,
-			HP:      800,
-			MaxHP:   800,
-			MP:      500,
-			MaxMP:   500,
-			PhysAtk: 50,
-			PhysDef: 50,
-			MagAtk:  120,
-			MagDef:  100,
-			Speed:   60,
+			Level:   60,
+			HP:      4500,
+			MaxHP:   4500,
+			MP:      2200,
+			MaxMP:   2200,
+			PhysAtk: 380,
+			PhysDef: 320,
+			MagAtk:  320,
+			MagDef:  300,
+			Speed:   110,
 		},
-		Reward: &RewardConfig{
-			RewardType:     "新手问答",
-			ExpReward:      600,
-			SilverReward:   1500,
-			Prompt:         "新手问答：天问修真博大精深，少侠是否参与新手仙道问答领取问道奖励？",
-			ClaimMessage:   "回答正确！获得新手悟道经验 600 点，银两 1500 两。",
-			MinLevel:       1,
-			MaxDailyClaims: 0,
+		Dialogue: &DialogueConfig{
+			Prompt: "法宝大师：少侠可在此办理法宝改良（开启凹槽、镶嵌或摘除灵石）、法宝追加（消耗火精提升法宝属性）以及法宝洗炼（切换祭宝特效）。",
+			DialogLines: []string{
+				"法宝改良可开启最多六个凹槽，并镶嵌或摘除各类灵石。",
+				"法宝追加消耗火精与储备金或银两提升法宝追加等级；法宝洗炼消耗灵气与储备金或银两切换祭宝特效。",
+			},
 		},
 	},
 	{

@@ -145,6 +145,97 @@ func registerDefaultSectBattleSkillLogics() {
 	registerYingwuBattleSkills()
 	registerXinghunBattleSkills()
 	registerTianxuanBattleSkills()
+	registerFabaoBattleSkills()
+}
+
+const (
+	FabaoSkillIDHaoTian int32 = 910001 // 秘祝·归命
+	FabaoSkillIDDongHu  int32 = 910002 // 钟鸣·镇魂
+	FabaoSkillIDKunLun  int32 = 910003 // 镜花·破虚
+)
+
+func registerFabaoBattleSkills() {
+	RegisterSkillLogic(&SkillLogic{
+		ClientID:      FabaoSkillIDHaoTian,
+		Sect:          "法宝",
+		Name:          "秘祝·归命",
+		Scope:         SkillScopeAlly,
+		TargetMode:    SkillTargetSingle,
+		CostMP:        80,
+		CooldownTurns: 0,
+		Formula: SkillFormula{
+			EffectType:   EffectTypeHealHP,
+			BaseAmount:   400,
+			AttackRate:   0.60,
+			LevelScaling: 40,
+			Variance:     0.05,
+			CanCrit:      true,
+		},
+		Buff: &SkillBuffConfig{
+			TargetSelf:    false,
+			Name:          "秘祝归命",
+			BuffType:      BuffTypeDefenseBonus,
+			Rate:          0.18,
+			Duration:      3,
+			DisplayText:   "减伤18%",
+			DisplayVisual: 41,
+		},
+		Visuals: SkillVisuals{
+			ActionType:   SkillMotionCast,
+			TargetEffect: VisualHealCross,
+		},
+	})
+
+	RegisterSkillLogic(&SkillLogic{
+		ClientID:      FabaoSkillIDDongHu,
+		Sect:          "法宝",
+		Name:          "钟鸣·镇魂",
+		Scope:         SkillScopeAlly,
+		TargetMode:    SkillTargetAll,
+		TargetCount:   10,
+		CostMP:        100,
+		CooldownTurns: 0,
+		Formula: SkillFormula{
+			EffectType: 0,
+		},
+		Buff: &SkillBuffConfig{
+			TargetSelf:    false,
+			Name:          "钟鸣镇魂",
+			BuffType:      BuffTypeDefenseBonus,
+			Rate:          0.20,
+			Duration:      3,
+			DisplayText:   "减伤20%",
+			DisplayVisual: 41,
+		},
+		Visuals: SkillVisuals{
+			ActionType:   SkillMotionCast,
+			TargetEffect: VisualAegisStars,
+		},
+	})
+
+	RegisterSkillLogic(&SkillLogic{
+		ClientID:      FabaoSkillIDKunLun,
+		Sect:          "法宝",
+		Name:          "镜花·破虚",
+		Scope:         SkillScopeEnemy,
+		TargetMode:    SkillTargetMulti,
+		TargetCount:   3,
+		CostMP:        100,
+		CooldownTurns: 0,
+		Element:       "雷",
+		Formula: SkillFormula{
+			EffectType:   EffectTypeMagicalDamage,
+			BaseAmount:   320,
+			AttackRate:   1.35,
+			LevelScaling: 28,
+			Variance:     0.05,
+			CanCrit:      true,
+		},
+		Visuals: SkillVisuals{
+			ActionType:   SkillMotionCast,
+			TargetEffect: VisualPurpleStar,
+		},
+	})
 }
 
 func registerKunlunBattleSkills() {
@@ -561,16 +652,18 @@ func registerShushanBattleSkills() {
 	})
 
 	RegisterSkillLogicByName("无极天罡", &SkillLogic{
-		Sect:       "蜀山",
-		Name:       "无极天罡",
-		Scope:      SkillScopeSelf,
-		TargetMode: SkillTargetSingle,
-		CostMP:     18,
+		Sect:        "蜀山",
+		Name:        "无极天罡",
+		Scope:       SkillScopeEnemy,
+		TargetMode:  SkillTargetSingle,
+		TargetCount: 1,
+		CostMP:      18,
 		Formula: SkillFormula{
-			EffectType:   EffectTypeHealHP,
-			BaseAmount:   240,
-			AttackRate:   1.00,
-			LevelScaling: 30,
+			EffectType:   EffectTypePhysicalDamage,
+			BaseAmount:   0,
+			AttackRate:   0.01,
+			LevelScaling: 0,
+			Variance:     0.05,
 			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
@@ -583,14 +676,14 @@ func registerShushanBattleSkills() {
 		Sect:        "蜀山",
 		Name:        "紫霄剑芒",
 		Scope:       SkillScopeEnemy,
-		TargetMode:  SkillTargetMulti,
-		TargetCount: 4,
+		TargetMode:  SkillTargetSingle,
+		TargetCount: 1,
 		CostMP:      22,
 		Formula: SkillFormula{
 			EffectType:   EffectTypePhysicalDamage,
-			BaseAmount:   195,
-			AttackRate:   1.22,
-			LevelScaling: 20,
+			BaseAmount:   0,
+			AttackRate:   0.01,
+			LevelScaling: 0,
 			Variance:     0.05,
 			CanCrit:      true,
 		},
@@ -601,21 +694,23 @@ func registerShushanBattleSkills() {
 	})
 
 	RegisterSkillLogicByName("化境归真", &SkillLogic{
-		Sect:       "蜀山",
-		Name:       "化境归真",
-		Scope:      SkillScopeSelf,
-		TargetMode: SkillTargetSingle,
-		CostMP:     15,
+		Sect:        "蜀山",
+		Name:        "化境归真",
+		Scope:       SkillScopeEnemy,
+		TargetMode:  SkillTargetSingle,
+		TargetCount: 1,
+		CostMP:      15,
 		Formula: SkillFormula{
-			EffectType:   EffectTypeHealHP,
-			BaseAmount:   260,
-			AttackRate:   1.10,
-			LevelScaling: 30,
+			EffectType:   EffectTypePhysicalDamage,
+			BaseAmount:   0,
+			AttackRate:   0.01,
+			LevelScaling: 0,
+			Variance:     0.05,
 			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualHealCross,
+			TargetEffect: VisualCrescent,
 		},
 	})
 }
@@ -1289,7 +1384,7 @@ func registerBiyunBattleSkills() {
 			DisplayText:   "神龙摆尾",
 			DisplayVisual: 41,
 			Effects: []BuffEffectStat{
-				{EffectKey: "反击率", BaseValue: 0.45, LevelGrowth: 0.02, IsPercent: true},
+				{EffectKey: "反击率", BaseValue: 0.10, LevelGrowth: 0.01, IsPercent: true},
 				{EffectKey: "反击系数", BaseValue: 0.30, LevelGrowth: 0, IsPercent: true},
 				{EffectKey: "反击提成", BaseValue: 40, LevelGrowth: 15, IsPercent: false},
 			},
@@ -1969,9 +2064,9 @@ func registerTianxuanBattleSkills() {
 		SelectLowestHPPercent: true,
 		Formula: SkillFormula{
 			EffectType:   EffectTypeHealHP,
-			BaseAmount:   140,
+			BaseAmount:   960,
 			AttackRate:   0.30,
-			LevelScaling: 30,
+			LevelScaling: 25,
 			Variance:     0.05,
 			CanCrit:      true,
 		},

@@ -86,7 +86,7 @@ const (
 	// DefaultDamageVariance 统一伤害随机波动比例
 	DefaultDamageVariance = 0.05
 	// BaseCritMultiplier 全游戏统一基础暴击倍率
-	BaseCritMultiplier = 2.0
+	BaseCritMultiplier = 1.5
 	// DefendDamageMultiplier 防御状态承伤比例
 	DefendDamageMultiplier = 0.50
 	// GuardShareMultiplier 护卫者分摊原始伤害比例
@@ -109,6 +109,7 @@ type HitSpec struct {
 	SkillLevel      int32
 	Variance        float64
 	CanCrit         bool
+	FixedAmount     bool
 }
 
 // NormalAttackSpec 返回普通攻击的统一结算规格
@@ -163,6 +164,7 @@ func SkillHitSpec(f SkillFormula, skillLevel int32) HitSpec {
 		SkillLevel:      skillLevel,
 		Variance:        f.Variance,
 		CanCrit:         f.CanCrit,
+		FixedAmount:     f.FixedAmount,
 	}
 }
 
@@ -289,6 +291,25 @@ func ResolveDamageHit(caster, target BattleStats, spec HitSpec) SkillHitResult {
 
 	if spec.EffectType == EffectTypeHealHP || spec.EffectType == EffectTypeHealMP {
 		res.IsHeal = true
+		if spec.FixedAmount {
+			amount := spec.BaseAmount
+			if amount < 1 {
+				amount = 1
+			}
+			res.Amount = amount
+			if spec.EffectType == EffectTypeHealHP {
+				res.RemainHP = target.HP + amount
+				if target.MaxHP > 0 && res.RemainHP > target.MaxHP {
+					res.RemainHP = target.MaxHP
+				}
+			} else {
+				res.RemainMP = target.MP + amount
+				if target.MaxMP > 0 && res.RemainMP > target.MaxMP {
+					res.RemainMP = target.MaxMP
+				}
+			}
+			return res
+		}
 		atk := float64(caster.MagicalAttack)
 		raw := float64(spec.BaseAmount) + atk*spec.AttackRate + float64(spec.LevelScaling*(skillLevel-1))
 		if spec.EffectType == EffectTypeHealHP && spec.TargetMaxHPRate > 0 && target.MaxHP > 0 {

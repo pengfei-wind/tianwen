@@ -42,13 +42,13 @@ const (
 	MailAttachEmptyIconID     int32 = 5610000
 	MailSilverIconID          int32 = 5690000
 
-	MailRecipColName    int32 = 235081
-	MailRecipColLevel   int32 = 235082
-	MailRecipColFriend  int32 = 235083
-	MailRecipListTable  int32 = 235085
-	MailRecipEmptyLabel int32 = 235086
-	MailRecipPageSize         = 6
-	MailRecipRowClickBase     = 20
+	MailRecipColName      int32 = 235081
+	MailRecipColLevel     int32 = 235082
+	MailRecipColFriend    int32 = 235083
+	MailRecipListTable    int32 = 235085
+	MailRecipEmptyLabel   int32 = 235086
+	MailRecipPageSize           = 6
+	MailRecipRowClickBase       = 20
 
 	MailSendSoftLeft  int32 = 235097
 	MailSendSoftRight int32 = 235098
@@ -109,9 +109,9 @@ const (
 	MailClaimAllPageSize        = 7
 	MailInboxRowClickBase       = 20
 
-	mailButtonTableFlag = ButtonTableFlag
-	mailTextModeFree    = TextModeFree
-	mailTextModeNumeric = TextModeNumeric
+	mailButtonTableFlag      = ButtonTableFlag
+	mailTextModeFree         = TextModeFree
+	mailTextModeNumeric      = TextModeNumeric
 	mailSendWidgetCount byte = 14
 	mailQtyWidgetCount  byte = 5
 )

@@ -12,7 +12,7 @@ const (
 	EquipEffectWuJiBie  int32 = 1  // 无级别：穿戴不受等级限制，禁止升级/降级/提升品质（武器不可出现）
 	EquipEffectJianYi   int32 = 2  // 简易：穿戴等级要求降低 5 级
 	EquipEffectZhenBao  int32 = 3  // 珍宝：装备属性额外提升 5%，与资质百分比先叠加后生效
-	EquipEffectShenYou  int32 = 4  // 神佑：武器专用，受到致死攻击时有 30% 概率免死一次
+	EquipEffectShenYou  int32 = 4  // 神佑：武器专用，受到致死攻击时有 30% 概率免死一次并回复 30% 生命值
 	EquipEffectNiZhuan  int32 = 5  // 逆转：武器专用，生命值低于 30% 时受到的伤害降低 30%
 	EquipEffectBiZhong  int32 = 6  // 必中：物理门派武器专用，攻击无视目标闪避必定命中
 	EquipEffectFaNu     int32 = 7  // 法怒：法术门派武器专用，法术暴击时暴击伤害额外提升 30%
@@ -59,7 +59,7 @@ var equipSpecialEffectMetas = []EquipSpecialEffectMeta{
 		ID:          EquipEffectShenYou,
 		Name:        "神佑",
 		Category:    "专用",
-		Description: "武器专用：受到致死攻击时有30%概率免死一次",
+		Description: "武器专用：受到致死攻击时有30%概率免死一次并回复30%生命值",
 	},
 	{
 		ID:          EquipEffectNiZhuan,

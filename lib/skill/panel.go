@@ -1,0 +1,443 @@
+package skill
+
+import (
+	"fmt"
+
+	"tw_wind/config"
+	"tw_wind/lib/protocol"
+	"tw_wind/lib/ui"
+)
+
+// PanelState 技能面板翻页、详情与开关技交互状态
+type PanelState struct {
+	PageOpen          bool
+	ListPage          int
+	ListTab           int
+	DetailOpen        bool
+	DetailRow         int
+	ActiveToggleSkill string
+}
+
+// Reset 重置技能面板翻页与详情视图
+func (st *PanelState) Reset() {
+	st.PageOpen = false
+	st.ListPage = 0
+	st.ListTab = 0
+	st.DetailOpen = false
+	st.DetailRow = 0
+}
+
+// Close 关闭技能面板及详情子窗体
+func (st *PanelState) Close() {
+	st.PageOpen = false
+	st.DetailOpen = false
+}
+
+// FabaoSkillEntry 已佩戴法宝提供的祭宝特技展示摘要
+type FabaoSkillEntry struct {
+	SkillID int32
+	Name    string
+	IconID  int32
+	CostMP  int32
+}
+
+// SessionBridge 技能面板与协议分发依赖的会话接口
+type SessionBridge interface {
+	SendPacket(pkt *protocol.Packet) error
+	SendSystemNotice(msg string)
+	SendUIFormOpen(formID int32, fileName string, uiBytes []byte, popupMenus ...string)
+	SendUIFormClose(formID int32)
+	CloseMutuallyExclusivePanels()
+	SavePlayer() error
+
+	NormalizedSectCode() int
+	HasActivePet() bool
+	EnsureCharacterSkills() bool
+	LookupDisplaySkill(name, shownName string) (level int16, autoCast bool)
+	LookupBattleSkill(clientID int32, name string) (level int16, autoCast bool)
+	CollectFabaoSkills() []FabaoSkillEntry
+	ResolveActiveToggleSkillName() string
+	UpdateToggleAutoCast(activeName string)
+	SetSkillAutoCast(clientID int32, enabled bool) (found bool, toggleable bool, skillName string)
+	UpgradeLearnedSkill(skillName string, addLevel, maxLevel int16, toMax bool) (newLevel int16, alreadyMax bool)
+	SyncBattleAutoSkill(clientID int32, enabled bool)
+	SyncBattleToggleSkill(activeName string)
+}
+
+// SendPetSkillList 下发出战宠物主动技能列表（OpCode 1103 SubCmd 14）
+func SendPetSkillList(s SessionBridge) {
+	if s == nil {
+		return
+	}
+	if !s.HasActivePet() {
+		_ = s.SendPacket(PetSkillListPacket(nil))
+		return
+	}
+	_ = s.SendPacket(PetSkillListPacket(BuildPetBattleRecords()))
+}
+
+// SendCharacterSkillList 下发角色已学招式列表及宠物招式列表
+func SendCharacterSkillList(s SessionBridge) {
+	if s == nil {
+		return
+	}
+	s.EnsureCharacterSkills()
+
+	sect := s.NormalizedSectCode()
+	records := BuildBattleRecords(sect, s.LookupBattleSkill)
+	fabaoSkills := s.CollectFabaoSkills()
+
+	specialRecords := make([]Record, 0, len(records)+len(fabaoSkills))
+	for _, rec := range records {
+		rec.Group = 0
+		specialRecords = append(specialRecords, rec)
+	}
+	for _, fbSkill := range fabaoSkills {
+		kind := int8(11)
+		if logic := config.GetSkillLogicByID(fbSkill.SkillID); logic != nil {
+			kind = config.DetermineSkillKind(logic)
+		}
+		specialRecords = append(specialRecords, Record{
+			Name:         fbSkill.Name,
+			ClientID:     fbSkill.SkillID,
+			Level:        1,
+			IconID:       fbSkill.IconID,
+			ResourceType: 0,
+			Cost:         fbSkill.CostMP*10 + 2,
+			Category:     6,
+			Kind:         kind,
+			AutoCast:     false,
+			Group:        1,
+		})
+	}
+	_ = s.SendPacket(SpecialListPacket(specialRecords))
+	for _, rec := range records {
+		_ = s.SendPacket(BattleSkillPacket(rec))
+	}
+	SendPetSkillList(s)
+}
+
+func displayRows(s SessionBridge, st *PanelState) []ui.SkillDisplayRow {
+	sect := s.NormalizedSectCode()
+	return BuildDisplayRows(sect, st.ListTab, st.ListPage, s.ResolveActiveToggleSkillName(), s.LookupDisplaySkill)
+}
+
+func sendListUI(s SessionBridge, st *PanelState) {
+	sect := s.NormalizedSectCode()
+	pageCount := PageCount(sect, st.ListTab)
+	rows := displayRows(s, st)
+	uiBytes := ui.BuildSkillListUI(rows, st.ListPage, st.ListTab, pageCount)
+	_ = s.SendPacket(ui.FormAssetPacket("187.ui", uiBytes))
+}
+
+func sendListChrome(s SessionBridge, st *PanelState) {
+	sect := s.NormalizedSectCode()
+	pageCount := PageCount(sect, st.ListTab)
+	rows := displayRows(s, st)
+
+	_ = s.SendPacket(ui.SkillChromePacket(ui.SkillListChromeText(st.ListPage, pageCount)))
+	if len(rows) > 0 {
+		_ = s.SendPacket(ui.SkillTableFillPacket(rows))
+	}
+	_ = s.SendPacket(ui.SkillNamePlainPacket(len(rows)))
+	if len(rows) > 0 {
+		_ = s.SendPacket(ui.SkillIconShowPacket(len(rows)))
+	}
+}
+
+// OpenPanel 打开 Form 187 技能面板
+func OpenPanel(s SessionBridge, st *PanelState) {
+	if s == nil || st == nil {
+		return
+	}
+	s.EnsureCharacterSkills()
+	s.CloseMutuallyExclusivePanels()
+	st.Reset()
+	st.PageOpen = true
+
+	SendCharacterSkillList(s)
+	sendListUI(s, st)
+	_ = s.SendPacket(ui.OpenFormPacket(ui.SkillListFormID))
+	sendListChrome(s, st)
+}
+
+func rebuildPanel(s SessionBridge, st *PanelState) {
+	st.PageOpen = true
+	st.DetailOpen = false
+	SendCharacterSkillList(s)
+	s.SendUIFormClose(ui.SkillListFormID)
+	sendListUI(s, st)
+	_ = s.SendPacket(ui.OpenFormPacket(ui.SkillListFormID))
+	sendListChrome(s, st)
+}
+
+// ClosePanel 关闭 Form 187 技能面板
+func ClosePanel(s SessionBridge, st *PanelState) {
+	if s == nil || st == nil {
+		return
+	}
+	st.Close()
+	s.SendUIFormClose(ui.SkillListFormID)
+}
+
+func openDetail(s SessionBridge, st *PanelState, row int) {
+	sect := s.NormalizedSectCode()
+	rows := displayRows(s, st)
+	if row < 0 || row >= len(rows) {
+		return
+	}
+
+	st.PageOpen = true
+	st.DetailOpen = true
+	st.DetailRow = row
+
+	curRow := rows[row]
+	logic := config.GetSkillLogic(curRow.Name)
+	reqSect := SectName(int8(sect))
+	if st.ListTab == TabTongXiu || st.ListTab == TabLife {
+		reqSect = "通用"
+	}
+	reqLevel, silverCost, cultCost := UpgradeRequirement(curRow.Level)
+
+	view := ui.SkillDetailView{
+		Name:        curRow.ShownName(),
+		IconID:      curRow.IconID,
+		Level:       curRow.Level,
+		MaxLevel:    curRow.MaxLevel,
+		ReqLevel:    fmt.Sprintf("%d", reqLevel),
+		ReqSect:     reqSect,
+		ReqSilver:   fmt.Sprintf("%d", silverCost),
+		ReqCult:     fmt.Sprintf("%d", cultCost),
+		Description: Description(curRow.Name, st.ListTab, logic, curRow.CanToggle),
+		CanToggle:   curRow.CanToggle,
+		IsToggled:   curRow.IsToggled,
+	}
+
+	uiBytes := ui.BuildSkillDetailUI(view)
+	s.SendUIFormOpen(ui.SkillListFormID, "187.ui", uiBytes)
+	_ = s.SendPacket(ui.SkillChromePacket(ui.SkillDetailChromeText()))
+	_ = s.SendPacket(ui.SkillDetailStylePacket())
+	_ = s.SendPacket(ui.SkillDetailNamePacket(view.Name, view.Level > 0))
+}
+
+// CloseDetail 关闭技能详情子窗体并返回技能列表页
+func CloseDetail(s SessionBridge, st *PanelState) {
+	if s == nil || st == nil {
+		return
+	}
+	st.DetailOpen = false
+	rebuildPanel(s, st)
+}
+
+func handleDetailClick(s SessionBridge, st *PanelState, resourceID int32) {
+	rows := displayRows(s, st)
+	if st.DetailRow < 0 || st.DetailRow >= len(rows) {
+		return
+	}
+	row := rows[st.DetailRow]
+
+	switch resourceID {
+	case ui.SkillDetailToggle:
+		if row.CanToggle {
+			toggleSkillSwitch(s, st, row.Name)
+			openDetail(s, st, st.DetailRow)
+		}
+	case ui.SkillDetailUpgrade:
+		upgradeSkill(s, row.Name, 1, row.MaxLevel, false)
+		openDetail(s, st, st.DetailRow)
+	case ui.SkillDetailUpgradeMax:
+		upgradeSkill(s, row.Name, 0, row.MaxLevel, true)
+		openDetail(s, st, st.DetailRow)
+	}
+}
+
+func toggleSkillSwitch(s SessionBridge, st *PanelState, skillName string) {
+	current := s.ResolveActiveToggleSkillName()
+	if current == skillName {
+		st.ActiveToggleSkill = ""
+		s.SendSystemNotice(fmt.Sprintf("已关闭【%s】", skillName))
+	} else {
+		st.ActiveToggleSkill = skillName
+		s.SendSystemNotice(fmt.Sprintf("已开启【%s】（进入战斗自动生效，不占回合）", skillName))
+	}
+
+	s.UpdateToggleAutoCast(st.ActiveToggleSkill)
+	_ = s.SavePlayer()
+	SendCharacterSkillList(s)
+	s.SyncBattleToggleSkill(st.ActiveToggleSkill)
+}
+
+func upgradeSkill(s SessionBridge, skillName string, addLevel, maxLevel int16, toMax bool) {
+	if maxLevel <= 0 {
+		maxLevel = 10
+	}
+	newLevel, alreadyMax := s.UpgradeLearnedSkill(skillName, addLevel, maxLevel, toMax)
+	if alreadyMax {
+		s.SendSystemNotice(fmt.Sprintf("【%s】已达到最高等级（%d级），无法继续升级", skillName, maxLevel))
+		return
+	}
+	_ = s.SavePlayer()
+	SendCharacterSkillList(s)
+	if toMax {
+		s.SendSystemNotice(fmt.Sprintf("招式【%s】已领悟至大圆满（%d级）！", skillName, maxLevel))
+	} else {
+		s.SendSystemNotice(fmt.Sprintf("招式【%s】研习精进，已提升至 %d 级！", skillName, newLevel))
+	}
+}
+
+func applyPageClick(s SessionBridge, st *PanelState, resourceID int32) bool {
+	sect := s.NormalizedSectCode()
+	nextTab := st.ListTab
+	nextPage := st.ListPage
+	pageCount := PageCount(sect, st.ListTab)
+
+	switch resourceID {
+	case ui.SkillTabMenJi:
+		nextTab, nextPage = TabMenJi, 0
+	case ui.SkillTabMenXiu:
+		nextTab, nextPage = TabMenXiu, 0
+	case ui.SkillTabTongXiu:
+		nextTab, nextPage = TabTongXiu, 0
+	case ui.SkillTabLife:
+		nextTab, nextPage = TabLife, 0
+	case ui.SkillPagePrev:
+		if nextPage > 0 {
+			nextPage--
+		}
+	case ui.SkillPageNext:
+		if nextPage < pageCount-1 {
+			nextPage++
+		}
+	default:
+		return false
+	}
+
+	if nextTab != st.ListTab {
+		newPageCount := PageCount(sect, nextTab)
+		if nextPage >= newPageCount {
+			nextPage = 0
+		}
+	}
+
+	if nextTab == st.ListTab && nextPage == st.ListPage {
+		return false
+	}
+
+	st.ListTab = nextTab
+	st.ListPage = nextPage
+	return true
+}
+
+func handleStatusClick(s SessionBridge, st *PanelState, row int) {
+	rows := displayRows(s, st)
+	if row < 0 || row >= len(rows) {
+		return
+	}
+	clicked := rows[row]
+	if clicked.CanToggle {
+		toggleSkillSwitch(s, st, clicked.Name)
+		rebuildPanel(s, st)
+		return
+	}
+	openDetail(s, st, row)
+}
+
+func handleActionLeftClick(s SessionBridge, st *PanelState) {
+	rows := displayRows(s, st)
+	for _, r := range rows {
+		if r.CanToggle {
+			toggleSkillSwitch(s, st, r.Name)
+			rebuildPanel(s, st)
+			return
+		}
+	}
+	if len(rows) > 0 {
+		openDetail(s, st, 0)
+	}
+}
+
+// HandleAutoToggle 处理自动施放勾选（OpCode 1103 SubCmd 12/13）
+func HandleAutoToggle(s SessionBridge, st *PanelState, pkt *protocol.Packet) {
+	if s == nil || st == nil || pkt == nil || len(pkt.Elements) < 3 {
+		return
+	}
+	subCmd, _ := pkt.GetInteger(0)
+	var clientID, enabledVal int64
+	var ok1, ok2 bool
+	if subCmd == 13 && len(pkt.Elements) >= 4 {
+		clientID, ok1 = pkt.GetInteger(2)
+		enabledVal, ok2 = pkt.GetInteger(3)
+	} else {
+		clientID, ok1 = pkt.GetInteger(1)
+		enabledVal, ok2 = pkt.GetInteger(2)
+	}
+	if !ok1 || !ok2 {
+		return
+	}
+
+	s.EnsureCharacterSkills()
+	enabled := enabledVal == 1
+	cid := int32(clientID)
+
+	if found, toggleable, skillName := s.SetSkillAutoCast(cid, enabled); found {
+		if toggleable {
+			current := s.ResolveActiveToggleSkillName()
+			if enabled {
+				current = skillName
+			} else if current == skillName {
+				current = ""
+			}
+			st.ActiveToggleSkill = current
+			s.UpdateToggleAutoCast(current)
+		}
+		_ = s.SavePlayer()
+	}
+
+	_ = s.SendPacket(AutoToggleAckPacket(cid, int8(enabledVal)))
+	s.SyncBattleAutoSkill(cid, enabled)
+}
+
+// HandlePacket 分发技能协议封包（OpCode 1103）
+func HandlePacket(s SessionBridge, st *PanelState, pkt *protocol.Packet) {
+	if s == nil || st == nil || pkt == nil || len(pkt.Elements) == 0 {
+		return
+	}
+	subCmd, ok := pkt.GetInteger(0)
+	if !ok {
+		return
+	}
+	switch subCmd {
+	case 12, 13:
+		HandleAutoToggle(s, st, pkt)
+	case 15:
+		OpenPanel(s, st)
+	}
+}
+
+// HandlePanelAction 处理技能面板内的详情点击、行选中与翻页
+func HandlePanelAction(s SessionBridge, st *PanelState, resourceID, extra int32) {
+	if s == nil || st == nil {
+		return
+	}
+	if st.DetailOpen {
+		handleDetailClick(s, st, resourceID)
+		return
+	}
+	if row, ok := ui.SkillTableRowIndex(resourceID, extra); ok {
+		openDetail(s, st, row)
+		return
+	}
+	if row, ok := ui.SkillRowIndex(resourceID); ok {
+		handleStatusClick(s, st, row)
+		return
+	}
+	if resourceID == ui.SkillSoftLeft {
+		handleActionLeftClick(s, st)
+		return
+	}
+	if applyPageClick(s, st, resourceID) {
+		rebuildPanel(s, st)
+		return
+	}
+	SendCharacterSkillList(s)
+}

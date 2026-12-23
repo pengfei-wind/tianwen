@@ -9,33 +9,38 @@ import (
 	"tw_wind/lib/ui"
 )
 
+// newMapNPCDataPacket 构造场景 NPC 下发封包（OpCode 2030）
+func newMapNPCDataPacket(n tw_map.MapNPC) *protocol.Packet {
+	pkt := protocol.NewPacket(protocol.OpNPCData)
+	pkt.AddInt(n.ID)
+	pkt.AddShort(n.X)
+	pkt.AddShort(n.Y)
+	pkt.AddInt(n.ModelID)
+	pkt.AddShort(n.InteractionType)
+	pkt.AddShort(n.WeaponClass)
+	pkt.AddString(n.Name)
+	pkt.AddInt(0)
+	pkt.AddInt(0)
+	pkt.AddInt(0)
+	pkt.AddByte(0)
+	pkt.AddInt(0)
+	pkt.AddInt(0)
+	pkt.AddShort(4)
+	pkt.AddByte(int8(len(n.Parts)))
+	for _, part := range n.Parts {
+		pkt.AddByte(part.Slot)
+		pkt.AddInt(part.ImageID)
+	}
+	return pkt
+}
+
 // sendMapNPCs 下发当前地图的常驻 NPC（OpCode 2030）
 func (s *GameSession) sendMapNPCs() {
 	if s.scene == nil {
 		return
 	}
-	for _, npc := range s.scene.NPCs {
-		pkt := protocol.NewPacket(protocol.OpNPCData)
-		pkt.AddInt(npc.ID)
-		pkt.AddShort(npc.X)
-		pkt.AddShort(npc.Y)
-		pkt.AddInt(npc.ModelID)
-		pkt.AddShort(npc.InteractionType)
-		pkt.AddShort(npc.WeaponClass)
-		pkt.AddString(npc.Name)
-		pkt.AddInt(0)
-		pkt.AddInt(0)
-		pkt.AddInt(0)
-		pkt.AddByte(0)
-		pkt.AddInt(0)
-		pkt.AddInt(0)
-		pkt.AddShort(4)
-		pkt.AddByte(int8(len(npc.Parts)))
-		for _, part := range npc.Parts {
-			pkt.AddByte(part.Slot)
-			pkt.AddInt(part.ImageID)
-		}
-		_ = s.SendPacket(pkt)
+	for _, npc := range s.scene.SnapshotNPCs() {
+		_ = s.SendPacket(newMapNPCDataPacket(npc))
 	}
 }
 
@@ -64,22 +69,23 @@ func (s *GameSession) sendMovement(charID int32, x, y int16, mapID int32) {
 // handleMovement 处理角色移动、碰撞与传送阵触发
 func (s *GameSession) handleMovement(pkt *protocol.Packet) {
 	var (
-		charID      int32
-		mapID       int32
-		oldX, oldY  int16
-		targetX     int16
-		targetY     int16
-		moved       bool
-		selfSnap    scenePlayerSnapshot
-		hasSelfSnap bool
-		portalHit   bool
-		portalMapID int32
-		portalX     int16
-		portalY     int16
+		charID          int32
+		mapID           int32
+		oldX, oldY      int16
+		targetX         int16
+		targetY         int16
+		moved           bool
+		selfSnap        scenePlayerSnapshot
+		hasSelfSnap     bool
+		portalHit       bool
+		portalMapID     int32
+		portalX         int16
+		portalY         int16
+		towerAdvanceHit bool
 	)
 
 	s.mu.Lock()
-	if s.stage != StageInWorld || s.player == nil || s.scene == nil || (s.battle != nil && s.battle.active) || s.spectating != nil || len(pkt.Elements) < 5 {
+	if s.stage != StageInWorld || s.player == nil || s.scene == nil || s.InBattle() || s.IsSpectatingLocked() || len(pkt.Elements) < 5 {
 		s.mu.Unlock()
 		return
 	}
@@ -99,13 +105,17 @@ func (s *GameSession) handleMovement(pkt *protocol.Packet) {
 	s.player.Y = targetY
 
 	if portal, ok := s.scene.GetPortal(targetX, targetY); ok {
-		log.Printf("[world] 玩家 %s 触发传送阵 [%s] -> Map %d (%d,%d)",
-			s.player.Name, portal.PortalName, portal.TargetMapID, portal.TargetX, portal.TargetY)
-		if s.switchMap(portal.TargetMapID, portal.TargetX, portal.TargetY) {
-			portalHit = true
-			portalMapID = portal.TargetMapID
-			portalX = portal.TargetX
-			portalY = portal.TargetY
+		if tw_map.IsTowerMapID(mapID) {
+			towerAdvanceHit = true
+		} else {
+			log.Printf("[world] 玩家 %s 触发传送阵 [%s] -> Map %d (%d,%d)",
+				s.player.Name, portal.PortalName, portal.TargetMapID, portal.TargetX, portal.TargetY)
+			if s.switchMap(portal.TargetMapID, portal.TargetX, portal.TargetY) {
+				portalHit = true
+				portalMapID = portal.TargetMapID
+				portalX = portal.TargetX
+				portalY = portal.TargetY
+			}
 		}
 	} else {
 		s.sendMovement(charID, targetX, targetY, mapID)
@@ -115,6 +125,10 @@ func (s *GameSession) handleMovement(pkt *protocol.Packet) {
 	}
 	s.mu.Unlock()
 
+	if towerAdvanceHit {
+		GlobalTowerHub.AdvanceTowerFloor(s, mapID)
+		return
+	}
 	if portalHit {
 		s.leadTeamThroughPortal(charID, portalMapID, portalX, portalY)
 		return
@@ -122,6 +136,9 @@ func (s *GameSession) handleMovement(pkt *protocol.Packet) {
 	if moved {
 		s.broadcastSceneMovementWithSnapshot(mapID, charID, oldX, oldY, targetX, targetY, selfSnap, hasSelfSnap)
 		s.leadTeamFollow(charID, mapID, oldX, oldY, targetX, targetY)
+		if tw_map.IsTowerMapID(mapID) {
+			GlobalTowerHub.CheckWanderingAggro(s, mapID, targetX, targetY)
+		}
 	}
 }
 
@@ -138,6 +155,7 @@ func (s *GameSession) switchMap(targetMapID int32, targetX, targetY int16) bool 
 	}
 	oldMapID := s.player.MapID
 	s.sceneReady = false
+	s.suppressNextBattleMapReload = false
 	s.player.MapID = targetMapID
 	s.player.X = targetX
 	s.player.Y = targetY
@@ -150,9 +168,15 @@ func (s *GameSession) switchMap(targetMapID int32, targetX, targetY int16) bool 
 
 	s.sendMapInfo(newScene.MapID, newScene.MapName)
 	s.sendMovement(s.player.CharID, targetX, targetY, targetMapID)
-	s.sendMapPortals()
+	s.sendCameraAnchor(130)
+	s.sendPlayerBaseData(s.player)
+	s.sendCharacterSkillList()
 	s.sendMapNPCs()
-	s.sendCameraAnchor(137)
+	s.sendPlayerEquips()
+	s.sendPlayerAppearance()
+	s.sendPlayerPets()
+	s.sendMovement(s.player.CharID, targetX, targetY, targetMapID)
+	s.sendTowerWanderingMobs()
 	s.registerAndSyncSceneEntry()
 	return true
 }
@@ -183,6 +207,12 @@ func (s *GameSession) handleCameraAnchor(pkt *protocol.Packet) {
 			s.player.Name, s.player.CharID)
 		s.sendMapPortals()
 		s.sendMapNPCs()
+		s.sendTowerWanderingMobs()
+		mapID := s.player.MapID
+		if s.scene != nil {
+			mapID = s.scene.MapID
+		}
+		s.sendMovement(s.player.CharID, s.player.X, s.player.Y, mapID)
 		s.sendPlayerEquips()
 		s.sendPlayerAppearance()
 		s.sendCharacterAttributesPanel()
@@ -190,7 +220,9 @@ func (s *GameSession) handleCameraAnchor(pkt *protocol.Packet) {
 		s.sendWorldShortcuts()
 		s.sendBattleShortcuts()
 		s.syncExistingScenePlayersToSelf()
-		s.SendSystemNotice("恭迎仙友降临天问修真仙境！世间万安！")
+		if !s.loginNoticeSent {
+			s.SendSystemNotice("恭迎仙友降临天问修真仙境！世间万安！")
+		}
 		s.notifyUnreadMailsOnLogin()
 		shouldSyncFriends := !s.friendSynced
 		if shouldSyncFriends {
@@ -220,6 +252,12 @@ func (s *GameSession) handleCameraAnchor(pkt *protocol.Packet) {
 	}
 
 	if subCmd == 130 && len(pkt.Elements) >= 6 {
+		if s.scene != nil && tw_map.IsTowerMapID(s.scene.MapID) {
+			curMapID := s.scene.MapID
+			s.mu.Unlock()
+			GlobalTowerHub.AdvanceTowerFloor(s, curMapID)
+			return
+		}
 		targetMapID := int32(0)
 		if v, ok := pkt.GetInteger(5); ok {
 			targetMapID = int32(v)
@@ -275,7 +313,7 @@ func (s *GameSession) handleSceneResource(pkt *protocol.Packet) {
 	}
 
 	if subCmd, ok := pkt.GetInteger(0); ok && subCmd == 5 {
-		if (s.battle != nil && s.battle.active) || s.spectating != nil || s.suppressNextBattleMapReload {
+		if s.InBattle() || s.IsSpectatingLocked() || s.suppressNextBattleMapReload {
 			s.suppressNextBattleMapReload = false
 			return
 		}
@@ -305,6 +343,12 @@ func (s *GameSession) handleSceneResource(pkt *protocol.Packet) {
 
 	s.sendMapPortals()
 	s.sendCameraAnchor(137)
+	// 妖塔切层后客户端未必再次上报 SubCmd 105，在镜头锚定后再补发一次 NPC、巡逻鬼火与坐标，避免新层缺少妖王
+	if tw_map.IsTowerMapID(scene.MapID) {
+		s.sendMapNPCs()
+		s.sendTowerWanderingMobs()
+		s.sendMovement(s.player.CharID, s.player.X, s.player.Y, scene.MapID)
+	}
 }
 
 // sendMapPortals 下发当前地图传送阵坐标（OpCode 1126 SubCmd 0）
@@ -634,10 +678,10 @@ func (s *GameSession) handlePlayerBaseDataQuery(pkt *protocol.Packet) {
 		return
 	}
 	if subCmd == playerBaseSubCmdFriendSetting {
-		s.player.mu.Lock()
+		s.player.Lock()
 		s.player.Social.RejectFriendAdd = !s.player.Social.RejectFriendAdd
 		rejected := s.player.Social.RejectFriendAdd
-		s.player.mu.Unlock()
+		s.player.Unlock()
 		_ = s.SavePlayer()
 		if rejected {
 			s.sendFriendNotice("已开启拒绝添加好友")
@@ -659,7 +703,7 @@ func (s *GameSession) handlePlayerBaseDataQuery(pkt *protocol.Packet) {
 
 // handleStatSpecSwitch 处理 Form 332 第二套属性方案开启与切换请求（OpCode 1006 SubCmd 36）
 func (s *GameSession) handleStatSpecSwitch(pkt *protocol.Packet) {
-	if s.battle != nil && s.battle.active {
+	if s.InBattle() {
 		msg := "战斗中无法开启或切换属性方案！"
 		s.SendFloatingNotice(msg)
 		s.SendSystemNotice(msg)
@@ -728,9 +772,9 @@ func (s *GameSession) handleStatSpecSwitch(pkt *protocol.Packet) {
 // handleNPCInteract 处理点击 NPC 交互（OpCode 2405）
 func (s *GameSession) handleNPCInteract(pkt *protocol.Packet) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	if s.stage != StageInWorld || s.player == nil {
+		s.mu.Unlock()
 		return
 	}
 
@@ -741,21 +785,37 @@ func (s *GameSession) handleNPCInteract(pkt *protocol.Packet) {
 
 	npcIDVal, ok := pkt.GetInteger(1)
 	if !ok {
+		s.mu.Unlock()
 		return
 	}
 	npcID := int32(npcIDVal)
+	s.towerUI.Reset()
+
+	if s.scene != nil && tw_map.IsTowerMapID(s.scene.MapID) {
+		curMapID := s.scene.MapID
+		handled, triggerMobID := s.handleTowerNPCInteract(curMapID, npcID)
+		if handled {
+			s.mu.Unlock()
+			if triggerMobID > 0 {
+				GlobalTowerHub.TriggerEntityBattle(s, curMapID, triggerMobID)
+			}
+			return
+		}
+	}
 
 	if def, found := npc.GetNPC(npcID); found && def.Category == npc.CategoryBattle && GlobalTeamHub.IsFollowingMember(s.player.CharID) {
 		receipt := protocol.NewPacket(protocol.OpNPCInteract)
 		receipt.AddByte(3)
 		_ = s.SendPacket(receipt)
 		s.SendNotice("组队状态下只有队长才能打怪。")
+		s.mu.Unlock()
 		return
 	}
 
 	if err := npc.DispatchClick(s, npcID, subCmd); err != nil {
 		log.Printf("[npc] 玩家 %s 点击 NPC %d 失败: %v", s.player.Name, npcID, err)
 	}
+	s.mu.Unlock()
 }
 
 // handleNPCDialog 处理弹窗二次确认（OpCode 1176 SubCmd 4）

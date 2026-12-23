@@ -9,6 +9,11 @@ const (
 	PetSkillReviveName = "回魂咒"
 	PetSkillHealName   = "甘霖"
 
+	// PetSkillReviveFixedHP 宠物回魂咒固定恢复气血值
+	PetSkillReviveFixedHP int32 = 500
+	// PetSkillHealFixedHP 宠物甘霖固定恢复气血值
+	PetSkillHealFixedHP int32 = 1000
+
 	// 宠物技能图标索引（sheet/10000*100 + frame）
 	PetSkillReviveIconID int32 = 58716
 	PetSkillHealIconID   int32 = 58706
@@ -32,12 +37,13 @@ func init() {
 		IsRevive:      true,
 		Formula: SkillFormula{
 			EffectType:      EffectTypeHealHP,
-			BaseAmount:      0,
-			AttackRate:      0.80,
-			TargetMaxHPRate: 0.10,
+			BaseAmount:      PetSkillReviveFixedHP,
+			AttackRate:      0,
+			TargetMaxHPRate: 0,
 			LevelScaling:    0,
 			Variance:        0,
-			CanCrit:         true,
+			CanCrit:         false,
+			FixedAmount:     true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -57,12 +63,13 @@ func init() {
 		CooldownTurns:         0,
 		Formula: SkillFormula{
 			EffectType:      EffectTypeHealHP,
-			BaseAmount:      0,
-			AttackRate:      0.80,
-			TargetMaxHPRate: 0.10,
+			BaseAmount:      PetSkillHealFixedHP,
+			AttackRate:      0,
+			TargetMaxHPRate: 0,
 			LevelScaling:    0,
 			Variance:        0,
-			CanCrit:         true,
+			CanCrit:         false,
+			FixedAmount:     true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,

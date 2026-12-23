@@ -13,19 +13,19 @@ const (
 	VipMenuResource int32 = 322000
 	TrumpetFormID   int32 = 151 // 原生千里传音窗体（含表情、颜色与输入框）
 
-	VipBtnTrumpet  int32 = 322001
-	VipBtnEquip    int32 = 322002
-	VipBtnFabao    int32 = 322003
-	VipBtnWing     int32 = 322004
-	VipBtnShop     int32 = 322005
-	VipBtnConsign  int32 = 322006
-	VipBtnDesc     int32 = 322007
-	VipBtnStorage  int32 = 322008
+	VipBtnTrumpet int32 = 322001
+	VipBtnEquip   int32 = 322002
+	VipBtnFabao   int32 = 322003
+	VipBtnWing    int32 = 322004
+	VipBtnShop    int32 = 322005
+	VipBtnConsign int32 = 322006
+	VipBtnDesc    int32 = 322007
+	VipBtnStorage int32 = 322008
 	VipBtnOffline int32 = 322009
 	VipBtnTongbao int32 = 322010
 	VipBtnWelfare int32 = 322011
 
-	VipTrumpetInfoLabel int32 = 322021
+	VipTrumpetInfoLabel   int32 = 322021
 	VipTrumpetInput       int32 = 322022
 	VipTrumpetHintLabel   int32 = 322023
 	VipTrumpetActionTable int32 = 322060

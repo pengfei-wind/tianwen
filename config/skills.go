@@ -152,6 +152,7 @@ type SkillFormula struct {
 	LevelScaling    int32
 	Variance        float64 // 浮动比例
 	CanCrit         bool
+	FixedAmount     bool // 固定按基础数值结算，不受暴击、增伤、强化与回复加成影响
 }
 
 // SkillVisuals 技能动作与特效配置

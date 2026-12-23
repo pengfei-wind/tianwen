@@ -1,0 +1,1845 @@
+package player
+
+import (
+	"errors"
+	"fmt"
+	"log"
+	"math"
+	"net"
+	"strings"
+	"sync"
+	"time"
+
+	"tw_wind/config"
+	"tw_wind/lib/pet"
+	"tw_wind/lib/skill"
+)
+
+type MartialSoul struct {
+	SoulID    int32
+	Name      string
+	Stage     int16   // 武魂套装档位
+	Star      int16   // 最高槽位等级
+	SlotStars []int16 // 十三星宿槽位等级
+	Bonus     CombatStats
+	Skills    []int32
+	ExtFields map[string]any
+}
+
+// GetBonusStats 返回武魂提供的属性加成
+func (ms *MartialSoul) GetBonusStats() CombatStats {
+	if ms == nil {
+		return CombatStats{}
+	}
+	return ms.Bonus
+}
+
+// EnsureMartialSoul 初始化武魂数据结构并对齐十三星宿槽位
+func (p *Player) EnsureMartialSoul() *MartialSoul {
+	if p == nil {
+		return nil
+	}
+	if p.Soul == nil {
+		p.Soul = &MartialSoul{
+			SoulID: 1,
+			Name:   "天梁",
+		}
+	}
+	if len(p.Soul.SlotStars) < WuhunSlotCount {
+		padded := make([]int16, WuhunSlotCount)
+		copy(padded, p.Soul.SlotStars)
+		p.Soul.SlotStars = padded
+	} else if len(p.Soul.SlotStars) > WuhunSlotCount {
+		p.Soul.SlotStars = p.Soul.SlotStars[:WuhunSlotCount]
+	}
+	p.SyncMartialSoulSummary()
+	return p.Soul
+}
+
+// SyncMartialSoulSummary 同步武魂名称、套装档位与附体属性加成
+func (p *Player) SyncMartialSoulSummary() {
+	if p == nil || p.Soul == nil {
+		return
+	}
+	ms := p.Soul
+	var maxLevel int16
+	var maxSlot int
+	for idx, lvl := range ms.SlotStars {
+		if lvl < 0 {
+			ms.SlotStars[idx] = 0
+			lvl = 0
+		} else if lvl > WuhunMaxLevel {
+			ms.SlotStars[idx] = WuhunMaxLevel
+			lvl = WuhunMaxLevel
+		}
+		if lvl > maxLevel {
+			maxLevel = lvl
+			maxSlot = idx
+		}
+	}
+	ms.Stage = WuhunSetTier(ms.SlotStars)
+	ms.Star = maxLevel
+	if maxSlot >= 0 && maxSlot < len(WuhunSlotDefs) {
+		ms.Name = WuhunSlotDefs[maxSlot].StarName
+	}
+	ms.Bonus = ComputeWuhunEquipmentBonus(p.Equipment, ms.SlotStars)
+}
+
+// Wing 羽翼数据，对应协议 1603 三层羽翼外观
+type Wing struct {
+	WingID       int32
+	Name         string
+	Level        int16
+	SpriteID     int32
+	StatBonus    CombatStats
+	Skills       []int32
+	MirrorPartID int8
+	AccentPartID int8
+}
+
+// GetBonusStats 返回羽翼属性加成
+func (w *Wing) GetBonusStats() CombatStats {
+	if w == nil {
+		return CombatStats{}
+	}
+	return w.StatBonus
+}
+
+// Mount 坐骑数据
+type Mount struct {
+	MountID   int32
+	Name      string
+	SpriteID  int32
+	IsRiding  bool
+	StatBonus CombatStats
+}
+
+// GetBonusStats 骑乘状态下返回坐骑属性加成
+func (m *Mount) GetBonusStats() CombatStats {
+	if m != nil && m.IsRiding {
+		return m.StatBonus
+	}
+	return CombatStats{}
+}
+
+// TitleDefinition 称号配置
+type TitleDefinition struct {
+	TitleID     int32
+	Name        string
+	Bonus       CombatStats
+	Description string
+}
+
+// Wealth 角色货币与生产精力
+type Wealth struct {
+	SilverCoins       int64
+	StorageSilver     int64
+	ReserveCoins      int64 // 绑定消费货币，锻造、武魂淬炼、羽毛合成及部分商店优先扣除
+	ImmortalCrystals  int32
+	TongBao           int32 // 通宝，用于猎魔等消费
+	RechargePoints    int32
+	Cultivation       int32 // 修为，用于提升门派技能
+	Aura              int32 // 灵气
+	Stamina           int16
+	MaxStamina        int16
+	VitalityEnergy    int16
+	MaxVitalityEnergy int16
+	SectContribution  int32
+	GuildContribution int32
+	Popularity        int32
+	ChivalryPoints    int32
+	ArenaPoints       int32
+}
+
+// LearnedSkill 已习得技能
+type LearnedSkill struct {
+	SkillID     int32
+	Name        string
+	Level       int16
+	Proficiency int32
+	CostType    int8 // 0:MP, 1:HP, 2:SP
+	CostValue   int32
+	AutoCast    bool
+	BonusStats  CombatStats // 技能等级提供的常驻属性
+}
+
+// SkillBook 技能列表与默认挂机动作
+type SkillBook struct {
+	Skills        map[int32]*LearnedSkill
+	DefaultAction int32 // 0 代表普通攻击
+}
+
+// QuestStatus 任务状态
+type QuestStatus int8
+
+const (
+	QuestStatusAvailable QuestStatus = 0 // 可接取
+	QuestStatusAccepted  QuestStatus = 1 // 进行中
+	QuestStatusReady     QuestStatus = 2 // 待交付
+	QuestStatusCompleted QuestStatus = 3 // 已完成
+)
+
+// PlayerQuest 任务进度
+type PlayerQuest struct {
+	QuestID  string
+	Name     string
+	Status   QuestStatus
+	Progress map[string]int32
+}
+
+// AutoHealConfig 挂机自动吃药与战后自动回复储备配置
+type AutoHealConfig struct {
+	Enabled     bool
+	HPThreshold int8
+	MPThreshold int8
+	AutoHPPool  int64 // 大红药包剩余自动回血储备
+	AutoMPPool  int64 // 大蓝药包剩余自动回蓝储备
+	AutoHPUsed  int64 // 大红药包累计已用回血量
+	AutoMPUsed  int64 // 大蓝药包累计已用回蓝量
+}
+
+// ClientGameConfig 客户端基础设置
+type ClientGameConfig struct {
+	EnableMusic      bool
+	EnableSFX        bool
+	ReceiveWorldChat bool
+	WorldShortcuts   []ShortcutSlot `json:"world_shortcuts,omitempty"`
+	BattleShortcuts  []ShortcutSlot `json:"battle_shortcuts,omitempty"`
+}
+
+// PKSystem PK 模式与红名值
+type PKSystem struct {
+	Mode    int8 // 0:和平, 1:善恶组队, 2:自由混战
+	PKValue int16
+}
+
+// TeamInfo 组队信息
+type TeamInfo struct {
+	TeamID      int64
+	IsLeader    bool
+	LeaderID    int32
+	FormationID int16
+	IsFollowing bool
+}
+
+// SocialInfo 社交与宗族信息
+type SocialInfo struct {
+	Spouse          string
+	GuildID         int64
+	GuildName       string
+	FamilyName      string
+	PreviousName    string
+	Friends         []int32
+	Blacklist       []int32
+	FriendIntimacy  map[int32]int32 `json:"friend_intimacy,omitempty"`
+	RejectFriendAdd bool            `json:"reject_friend_add,omitempty"`
+}
+
+// BattleState 战斗状态
+type BattleState int8
+
+const (
+	StateNone            BattleState = 0 // 非战斗
+	StateWaitingCommand  BattleState = 1 // 等待下达指令
+	StateExecutingAction BattleState = 2 // 执行动作
+	StateRoundEnd        BattleState = 3 // 回合结算
+	StateBattleEnded     BattleState = 4 // 战斗结束
+)
+
+// MaxVipLevel 客户端 6141616.png 对应的 VIP 等级上限（0 为无 VIP，1..9 为 V1..V9）
+const MaxVipLevel int8 = 9
+
+// ClampVipLevel 将 VIP 等级裁剪至客户端支持的 0..9 范围
+func ClampVipLevel(v int8) int8 {
+	if v < 0 {
+		return 0
+	}
+	if v > MaxVipLevel {
+		return MaxVipLevel
+	}
+	return v
+}
+
+// FormatVipLabel 格式化 VIP 等级展示文本
+func FormatVipLabel(v int8) string {
+	clamped := ClampVipLevel(v)
+	if clamped <= 0 {
+		return "无"
+	}
+	return fmt.Sprintf("V%d", clamped)
+}
+
+// VipPrivilegeState 记录账号角色在 VIP 特权面板中的每日配额与离线补偿状态
+type VipPrivilegeState struct {
+	TrumpetDate           string `json:"trumpet_date,omitempty"`
+	TrumpetUsed           int32  `json:"trumpet_used,omitempty"`
+	WelfareDate           string `json:"welfare_date,omitempty"`
+	TongbaoDate           string `json:"tongbao_date,omitempty"`
+	OfflinePendingMinutes int32  `json:"offline_pending_minutes,omitempty"`
+	LastOfflineCalcAt     int64  `json:"last_offline_calc_at,omitempty"`
+}
+
+// Player 玩家角色数据
+type Player struct {
+	mu sync.RWMutex `json:"-"`
+
+	Conn                  net.Conn `json:"-"`
+	AccountID             int64
+	SlotIndex             int8 // 选角栏位 (0..2)
+	Username              string
+	AuthToken             string
+	AccountStatus         int8 // 0:正常, 1:禁言, 2:封禁
+	VipLevel              int8
+	IsSafetyLocked        bool
+	CreateTime            int64
+	LastLoginTime         int64
+	LastSaveTime          int64
+	Revision              int64      // 乐观锁版本号
+	needsPersistenceFlush bool       `json:"-"`
+	ConnLock              sync.Mutex `json:"-"`
+
+	CharID         int32
+	Name           string
+	SectID         int16 // 门派与种族复合编号，十位代表门派，个位代表种族
+	SectCode       int8  // 门派编号 (1..8)
+	RaceCode       int8  // 种族编号 (1人族, 2妖族, 3海族, 4羽族)
+	Gender         int8  // 0:女, 1:男
+	SpriteID       int32
+	AvatarID       int32
+	HairID         int32
+	Title          string
+	TitleID        int32
+	TitleBonus     CombatStats
+	UnlockedTitles map[int32]int64
+	RealmBadge     int8 // 实力徽章等级 (0「民」..13「天」)
+	Reincarnation  int8
+
+	HP int32
+	MP int32
+	SP int16
+
+	TotalStats CombatStats
+
+	Level           int8
+	Exp             int64
+	NextLevelExp    int64
+	PotentialPoints int16 // 已通过经验兑换获得的潜能点数（上限等于当前等级）
+
+	MapID        int32
+	X            int16
+	Y            int16
+	Direction    int16
+	MountVisible bool
+
+	Build DualBuild
+
+	Bag                 *Inventory
+	MaterialBag         *Inventory
+	Equipment           *Inventory
+	Storage             *Inventory
+	EssenceSlot         *Inventory
+	ShopBuyback         []*ShopBuybackEntry `json:"shop_buyback,omitempty"`
+	BagExpandCount      int8                // 随身背包扩容次数 (0..3，每次 +9 格)
+	MaterialExpandCount int8                // 材料背包扩容次数 (0..5，每次 +9 格)
+	StorageExpandCount  int8                // 仓库扩容次数 (0..8，对应 18..90 格)
+
+	Mounts       []*Mount
+	CurrentMount *Mount
+	Pets         []*Pet
+	Soul         *MartialSoul
+	Mohun        *MohunSystem
+	Fabao        *FabaoSystem `json:"fabao,omitempty"`
+	Wing         *Wing
+
+	Wealth          Wealth
+	Skills          SkillBook
+	LifeSkills      map[int32]int16
+	Cultivations    CultivationLevel
+	PetCultivations CultivationLevel
+	Quests          map[string]*PlayerQuest
+	AutoHeal        AutoHealConfig
+	AutoBattle      bool
+	Config          ClientGameConfig
+	PK              PKSystem
+	Team            TeamInfo
+	Social          SocialInfo
+	VipPrivilege    VipPrivilegeState `json:"vip_privilege,omitempty"`
+
+	State BattleState `json:"-"`
+
+	Modifiers  []StatModifier `json:"-"`
+	Components map[string]any
+	ExtData    map[string]any
+}
+
+// ExperienceRequiredForLevel 计算升到下一级所需经验
+func ExperienceRequiredForLevel(level int) int64 {
+	if level < 1 || level >= 125 {
+		return 0
+	}
+	return int64(100 * level * level)
+}
+
+// NewPlayer 创建 1 级初始角色
+func NewPlayer(conn net.Conn, accountID int64, slotIndex int8, charID int32, name string, sectID int16, gender int8, spriteID int32) *Player {
+	sectCode := int8(sectID / 10)
+	raceCode := int8(sectID % 10)
+
+	now := time.Now()
+	p := &Player{
+		Conn:          conn,
+		AccountID:     accountID,
+		SlotIndex:     slotIndex,
+		Revision:      1,
+		CharID:        charID,
+		Name:          name,
+		AccountStatus: 0,
+		CreateTime:    now.UnixMilli(),
+		SectID:        sectID,
+		SectCode:      sectCode,
+		RaceCode:      raceCode,
+		Gender:        gender,
+		SpriteID:      spriteID,
+		HairID:        spriteID,
+		AvatarID:      int32(ResolvePlayerAvatarID(spriteID, raceCode, gender)),
+		Title:         "新秀",
+		TitleID:       1001,
+		TitleBonus:    CombatStats{MaxHP: 50},
+		UnlockedTitles: map[int32]int64{
+			1001: now.Unix(),
+		},
+		Level:        1,
+		Exp:          0,
+		NextLevelExp: ExperienceRequiredForLevel(1),
+		MapID:        2,
+		X:            41,
+		Y:            40,
+		Direction:    2,
+		MountVisible: true,
+
+		Build: DualBuild{
+			BuildOne: StatPoints{
+				Strength:         0,
+				Defense:          0,
+				Vitality:         0,
+				Intellect:        0,
+				Agility:          0,
+				UnassignedPoints: 5,
+			},
+			SpecUnlocked: false,
+		},
+
+		Bag:         NewInventory("随身背包", DefaultBagCapacity),
+		MaterialBag: NewInventory("材料背包", DefaultMaterialRows*BagSlotsPerRow),
+		Equipment:   NewInventory("已穿装备", 16),
+		Storage:     NewInventory("随身仓库", DefaultStorageCapacity),
+		EssenceSlot: NewInventory("魔精镶嵌槽", 8),
+
+		Mounts: make([]*Mount, 0),
+
+		Wealth: Wealth{
+			SilverCoins:       1000,
+			ReserveCoins:      5000,
+			ImmortalCrystals:  0,
+			RechargePoints:    0,
+			Cultivation:       0,
+			Stamina:           100,
+			MaxStamina:        100,
+			VitalityEnergy:    100,
+			MaxVitalityEnergy: 100,
+			SectContribution:  0,
+			GuildContribution: 0,
+			Popularity:        100,
+			ChivalryPoints:    0,
+			ArenaPoints:       0,
+		},
+
+		Skills: SkillBook{
+			Skills: make(map[int32]*LearnedSkill),
+		},
+		LifeSkills: make(map[int32]int16),
+		Quests:     make(map[string]*PlayerQuest),
+
+		AutoHeal: AutoHealConfig{
+			Enabled:     true,
+			HPThreshold: 30,
+			MPThreshold: 20,
+		},
+		AutoBattle: false,
+		Config: ClientGameConfig{
+			EnableMusic:      true,
+			EnableSFX:        true,
+			ReceiveWorldChat: true,
+		},
+		PK: PKSystem{
+			Mode:    0,
+			PKValue: 0,
+		},
+		Social: SocialInfo{
+			Friends:        make([]int32, 0),
+			Blacklist:      make([]int32, 0),
+			FriendIntimacy: make(map[int32]int32),
+		},
+
+		Components: make(map[string]any),
+		ExtData:    make(map[string]any),
+	}
+
+	p.RegisterModifier(p.Equipment)
+	p.RegisterModifier(p.EssenceSlot)
+
+	p.RecalculateStats()
+	p.HP = p.TotalStats.MaxHP
+	p.MP = p.TotalStats.MaxMP
+	p.SP = 0
+
+	return p
+}
+
+// AllocatePoints 分配心法潜能点（OpCode 1128）
+func (p *Player) AllocatePoints(spec int8, str, def, vit, intel, agi int16) error {
+	if spec != 0 && spec != 1 {
+		return errors.New("无效的属性方案编号")
+	}
+	if str < 0 || def < 0 || vit < 0 || intel < 0 || agi < 0 {
+		return errors.New("分配点数不能为负数")
+	}
+	totalCost := str + def + vit + intel + agi
+	if totalCost <= 0 {
+		return errors.New("分配点数必须大于零")
+	}
+
+	if spec == 1 && !p.Build.SpecUnlocked {
+		return errors.New("第二套心法方案尚未解锁")
+	}
+
+	targetBuild := &p.Build.BuildOne
+	if spec == 1 {
+		targetBuild = &p.Build.BuildTwo
+	}
+
+	if targetBuild.UnassignedPoints < totalCost {
+		return fmt.Errorf("潜能点不足，当前剩余: %d，请求分配: %d", targetBuild.UnassignedPoints, totalCost)
+	}
+
+	targetBuild.UnassignedPoints -= totalCost
+	targetBuild.Strength += str
+	targetBuild.Defense += def
+	targetBuild.Vitality += vit
+	targetBuild.Intellect += intel
+	targetBuild.Agility += agi
+
+	p.RecalculateStats()
+	return nil
+}
+
+// UnlockSecondBuild 开启第二套属性方案并补足对应的初始可分配潜能点
+func (p *Player) UnlockSecondBuild() (int16, error) {
+	if p == nil {
+		return 0, errors.New("角色实例为空")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.Build.SpecUnlocked {
+		return p.Build.BuildTwo.UnassignedPoints, errors.New("第二套属性方案已经开启")
+	}
+	if p.Build.BuildTwo.TotalPoints() <= 0 {
+		p.Build.BuildTwo = StatPoints{UnassignedPoints: p.ExpectedSpecTotalPoints()}
+	}
+	p.Build.SpecUnlocked = true
+	return p.Build.BuildTwo.UnassignedPoints, nil
+}
+
+// SwitchActiveSpec 在已开启的第一套与第二套属性方案之间切换并重算属性
+func (p *Player) SwitchActiveSpec(targetSpec int8) (bool, error) {
+	if p == nil {
+		return false, errors.New("角色实例为空")
+	}
+	if targetSpec != 0 && targetSpec != 1 {
+		return false, errors.New("无效的属性方案编号")
+	}
+
+	p.mu.Lock()
+	if targetSpec == 1 && !p.Build.SpecUnlocked {
+		p.mu.Unlock()
+		return false, errors.New("第二套属性方案尚未开启")
+	}
+	if p.Build.ActiveSpec == targetSpec {
+		p.mu.Unlock()
+		return false, nil
+	}
+	p.Build.ActiveSpec = targetSpec
+	p.mu.Unlock()
+
+	p.RecalculateStats()
+	return true, nil
+}
+
+// LevelUp 角色升级，发放 5 点潜能并回满气血法力
+func (p *Player) LevelUp() {
+	if p.Level >= 125 {
+		return
+	}
+	p.Level++
+	p.Build.BuildOne.UnassignedPoints += 5
+	if p.Build.SpecUnlocked {
+		p.Build.BuildTwo.UnassignedPoints += 5
+	}
+	p.NextLevelExp = ExperienceRequiredForLevel(int(p.Level))
+
+	p.RecalculateStats()
+	p.HP = p.TotalStats.MaxHP
+	p.MP = p.TotalStats.MaxMP
+
+	log.Printf("[player] %s 升级至 Lv.%d", p.Name, p.Level)
+}
+
+func (p *Player) SectName() string {
+	return SectName(p.SectCode)
+}
+
+func (p *Player) RaceName() string {
+	return RaceName(p.RaceCode)
+}
+
+// ConvertRace 转换角色种族并同步复合门派编号、骨骼外观与战斗属性
+func (p *Player) ConvertRace(newRace int8) error {
+	if p == nil {
+		return fmt.Errorf("角色对象为空")
+	}
+	if newRace < RaceHuman || newRace > RaceFeather {
+		return fmt.Errorf("无效的种族编号: %d", newRace)
+	}
+	def, ok := ResolveAppearanceForRace(newRace, p.Gender)
+	if !ok {
+		return fmt.Errorf("未找到种族 %d 与性别 %d 对应的外观定义", newRace, p.Gender)
+	}
+
+	p.mu.Lock()
+	if p.SectCode <= 0 && p.SectID >= 10 {
+		p.SectCode = int8(p.SectID / 10)
+	}
+	p.RaceCode = newRace
+	p.SectID = int16(p.SectCode)*10 + int16(newRace)
+	p.SpriteID = def.SpriteID
+	p.AvatarID = def.AvatarID
+	p.HairID = def.AvatarID
+	p.mu.Unlock()
+
+	p.RecalculateStats()
+	return nil
+}
+
+func (p *Player) RegisterModifier(mod StatModifier) {
+	if mod != nil {
+		p.Modifiers = append(p.Modifiers, mod)
+	}
+}
+
+// ReincarnationDescription 返回转世阶数文本
+func (p *Player) ReincarnationDescription() string {
+	switch p.Reincarnation {
+	case 0:
+		return "未转世"
+	case 1:
+		return "一转破凡"
+	case 2:
+		return "二转伏魔"
+	case 3:
+		return "三转飞仙"
+	default:
+		return fmt.Sprintf("%d转金仙", p.Reincarnation)
+	}
+}
+
+// RecalculateStats 重算角色总属性与战力徽章，并限制气血法力不超过上限
+func (p *Player) RecalculateStats() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.Equipment != nil {
+		p.Build.EquipmentBonus = p.Equipment.GetBonusPoints()
+	}
+	p.TotalStats = p.computeTotalStatsLocked()
+	p.RealmBadge = StrengthBadgeFromPower(ComputePlayerPowerBreakdown(p).GrandTotal)
+
+	if p.HP > p.TotalStats.MaxHP || p.HP == 0 {
+		p.HP = p.TotalStats.MaxHP
+	}
+	if p.MP > p.TotalStats.MaxMP || p.MP == 0 {
+		p.MP = p.TotalStats.MaxMP
+	}
+	if p.SP > p.TotalStats.MaxSP {
+		p.SP = p.TotalStats.MaxSP
+	}
+	p.recalculatePetsLocked()
+}
+
+// GetTotalStats 返回角色当前总战斗属性
+func (p *Player) GetTotalStats() CombatStats {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.computeTotalStatsLocked()
+}
+
+func (p *Player) computeTotalStatsLocked() CombatStats {
+	build := p.Build
+	if p.Equipment != nil {
+		build.EquipmentBonus = p.Equipment.GetBonusPoints()
+	}
+
+	total := build.GetBonusStats(p.RaceCode, p.Level)
+
+	for _, mod := range p.Modifiers {
+		if mod != nil {
+			total.Add(mod.GetBonusStats())
+		}
+	}
+
+	if p.Soul != nil {
+		if len(p.Soul.SlotStars) > 0 {
+			total.Add(ComputeWuhunEquipmentBonus(p.Equipment, p.Soul.SlotStars))
+		} else {
+			total.Add(p.Soul.Bonus)
+		}
+	}
+
+	if p.Mohun != nil {
+		total.Add(ComputeMohunEquippedBonus(p.Mohun))
+	}
+
+	if p.Fabao != nil {
+		total.Add(ComputeFabaoBonusStats(p))
+	}
+
+	if p.Wing != nil {
+		total.Add(p.Wing.GetBonusStats())
+	}
+
+	if p.CurrentMount != nil {
+		total.Add(p.CurrentMount.GetBonusStats())
+	}
+
+	total.Add(p.TitleBonus)
+	total.Add(p.Cultivations.GetBonusStats())
+
+	for _, skill := range p.Skills.Skills {
+		if skill != nil {
+			total.Add(skill.BonusStats)
+		}
+	}
+
+	// 强身术按百分比提升气血上限，冥想术按固定点数提升法力上限
+	if fitnessLvl, ok := p.LifeSkills[skill.LifeSkillFitness]; ok && fitnessLvl > 0 {
+		rate := float64(fitnessLvl) * 0.01
+		total.MaxHP += int32(math.Round(float64(total.MaxHP) * rate))
+	}
+	if medLvl, ok := p.LifeSkills[skill.LifeSkillMeditation]; ok && medLvl > 0 {
+		total.MaxMP += int32(medLvl) * 20
+	}
+
+	// 万分比生命与法力上限加成
+	if total.MaxHPPercent > 0 {
+		total.MaxHP += int32(math.Round(float64(total.MaxHP) * float64(total.MaxHPPercent) / 10000.0))
+	}
+	if total.MaxMPPercent > 0 {
+		total.MaxMP += int32(math.Round(float64(total.MaxMP) * float64(total.MaxMPPercent) / 10000.0))
+	}
+	if total.DefenseEnhance > 0 {
+		rate := float64(total.DefenseEnhance) / 10000.0
+		total.PhysDef += int32(math.Round(float64(total.PhysDef) * rate))
+		total.MagDef += int32(math.Round(float64(total.MagDef) * rate))
+	}
+
+	if p.Equipment != nil {
+		total.Add(ComputeEquipmentSetBonus(p.Equipment))
+	}
+
+	// 武魂套装五维百分比加成
+	if p.Soul != nil && len(p.Soul.SlotStars) > 0 {
+		ApplyWuhunSetBonus(&total, WuhunSetTier(p.Soul.SlotStars))
+	}
+
+	return total
+}
+
+// FormatAttributeTabStrings 生成人物属性面板四大页签文本（Screen 8 Element 8005）
+func (p *Player) FormatAttributeTabStrings() []string {
+	stats := p.TotalStats
+	if stats.MaxHP == 0 {
+		stats = p.GetTotalStats()
+	}
+
+	power := p.CalculateCombatPower()
+	tab0 := fmt.Sprintf("0*0等级：%d_战力：%d_称号：%s_生命：%d/%d_法力：%d/%d_怒气：%d/%d_转世：%s_升级经验：%d_实际经验：%d",
+		p.Level,
+		power,
+		p.Title,
+		p.HP, stats.MaxHP,
+		p.MP, stats.MaxMP,
+		p.SP, stats.MaxSP,
+		p.ReincarnationDescription(),
+		p.NextLevelExp,
+		p.Exp,
+	)
+
+	tab1Parts := []string{
+		fmt.Sprintf("1*0攻击：%d", stats.PhysAtk),
+		fmt.Sprintf("法攻：%d", stats.MagAtk),
+		fmt.Sprintf("防御：%d", stats.PhysDef),
+		fmt.Sprintf("法防：%d", stats.MagDef),
+		fmt.Sprintf("速度：%d", stats.Speed),
+		fmt.Sprintf("命中：%d", stats.Hit),
+		fmt.Sprintf("闪躲：%d", stats.Dodge),
+	}
+	appendNonZeroPct := func(label string, val int16) {
+		if val <= 0 {
+			return
+		}
+		tab1Parts = append(tab1Parts, fmt.Sprintf("%s：%.1f%%", label, float64(val)/100.0))
+	}
+	appendNonZeroPct("物暴几率", stats.PhysCrit)
+	appendNonZeroPct("法暴几率", stats.MagCrit)
+	if stats.CritDamage > BaseCritDamageBP {
+		appendNonZeroPct("暴击加强", stats.CritDamage-BaseCritDamageBP)
+	}
+	appendNonZeroPct("暴伤回避", stats.CritDamageResist)
+	appendNonZeroPct("攻击强化", stats.PhysDamageBonus)
+	appendNonZeroPct("法攻强化", stats.MagDamageBonus)
+	appendNonZeroPct("防御强化", stats.PhysDamageReduce)
+	appendNonZeroPct("法防强化", stats.MagDamageReduce)
+	appendNonZeroPct("物暴回避", stats.PhysCritResist)
+	appendNonZeroPct("法暴回避", stats.MagCritResist)
+	tab1 := strings.Join(tab1Parts, "_")
+
+	tab2 := fmt.Sprintf("2*0雷暴几率：%d%%_风暴几率：%d%%_火暴几率：%d%%_水暴几率：%d%%_土暴几率：%d%%",
+		stats.LightningCrit,
+		stats.WindCrit,
+		stats.FireCrit,
+		stats.WaterCrit,
+		stats.EarthCrit,
+	)
+
+	tab3 := fmt.Sprintf("3*0银两：%d_储备金：%d_充值积分：%d_仙晶：%d_修为：%d_体力：%d/%d_活力：%d/%d_门贡：%d_人气(功德)：%d_PK值：%d_配偶：%s_帮派：%s_家族：%s_曾用名：%s",
+		p.Wealth.SilverCoins,
+		p.Wealth.ReserveCoins,
+		p.Wealth.RechargePoints,
+		p.Wealth.ImmortalCrystals,
+		p.Wealth.Cultivation,
+		p.Wealth.Stamina, p.Wealth.MaxStamina,
+		p.Wealth.VitalityEnergy, p.Wealth.MaxVitalityEnergy,
+		p.Wealth.SectContribution,
+		p.Wealth.Popularity,
+		p.PK.PKValue,
+		p.Social.Spouse,
+		p.Social.GuildName,
+		p.Social.FamilyName,
+		p.Social.PreviousName,
+	)
+
+	return []string{tab0, tab1, tab2, tab3}
+}
+
+func (p *Player) GetID() int32 {
+	return p.CharID
+}
+
+func (p *Player) GetName() string {
+	return p.Name
+}
+
+func (p *Player) GetLevel() int8 {
+	return p.Level
+}
+
+func addInt32Saturated(cur, amount int32) int32 {
+	if cur < 0 {
+		cur = 0
+	}
+	if amount <= 0 {
+		return cur
+	}
+	sum := int64(cur) + int64(amount)
+	if sum > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	return int32(sum)
+}
+
+func addInt64Saturated(cur, amount int64) int64 {
+	if cur < 0 {
+		cur = 0
+	}
+	if amount <= 0 {
+		return cur
+	}
+	if cur > math.MaxInt64-amount {
+		return math.MaxInt64
+	}
+	return cur + amount
+}
+
+func (p *Player) GetSilver() int64 {
+	return p.Wealth.SilverCoins
+}
+
+func (p *Player) AddSilver(amount int64) {
+	if p == nil || amount <= 0 {
+		return
+	}
+	p.Wealth.SilverCoins = addInt64Saturated(p.Wealth.SilverCoins, amount)
+}
+
+func (p *Player) DeductSilver(amount int64) bool {
+	if amount <= 0 {
+		return true
+	}
+	if p.Wealth.SilverCoins < amount {
+		return false
+	}
+	p.Wealth.SilverCoins -= amount
+	return true
+}
+
+func (p *Player) GetReserveCoins() int64 {
+	if p == nil {
+		return 0
+	}
+	return p.Wealth.ReserveCoins
+}
+
+func (p *Player) AddReserveCoins(amount int64) {
+	if p == nil || amount <= 0 {
+		return
+	}
+	p.Wealth.ReserveCoins = addInt64Saturated(p.Wealth.ReserveCoins, amount)
+}
+
+// DeductReserveCoins 扣除指定数量储备金，余额不足时返回 false
+func (p *Player) DeductReserveCoins(amount int64) bool {
+	if amount <= 0 {
+		return true
+	}
+	if p == nil || p.Wealth.ReserveCoins < amount {
+		return false
+	}
+	p.Wealth.ReserveCoins -= amount
+	return true
+}
+
+// RefundCoins 按原扣款来源退回储备金与银两
+func (p *Player) RefundCoins(reserveAmount, silverAmount int64) {
+	if p == nil {
+		return
+	}
+	if reserveAmount > 0 {
+		p.Wealth.ReserveCoins = addInt64Saturated(p.Wealth.ReserveCoins, reserveAmount)
+	}
+	if silverAmount > 0 {
+		p.Wealth.SilverCoins = addInt64Saturated(p.Wealth.SilverCoins, silverAmount)
+	}
+}
+
+// SpendCoinWithReserveFirst 优先扣储备金，不足时按 allowSilverFallback 决定要求二次确认或用银两补足差额
+func (p *Player) SpendCoinWithReserveFirst(amount int64, allowSilverFallback bool) (usedReserve int64, usedSilver int64, needConfirm bool, ok bool) {
+	if amount <= 0 {
+		return 0, 0, false, true
+	}
+	if p == nil {
+		return 0, 0, false, false
+	}
+
+	reserve := p.Wealth.ReserveCoins
+	if reserve < 0 {
+		reserve = 0
+	}
+	silver := p.Wealth.SilverCoins
+	if silver < 0 {
+		silver = 0
+	}
+
+	if reserve >= amount {
+		p.Wealth.ReserveCoins -= amount
+		return amount, 0, false, true
+	}
+	if reserve+silver < amount {
+		return 0, 0, false, false
+	}
+	if !allowSilverFallback {
+		return 0, 0, true, false
+	}
+
+	usedReserve = reserve
+	usedSilver = amount - usedReserve
+	p.Wealth.ReserveCoins -= usedReserve
+	p.Wealth.SilverCoins -= usedSilver
+	return usedReserve, usedSilver, false, true
+}
+
+func (p *Player) GetExp() int64 {
+	return p.Exp
+}
+
+func (p *Player) AddExp(amount int64) {
+	if p == nil || amount <= 0 {
+		return
+	}
+	p.Exp = addInt64Saturated(p.Exp, amount)
+}
+
+func (p *Player) GetPosition() (int32, int16, int16) {
+	return p.MapID, p.X, p.Y
+}
+
+func (p *Player) GetCrystals() int32 {
+	if p == nil || p.Wealth.ImmortalCrystals < 0 {
+		return 0
+	}
+	return p.Wealth.ImmortalCrystals
+}
+
+func (p *Player) AddCrystals(amount int32) {
+	if p == nil || amount <= 0 {
+		return
+	}
+	p.Wealth.ImmortalCrystals = addInt32Saturated(p.Wealth.ImmortalCrystals, amount)
+}
+
+func (p *Player) DeductCrystals(amount int32) bool {
+	if amount <= 0 {
+		return true
+	}
+	if p.Wealth.ImmortalCrystals < amount {
+		return false
+	}
+	p.Wealth.ImmortalCrystals -= amount
+	return true
+}
+
+func (p *Player) GetTongBao() int32 {
+	return p.Wealth.TongBao
+}
+
+func (p *Player) AddTongBao(amount int32) {
+	if p == nil || amount <= 0 {
+		return
+	}
+	p.Wealth.TongBao = addInt32Saturated(p.Wealth.TongBao, amount)
+}
+
+func (p *Player) DeductTongBao(amount int32) bool {
+	if amount <= 0 {
+		return true
+	}
+	if p.Wealth.TongBao < amount {
+		return false
+	}
+	p.Wealth.TongBao -= amount
+	return true
+}
+
+// CalculateCombatPower 计算角色战斗力评分
+func (p *Player) CalculateCombatPower() int32 {
+	stats := p.TotalStats
+	if stats.MaxHP == 0 {
+		stats = p.GetTotalStats()
+	}
+
+	power := int32(0)
+	power += stats.PhysAtk * 2
+	power += stats.MagAtk * 2
+	power += int32(float64(stats.PhysDef) * 1.5)
+	power += int32(float64(stats.MagDef) * 1.5)
+	power += stats.MaxHP / 5
+	power += stats.MaxMP / 10
+	power += int32(stats.Speed) * 2
+	power += int32(stats.Hit) + int32(stats.Dodge)
+	power += int32(stats.PhysCrit+stats.MagCrit) / 10
+
+	if p.Equipment != nil {
+		p.Equipment.mu.RLock()
+		for _, item := range p.Equipment.Slots {
+			if item != nil {
+				power += item.CalculateScore()
+			}
+		}
+		p.Equipment.mu.RUnlock()
+	}
+
+	return power
+}
+
+func (p *Player) dailyClaimCountLocked(key string) int {
+	if p.ExtData == nil {
+		return 0
+	}
+	raw, ok := p.ExtData["daily_claims"]
+	if !ok || raw == nil {
+		return 0
+	}
+	switch claims := raw.(type) {
+	case map[string]int:
+		return claims[key]
+	case map[string]any:
+		switch val := claims[key].(type) {
+		case float64:
+			return int(val)
+		case int:
+			return val
+		case int64:
+			return int(val)
+		}
+	}
+	return 0
+}
+
+// CanClaimDailyReward 检查今日在该 NPC 处的领取次数是否未达上限
+func (p *Player) CanClaimDailyReward(npcID int32, maxDaily int) bool {
+	if p == nil || maxDaily <= 0 {
+		return true
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	key := fmt.Sprintf("%s:%d", time.Now().Format("2006-01-02"), npcID)
+	return p.dailyClaimCountLocked(key) < maxDaily
+}
+
+// RecordDailyRewardClaim 记录今日在该 NPC 处的领取次数
+func (p *Player) RecordDailyRewardClaim(npcID int32) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.ExtData == nil {
+		p.ExtData = make(map[string]any)
+	}
+	key := fmt.Sprintf("%s:%d", time.Now().Format("2006-01-02"), npcID)
+	claims := make(map[string]int)
+	switch existing := p.ExtData["daily_claims"].(type) {
+	case map[string]int:
+		for k, v := range existing {
+			claims[k] = v
+		}
+	case map[string]any:
+		for k, v := range existing {
+			switch val := v.(type) {
+			case float64:
+				claims[k] = int(val)
+			case int:
+				claims[k] = val
+			case int64:
+				claims[k] = int(val)
+			}
+		}
+	}
+	claims[key]++
+	p.ExtData["daily_claims"] = claims
+}
+
+func (p *Player) GetCombatPower() int32 {
+	return p.CalculateCombatPower()
+}
+
+// Pet 角色携带的宠物实例
+type Pet struct {
+	ID           int32       `json:"id"`
+	Name         string      `json:"name"`
+	ModelID      int32       `json:"model_id"`
+	Level        int16       `json:"level"`
+	AuraScore    int32       `json:"aura_score,omitempty"`
+	Active       bool        `json:"active"`
+	BackRow      bool        `json:"back_row,omitempty"`
+	Following    bool        `json:"following"`
+	FollowHidden bool        `json:"follow_hidden,omitempty"`
+	HP           int32       `json:"hp"`
+	MaxHP        int32       `json:"max_hp"`
+	MP           int32       `json:"mp"`
+	MaxMP        int32       `json:"max_mp"`
+	TotalStats   CombatStats `json:"-"`
+}
+
+// PetBaseStats 返回宠物固定基础属性
+func PetBaseStats() CombatStats {
+	return CombatStats{
+		MaxHP:   pet.BaseMaxHP,
+		MaxMP:   pet.BaseMaxMP,
+		PhysAtk: pet.BasePhysAtk,
+		MagAtk:  pet.BaseMagAtk,
+		PhysDef: pet.BasePhysDef,
+		MagDef:  pet.BaseMagDef,
+		Speed:   pet.BaseSpeed,
+	}
+}
+
+// NewDefaultPet 创建默认出战宠物并完成属性计算
+func NewDefaultPet(charID int32, ms *MohunSystem) *Pet {
+	p := &Pet{
+		ID:        pet.DefaultUnitID(charID),
+		Name:      pet.DefaultName,
+		ModelID:   pet.DefaultModelID,
+		Level:     pet.DefaultLevel,
+		AuraScore: pet.DefaultAuraScore,
+		Active:    true,
+		Following: true,
+	}
+	p.RecalculateStats(ms)
+	p.HP = p.MaxHP
+	p.MP = p.MaxMP
+	return p
+}
+
+// RecalculateStats 按固定基础属性与宠物魔魂加成重算宠物战斗属性
+func (p *Pet) RecalculateStats(ms *MohunSystem) {
+	if p == nil {
+		return
+	}
+	wasFullHP := p.MaxHP > 0 && p.HP >= p.MaxHP
+	oldMaxHP := p.MaxHP
+	wasFullMP := p.MaxMP <= 0 || p.MP >= p.MaxMP
+	oldMaxMP := p.MaxMP
+
+	total := PetBaseStats()
+	total.Add(ComputePetMohunEquippedBonus(ms))
+	if total.MaxHPPercent > 0 {
+		total.MaxHP += int32(math.Round(float64(total.MaxHP) * float64(total.MaxHPPercent) / 10000.0))
+	}
+	if total.MaxMPPercent > 0 {
+		total.MaxMP += int32(math.Round(float64(total.MaxMP) * float64(total.MaxMPPercent) / 10000.0))
+	}
+
+	p.AuraScore = pet.NormalizeAuraScore(p.AuraScore)
+	p.TotalStats = total
+	p.MaxHP = total.MaxHP
+	p.MaxMP = total.MaxMP
+	p.HP, p.MP = pet.ResolveHPMP(oldMaxHP, p.HP, oldMaxMP, p.MP, p.MaxHP, p.MaxMP, wasFullHP, wasFullMP)
+}
+
+func (p *Pet) toInfo(ownerCharID int32) pet.Info {
+	if p == nil {
+		return pet.Info{OwnerID: ownerCharID}
+	}
+	auraScore := pet.NormalizeAuraScore(p.AuraScore)
+	return pet.Info{
+		ID:        p.ID,
+		OwnerID:   ownerCharID,
+		Name:      p.Name,
+		ModelID:   p.ModelID,
+		Level:     p.Level,
+		StarLevel: pet.StarLevelFromScore(auraScore),
+		AuraScore: auraScore,
+		Active:    p.Active,
+		BackRow:   p.BackRow,
+		Following: p.Following,
+		HP:        p.HP,
+		MaxHP:     p.MaxHP,
+		MP:        p.MP,
+		MaxMP:     p.MaxMP,
+	}
+}
+
+func (p *Pet) toAttrSummary(ownerCharID int32) pet.AttrSummary {
+	st := p.TotalStats
+	return pet.AttrSummary{
+		Info:         p.toInfo(ownerCharID),
+		PhysAtk:      st.PhysAtk,
+		MagAtk:       st.MagAtk,
+		PhysDef:      st.PhysDef,
+		MagDef:       st.MagDef,
+		Speed:        st.Speed,
+		Hit:          st.Hit,
+		Dodge:        st.Dodge,
+		PhysCrit:     st.PhysCrit,
+		MagCrit:      st.MagCrit,
+		CritDamage:   st.CritDamage,
+		DamageBonus:  st.DamageBonus,
+		DamageReduce: st.DamageReduce,
+	}
+}
+
+// EnsureDefaultPet 确保角色至少拥有一只默认宠物，并补全编号与最新魔魂属性
+func (p *Player) EnsureDefaultPet() *Pet {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if len(p.Pets) == 0 {
+		created := NewDefaultPet(p.CharID, p.Mohun)
+		p.Pets = []*Pet{created}
+		return created
+	}
+	p.recalculatePetsLocked()
+	return p.activePetLocked()
+}
+
+// ActivePet 返回角色当前处于出战状态的宠物
+func (p *Player) ActivePet() *Pet {
+	if p == nil {
+		return nil
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.activePetLocked()
+}
+
+func (p *Player) activePetLocked() *Pet {
+	for _, entry := range p.Pets {
+		if entry != nil && entry.Active {
+			return entry
+		}
+	}
+	return nil
+}
+
+// RecalculatePetStats 重算角色名下所有宠物的魔魂加成与属性上限
+func (p *Player) RecalculatePetStats() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.recalculatePetsLocked()
+}
+
+func (p *Player) recalculatePetsLocked() {
+	for idx, entry := range p.Pets {
+		if entry == nil {
+			continue
+		}
+		entry.ID, entry.Name, entry.ModelID, entry.Level = pet.NormalizeMeta(entry.ID, p.CharID, idx, entry.Name, entry.ModelID, entry.Level)
+		entry.AuraScore = pet.NormalizeAuraScore(entry.AuraScore)
+		if entry.Active && !entry.FollowHidden {
+			entry.Following = true
+		} else if !entry.Active {
+			entry.Following = false
+		}
+		entry.RecalculateStats(p.Mohun)
+	}
+}
+
+// SetActivePet 切换指定宠物的出战或休息状态（默认前方出战）
+func (p *Player) SetActivePet(petID int32, active bool) (*Pet, bool) {
+	return p.SetActivePetWithPosition(petID, active, false)
+}
+
+// SetActivePetWithPosition 切换指定宠物的出战/休息状态并记录前后排站位
+func (p *Player) SetActivePetWithPosition(petID int32, active bool, backRow bool) (*Pet, bool) {
+	if p == nil {
+		return nil, false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	var target *Pet
+	for _, entry := range p.Pets {
+		if entry == nil {
+			continue
+		}
+		if entry.ID == petID || (petID == 0 && target == nil) {
+			target = entry
+		}
+	}
+	if target == nil {
+		return nil, false
+	}
+	if active {
+		for _, entry := range p.Pets {
+			if entry != nil {
+				entry.Active = (entry == target)
+				entry.Following = (entry == target && !entry.FollowHidden)
+			}
+		}
+		target.BackRow = backRow
+		if target.HP <= 0 {
+			target.HP = target.MaxHP
+		}
+		if target.MP <= 0 {
+			target.MP = target.MaxMP
+		}
+	} else {
+		target.Active = false
+		target.Following = false
+	}
+	p.recalculatePetsLocked()
+	return target, true
+}
+
+// RestoreActivePetAfterBattle 战后恢复或校正出战宠物气血并保证非零存活
+func (p *Player) RestoreActivePetAfterBattle(battleHP int32, fullRestore bool) {
+	p.RestoreActivePetVitalsAfterBattle(battleHP, -1, fullRestore)
+}
+
+// RestoreActivePetVitalsAfterBattle 战后恢复或同步出战宠物气血与真气
+func (p *Player) RestoreActivePetVitalsAfterBattle(battleHP, battleMP int32, fullRestore bool) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	entry := p.activePetLocked()
+	if entry == nil {
+		return
+	}
+	entry.RecalculateStats(p.Mohun)
+	if fullRestore {
+		entry.HP = entry.MaxHP
+		entry.MP = entry.MaxMP
+		return
+	}
+	entry.HP = pet.ClampPostBattleHP(battleHP, entry.MaxHP)
+	if battleMP >= 0 {
+		if battleMP > entry.MaxMP {
+			entry.MP = entry.MaxMP
+		} else {
+			entry.MP = battleMP
+		}
+	}
+}
+
+type AppearanceDefinition struct {
+	Race      int8  // 1人族, 2妖族, 3海族, 4羽族
+	Gender    int8  // 0女, 1男
+	ModelCode int   // 创角模型代号 (1..8)
+	SpriteID  int32 // 骨骼资源 ID
+	AvatarID  int32 // 头像 ID
+}
+
+// ResolvePlayerAvatarID 计算主界面左上角头像编号
+func ResolvePlayerAvatarID(spriteID int32, raceCode, gender int8) int16 {
+	for _, app := range Appearances {
+		if app.SpriteID == spriteID {
+			return int16(app.AvatarID)
+		}
+	}
+	if spriteID >= 100000 && spriteID < 300000 {
+		tail := spriteID % 100
+		if (spriteID < 200000 && tail >= 11 && tail <= 14) || (spriteID >= 200000 && tail >= 21 && tail <= 24) {
+			return int16(tail)
+		}
+	}
+
+	var raceDigit int16
+	switch raceCode {
+	case RaceHuman:
+		raceDigit = 1
+	case RaceFeather:
+		raceDigit = 2
+	case RaceSea:
+		raceDigit = 3
+	case RaceDemon:
+		raceDigit = 4
+	default:
+		raceDigit = 1
+	}
+
+	if gender == 0 {
+		return 20 + raceDigit
+	}
+	return 10 + raceDigit
+}
+
+// Appearances 创角模型与资源映射表
+var Appearances = [...]AppearanceDefinition{
+	{Race: 1, Gender: 1, ModelCode: 1, SpriteID: 100411, AvatarID: 11}, // 人族男性
+	{Race: 2, Gender: 1, ModelCode: 2, SpriteID: 100414, AvatarID: 14}, // 妖族男性
+	{Race: 3, Gender: 1, ModelCode: 3, SpriteID: 100413, AvatarID: 13}, // 海族男性
+	{Race: 4, Gender: 1, ModelCode: 4, SpriteID: 100412, AvatarID: 12}, // 羽族男性
+	{Race: 1, Gender: 0, ModelCode: 5, SpriteID: 200421, AvatarID: 21}, // 人族女性
+	{Race: 2, Gender: 0, ModelCode: 6, SpriteID: 200424, AvatarID: 24}, // 妖族女性
+	{Race: 3, Gender: 0, ModelCode: 7, SpriteID: 200423, AvatarID: 23}, // 海族女性
+	{Race: 4, Gender: 0, ModelCode: 8, SpriteID: 200422, AvatarID: 22}, // 羽族女性
+}
+
+// ResolveAppearanceForRace 按目标种族与性别返回标准角色外观定义
+func ResolveAppearanceForRace(raceCode, gender int8) (AppearanceDefinition, bool) {
+	normGender := int8(1)
+	if gender == 0 {
+		normGender = 0
+	}
+	for _, item := range Appearances {
+		if item.Race == raceCode && item.Gender == normGender {
+			return item, true
+		}
+	}
+	return AppearanceDefinition{}, false
+}
+
+// ResolveAvatarID 根据模型资源 ID 与性别推导头像编号
+func ResolveAvatarID(spriteID int32, gender int8) int32 {
+	if spriteID >= 100000 && spriteID < 300000 {
+		tail := spriteID % 100
+		if (spriteID < 200000 && tail >= 11 && tail <= 14) || (spriteID >= 200000 && tail >= 21 && tail <= 24) {
+			return tail
+		}
+	}
+	switch spriteID {
+	case 100411:
+		return 11
+	case 100414:
+		return 14
+	case 100413:
+		return 13
+	case 100412:
+		return 12
+	case 200421:
+		return 21
+	case 200424:
+		return 24
+	case 200423:
+		return 23
+	case 200422:
+		return 22
+	default:
+		if gender == 0 {
+			return 21
+		}
+		return 11
+	}
+}
+
+// StarterWeaponWorldImage 返回各门派 0-39 级初始武器贴图 ID
+func StarterWeaponWorldImage(sectCode int) int32 {
+	_, img := ResolveWeaponAppearance(int8(sectCode), 1)
+	return img
+}
+
+// ResolveWeaponAppearance 按门派和武器需求等级返回武器大类与贴图 ID（0/40/60/80 级对应 +0/+10000/+20000/+30000）
+func ResolveWeaponAppearance(sectCode int8, requiredLevel int16) (weaponClass int8, imageID int32) {
+	if sectCode < SectWushuang || sectCode > SectTianxuan {
+		sectCode = SectShushan
+	}
+	var tier int32
+	switch {
+	case requiredLevel >= 80:
+		tier = 3
+	case requiredLevel >= 60:
+		tier = 2
+	case requiredLevel >= 40:
+		tier = 1
+	default:
+		tier = 0
+	}
+	return sectCode, 100000000 + int32(sectCode)*1000000 + tier*10000
+}
+
+// ResolveWeaponEffectAppearance 返回武器光效贴图 ID（slot 16），仅仙品及以上返回 126000000..133000000
+func ResolveWeaponEffectAppearance(sectCode int8, quality int8) int32 {
+	if quality < config.QualityImmortal {
+		return 0
+	}
+	if sectCode < SectWushuang || sectCode > SectTianxuan {
+		sectCode = SectShushan
+	}
+	return 125000000 + int32(sectCode)*1000000
+}
+
+func defaultSpriteWeaponClass(spriteID int32) int8 {
+	cls := int8((spriteID % 100000) / 100)
+	if cls < SectWushuang || cls > SectTianxuan {
+		return SectShushan
+	}
+	return cls
+}
+
+func weaponClassFromTemplateTail(templateID int32) int8 {
+	tail := templateID % 100
+	if tail < 0 || tail > 79 {
+		return 0
+	}
+	return int8(tail/10) + 1
+}
+
+func resolveWeaponVisualByItem(item *Item, fallbackSect int8) (weaponClass int8, imageID int32, effectID int32) {
+	if item == nil {
+		return 0, 0, 0
+	}
+	reqLevel := item.RequiredLevel
+	sectCode := item.RequiredSect
+	if tpl, ok := config.GetEquipmentTemplate(item.TemplateID); ok && tpl != nil {
+		if tpl.RequiredLevel > 0 {
+			reqLevel = tpl.RequiredLevel
+		}
+		if parsed := config.ParseSectCode(tpl.RequiredSect); parsed > 0 {
+			sectCode = parsed
+		}
+	}
+	if sectCode < SectWushuang || sectCode > SectTianxuan {
+		if inferred := weaponClassFromTemplateTail(item.TemplateID); inferred > 0 {
+			sectCode = inferred
+		} else if fallbackSect >= SectWushuang && fallbackSect <= SectTianxuan {
+			sectCode = fallbackSect
+		} else {
+			sectCode = SectShushan
+		}
+	}
+	weaponClass, imageID = ResolveWeaponAppearance(sectCode, reqLevel)
+	effectID = ResolveWeaponEffectAppearance(weaponClass, item.Quality)
+	return weaponClass, imageID, effectID
+}
+
+func resolvePlayerWeaponAppearance(p *Player) (weaponClass int8, imageID int32, effectID int32) {
+	if p == nil || p.Equipment == nil {
+		return 0, 0, 0
+	}
+	p.Equipment.mu.RLock()
+	weapon := p.Equipment.Slots[int16(EquipSlotWeapon)]
+	if weapon != nil {
+		weaponClass, imageID, effectID = resolveWeaponVisualByItem(weapon, p.SectCode)
+	}
+	p.Equipment.mu.RUnlock()
+	return weaponClass, imageID, effectID
+}
+
+// PlayerArmorAppearance 身体五部位防具贴图 ID（衣服、腰带、护腿、披风、手套）
+type PlayerArmorAppearance struct {
+	ArmorID  int32
+	BeltID   int32
+	PantsID  int32
+	CloakID  int32
+	GlovesID int32
+}
+
+type armorTierEntry struct {
+	minLevel int16
+	spriteID int32
+}
+
+type armorSlotVisualSpec struct {
+	unequippedMale   int32
+	unequippedFemale int32
+	maleTiers        []armorTierEntry
+	femaleTiers      []armorTierEntry
+}
+
+var armorVisualSpecs = map[EquipSlot]armorSlotVisualSpec{
+	EquipSlotArmor: {
+		unequippedMale:   111000000,
+		unequippedFemale: 112000000,
+		maleTiers: []armorTierEntry{
+			{0, 111000000},
+			{40, 111010000},
+			{60, 111020000},
+			{80, 111030000},
+			{100, 111040000},
+			{110, 111050000},
+		},
+		femaleTiers: []armorTierEntry{
+			{0, 112000000},
+			{40, 112010000},
+			{60, 112020000},
+			{80, 112030000},
+			{100, 112040000},
+		},
+	},
+	EquipSlotBelt: {
+		unequippedMale:   121000000,
+		unequippedFemale: 121000000,
+		maleTiers: []armorTierEntry{
+			{0, 121020000},
+			{40, 121030000},
+			{60, 121040000},
+			{80, 121050000},
+			{100, 121060000},
+		},
+	},
+	EquipSlotPants: {
+		unequippedMale:   113000000,
+		unequippedFemale: 114000000,
+		maleTiers: []armorTierEntry{
+			{0, 113000000},
+			{40, 113010000},
+			{60, 113020000},
+			{80, 113030000},
+			{100, 113050000},
+			{110, 113060000},
+		},
+		femaleTiers: []armorTierEntry{
+			{0, 114000000},
+			{40, 114010000},
+			{60, 114020000},
+			{80, 114030000},
+			{100, 114040000},
+			{110, 114050000},
+			{115, 114060000},
+			{120, 114070000},
+		},
+	},
+	EquipSlotCloak: {
+		unequippedMale:   0,
+		unequippedFemale: 0,
+		maleTiers: []armorTierEntry{
+			{0, 122000000},
+			{40, 122010000},
+			{60, 122020000},
+			{80, 122030000},
+		},
+	},
+	EquipSlotGloves: {
+		unequippedMale:   120000000,
+		unequippedFemale: 120010000,
+		maleTiers: []armorTierEntry{
+			{0, 120020000},
+			{40, 120030000},
+			{60, 120040000},
+			{80, 120050000},
+			{100, 120060000},
+		},
+	},
+}
+
+func isFemaleAppearance(spriteID int32, gender int8) bool {
+	if spriteID >= 200000 && spriteID < 300000 {
+		return true
+	}
+	if spriteID >= 100000 && spriteID < 200000 {
+		return false
+	}
+	return gender == 0
+}
+
+func isVisualEquipSlot(slot EquipSlot) bool {
+	if slot == EquipSlotWeapon || slot == EquipSlotWing {
+		return true
+	}
+	_, ok := armorVisualSpecs[slot]
+	return ok
+}
+
+func pickArmorTierSprite(tiers []armorTierEntry, requiredLevel int16) int32 {
+	if len(tiers) == 0 {
+		return 0
+	}
+	chosen := tiers[0].spriteID
+	for _, entry := range tiers {
+		if requiredLevel >= entry.minLevel {
+			chosen = entry.spriteID
+		}
+	}
+	return chosen
+}
+
+// ResolveArmorAppearance 返回骨骼防具贴图 ID（衣服 111/112、护腿 113/114、手套 120、腰带 121、披风 122）
+func ResolveArmorAppearance(slot EquipSlot, spriteID int32, gender int8, equipped bool, requiredLevel int16) int32 {
+	spec, ok := armorVisualSpecs[slot]
+	if !ok {
+		return 0
+	}
+	female := isFemaleAppearance(spriteID, gender)
+	if !equipped {
+		if female {
+			return spec.unequippedFemale
+		}
+		return spec.unequippedMale
+	}
+	tiers := spec.maleTiers
+	if female && len(spec.femaleTiers) > 0 {
+		tiers = spec.femaleTiers
+	}
+	return pickArmorTierSprite(tiers, requiredLevel)
+}
+
+func resolveEquipmentRequiredLevel(item *Item) int16 {
+	if item == nil {
+		return 0
+	}
+	reqLevel := item.RequiredLevel
+	if tpl, ok := config.GetEquipmentTemplate(item.TemplateID); ok && tpl != nil && tpl.RequiredLevel > 0 {
+		reqLevel = tpl.RequiredLevel
+	}
+	return reqLevel
+}
+
+func resolvePlayerArmorAppearance(p *Player) PlayerArmorAppearance {
+	if p == nil || p.Equipment == nil {
+		return PlayerArmorAppearance{}
+	}
+	resolveSlot := func(slot EquipSlot) int32 {
+		it := p.Equipment.Slots[int16(slot)]
+		if it == nil {
+			return ResolveArmorAppearance(slot, p.SpriteID, p.Gender, false, 0)
+		}
+		return ResolveArmorAppearance(slot, p.SpriteID, p.Gender, true, resolveEquipmentRequiredLevel(it))
+	}
+
+	p.Equipment.mu.RLock()
+	visual := PlayerArmorAppearance{
+		ArmorID:  resolveSlot(EquipSlotArmor),
+		BeltID:   resolveSlot(EquipSlotBelt),
+		PantsID:  resolveSlot(EquipSlotPants),
+		CloakID:  resolveSlot(EquipSlotCloak),
+		GlovesID: resolveSlot(EquipSlotGloves),
+	}
+	p.Equipment.mu.RUnlock()
+	return visual
+}
+
+// ResolveCharacterListSpriteID 去掉选角模型编号中的默认蜀山兵器位，保留性别与种族编码
+func ResolveCharacterListSpriteID(spriteID int32) int32 {
+	if spriteID >= 100000 && spriteID < 300000 {
+		return (spriteID/100000)*100000 + spriteID%100
+	}
+	return spriteID
+}
+
+// CharacterListAppearance 选角界面单槽位的外观资源编号
+type CharacterListAppearance struct {
+	Armor          PlayerArmorAppearance
+	WeaponImageID  int32
+	WeaponEffectID int32
+	WingMainID     int32
+	WingMirrorID   int32
+	WingAccentID   int32
+}
+
+func resolvePlayerCharacterListAppearance(p *Player) CharacterListAppearance {
+	if p == nil {
+		return CharacterListAppearance{}
+	}
+	_, weaponImageID, weaponEffectID := resolvePlayerWeaponAppearance(p)
+	wingEquipped, wingMainID, wingMirrorID, wingAccentID := resolvePlayerWingAppearance(p)
+	if !wingEquipped {
+		wingMainID, wingMirrorID, wingAccentID = 0, 0, 0
+	}
+	return CharacterListAppearance{
+		Armor:          resolvePlayerArmorAppearance(p),
+		WeaponImageID:  weaponImageID,
+		WeaponEffectID: weaponEffectID,
+		WingMainID:     wingMainID,
+		WingMirrorID:   wingMirrorID,
+		WingAccentID:   wingAccentID,
+	}
+}
+
+func defaultCharacterListAppearance(spriteID int32, gender int8) CharacterListAppearance {
+	return CharacterListAppearance{
+		Armor: PlayerArmorAppearance{
+			ArmorID:  ResolveArmorAppearance(EquipSlotArmor, spriteID, gender, false, 0),
+			BeltID:   ResolveArmorAppearance(EquipSlotBelt, spriteID, gender, false, 0),
+			PantsID:  ResolveArmorAppearance(EquipSlotPants, spriteID, gender, false, 0),
+			CloakID:  ResolveArmorAppearance(EquipSlotCloak, spriteID, gender, false, 0),
+			GlovesID: ResolveArmorAppearance(EquipSlotGloves, spriteID, gender, false, 0),
+		},
+	}
+}
+
+// resolveBattleSpriteID 碧云门派或持弓进战时将骨骼百位切为 3，以匹配拉弓/举弓动画
+func resolveBattleSpriteID(spriteID int32, weaponClass, sectCode int8) int32 {
+	if spriteID < 100000 || spriteID >= 300000 {
+		return spriteID
+	}
+	if sectCode != SectBiyun && weaponClass != SectBiyun {
+		return spriteID
+	}
+	return (spriteID/100000)*100000 + int32(SectBiyun)*100 + (spriteID % 100)
+}
+
+// sectCodeToName 门派编码转中文名
+func sectCodeToName(sectCode int8) string {
+	return config.SectShortName(sectCode)
+}

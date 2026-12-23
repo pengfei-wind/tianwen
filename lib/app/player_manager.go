@@ -253,7 +253,7 @@ func buildOnlineSnapshot(ref onlineEntryRef) (OnlinePlayerSnapshot, bool) {
 		AccountID: ref.accountID,
 	}
 
-	p.mu.RLock()
+	p.RLock()
 	if snap.AccountID == 0 {
 		snap.AccountID = p.AccountID
 	}
@@ -274,7 +274,7 @@ func buildOnlineSnapshot(ref onlineEntryRef) (OnlinePlayerSnapshot, bool) {
 	if p.Conn != nil && p.Conn.RemoteAddr() != nil {
 		snap.RemoteAddr = p.Conn.RemoteAddr().String()
 	}
-	p.mu.RUnlock()
+	p.RUnlock()
 
 	if ref.session != nil {
 		ref.session.mu.Lock()
@@ -406,9 +406,9 @@ func (pm *PlayerManager) UpdateAccountVipLevel(accountID int64, vipLevel int8) {
 	pm.mu.RUnlock()
 
 	if p != nil {
-		p.mu.Lock()
+		p.Lock()
 		p.VipLevel = clamped
-		p.mu.Unlock()
+		p.Unlock()
 	}
 	if sess != nil {
 		sess.mu.Lock()

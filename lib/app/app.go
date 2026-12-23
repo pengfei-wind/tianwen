@@ -31,6 +31,7 @@ type Runtime struct {
 	SceneHub      *SceneBroadcastHub
 	SparHub       *SparInviteHub
 	TeamHub       *TeamHub
+	TowerHub      *TowerHub
 	ChatItemLinks *chatItemLinkStore
 }
 
@@ -41,6 +42,7 @@ var DefaultRuntime = &Runtime{
 	SceneHub:      GlobalSceneHub,
 	SparHub:       GlobalSparHub,
 	TeamHub:       GlobalTeamHub,
+	TowerHub:      GlobalTowerHub,
 	ChatItemLinks: GlobalChatItemLinks,
 }
 
@@ -86,6 +88,9 @@ func (r *Runtime) ResetHubs() {
 	if r.TeamHub != nil {
 		r.TeamHub.Reset()
 	}
+	if r.TowerHub != nil {
+		r.TowerHub.Reset()
+	}
 	if r.ChatItemLinks != nil {
 		r.ChatItemLinks.Reset()
 	}
@@ -98,6 +103,9 @@ func (r *Runtime) Close() error {
 	}
 	if r.Players != nil {
 		r.Players.CloseAllSessions()
+	}
+	if r.TowerHub != nil {
+		r.TowerHub.Reset()
 	}
 
 	r.mu.Lock()
@@ -307,5 +315,10 @@ func StartCommunicationServers(httpAddr, tcpAddr string) (*http.Server, net.List
 }
 
 func handleTCPConn(conn net.Conn) {
+	if tcpConn, ok := conn.(*net.TCPConn); ok {
+		_ = tcpConn.SetNoDelay(true)
+		_ = tcpConn.SetKeepAlive(true)
+		_ = tcpConn.SetKeepAlivePeriod(30 * time.Second)
+	}
 	HandleGameConnection(conn)
 }

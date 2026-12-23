@@ -152,7 +152,6 @@ func SyncCatalogFromConfig() {
 	}
 
 	catalogMu.Lock()
-	defer catalogMu.Unlock()
 
 	type pageKey struct {
 		sect int
@@ -221,6 +220,8 @@ func SyncCatalogFromConfig() {
 		}
 		catalogPages[key] = out
 	}
+	catalogMu.Unlock()
+	BindCatalogClientIDs()
 }
 
 func registerWushuangCatalog() {

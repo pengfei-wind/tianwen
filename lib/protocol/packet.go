@@ -22,67 +22,68 @@ const (
 
 // 协议操作码
 const (
-	OpLoginGateway                 = 1052 // 登录响应及 TCP 网关地址下发
-	OpServerList                   = 1073 // 服务器分区列表
-	OpClientLogin                  = 1090 // 账号密码登录请求
-	OpQueryLogin                   = 1067 // 次级登录校验请求
-	OpCreateCharacter              = 1001 // 创建新角色
-	OpChat                         = 1004 // 多频道聊天
-	OpMovement                     = 1005 // 地图移动与坐标同步
-	OpPlayerBaseData               = 1006 // 角色基础属性与气血法力下发
-	OpCameraAnchor                 = 1010 // 相机锚点与黑屏解除
-	OpOtherPlayerAppearance        = 1014 // 场景内其他角色外观同步与查询
-	OpSelectCharacter              = 1081 // 选定角色进入游戏
-	OpCharacterList                = 1080 // 账号下已有角色列表
-	OpOpenCreationUI               = 1082 // 打开创角界面
-	OpMapInfo                      = 1110 // 地图编号与名称下发
-	OpSkillPacket                  = 1103 // 技能与招式配置
-	OpMapPortals                   = 1126 // 场景传送阵下发
-	OpPetData                      = 1127 // 宠物与坐骑属性面板
-	OpAllocatePoints               = 1128 // 分配自由潜能点
-	OpManualLevelUp                = 1129 // 手动升级
-	OpPetControl                   = 1130 // 宠物与坐骑状态及跟随控制
-	OpPetAttr                      = 1134 // 宠物属性与状态详情同步
-	OpMailPoll                     = 1303 // 邮件轮询
-	OpMailBadge                    = 1500 // 邮件未读信封图标状态同步
-	OpMapAssets                    = 1407 // 地图图元矩阵与网格数据下发
-	OpMallPacket                   = 1508 // 仙晶商城与贵宾商店
+	OpLoginGateway          = 1052 // 登录响应及 TCP 网关地址下发
+	OpServerList            = 1073 // 服务器分区列表
+	OpClientLogin           = 1090 // 账号密码登录请求
+	OpQueryLogin            = 1067 // 次级登录校验请求
+	OpCreateCharacter       = 1001 // 创建新角色
+	OpChat                  = 1004 // 多频道聊天
+	OpMovement              = 1005 // 地图移动与坐标同步
+	OpPlayerBaseData        = 1006 // 角色基础属性与气血法力下发
+	OpCameraAnchor          = 1010 // 相机锚点与黑屏解除
+	OpOtherPlayerAppearance = 1014 // 场景内其他角色外观同步与查询
+	OpSelectCharacter       = 1081 // 选定角色进入游戏
+	OpCharacterList         = 1080 // 账号下已有角色列表
+	OpOpenCreationUI        = 1082 // 打开创角界面
+	OpMapInfo               = 1110 // 地图编号与名称下发
+	OpSkillPacket           = 1103 // 技能与招式配置
+	OpMapPortals            = 1126 // 场景传送阵下发
+	OpPetData               = 1127 // 宠物与坐骑属性面板
+	OpAllocatePoints        = 1128 // 分配自由潜能点
+	OpManualLevelUp         = 1129 // 手动升级
+	OpPetControl            = 1130 // 宠物与坐骑状态及跟随控制
+	OpPetAttr               = 1134 // 宠物属性与状态详情同步
+	OpMailPoll              = 1303 // 邮件轮询
+	OpMailBadge             = 1500 // 邮件未读信封图标状态同步
+	OpMapAssets             = 1407 // 地图图元矩阵与网格数据下发
+	OpMallPacket            = 1508 // 仙晶商城与贵宾商店
 	OpMaterialSynth         = 1520 // 材料合成与分解
-	OpShortcut                     = 1523 // 快捷栏同步与自定义设置
-	OpAnnouncementResp             = 1527 // 系统公告与传音响应
-	OpAnnouncementQuery            = 1528 // 公告与信道查询请求
-	OpActivityPoll                 = 1529 // 活动公告轮询
-	OpBulletinBoard                = 1533 // 登录公告弹窗与系统公告面板（Form 87）
-	OpHeartbeat                    = 1074 // 心跳保活
-	OpSystemNotice                 = 1044 // 系统公告通知
-	OpUIForm                       = 1608 // 动态 UI 窗体交互
-	OpSectDescription              = 1602 // 门派说明与加点推荐查询
-	OpAppearance                   = 1603 // 角色装备、武器及羽翼外观下发
-	OpSceneResource                = 1617 // 场景通行边界与跳点查询
-	OpNPCData                      = 2030 // 场景常驻 NPC 下发
-	OpTaskDialog                   = 2032 // 原生任务与批量输入弹窗（Form 6）
-	OpWarehouseMeta                = 1107 // 仓库容量与权限元数据同步
-	OpStatRespec                   = 2403 // 人物洗点面板与潜能重置
-	OpNPCInteract                  = 2405 // NPC 点击交互
-	OpNPCDialog                    = 1176 // NPC 对话弹窗
-	OpShopPacket                   = 1033 // NPC 商店购买
-	OpInventorySync                = 1008 // 背包物品同步
-	OpInventoryAction              = 1009 // 物品穿戴、卸下、使用与整理
-	OpItemDetail                   = 1032 // 物品详情查看
-	OpPlayerWealth                 = 1017 // 角色财富与数值属性同步
-	OpBattleControl                = 1040 // 战斗回合状态与动画控制
-	OpBattleCommand                = 1041 // 战斗回合操作指令
-	OpBattleAction                 = 1042 // 战斗单位出手动作与受击效果
-	OpBattleUnit                   = 1048 // 参战单位属性下发
-	OpBattleEffect                 = 1059 // 战斗伤害、治疗与状态飘字
-	OpBattleInstant                = 1060 // 战斗开场状态与冷却同步
-	OpSparPacket                   = 1157 // 玩家切磋请求与应答
-	OpBattleInteract               = 1158 // 强杀与观战请求
-	OpTeamControl                  = 1023 // 组队创建、邀请、申请、离队与跟随控制
-	OpTeamRoster                   = 1026 // 队伍成员名单同步
-	OpTeamFollowMove               = 1038 // 队长移动带动跟随队员同步位移
-	OpFriend                       = 1019 // 好友、加友与黑名单社交同步
-	OpUITextInjector               = 2500 // UI 文本与排版注入
+	OpShortcut              = 1523 // 快捷栏同步与自定义设置
+	OpAnnouncementResp      = 1527 // 系统公告与传音响应
+	OpAnnouncementQuery     = 1528 // 公告与信道查询请求
+	OpActivityPoll          = 1529 // 活动公告轮询
+	OpBulletinBoard         = 1533 // 登录公告弹窗与系统公告面板（Form 87）
+	OpHeartbeat             = 1074 // 心跳保活
+	OpSystemNotice          = 1044 // 系统公告通知
+	OpUIForm                = 1608 // 动态 UI 窗体交互
+	OpSectDescription       = 1602 // 门派说明与加点推荐查询
+	OpAppearance            = 1603 // 角色装备、武器及羽翼外观下发
+	OpFabaoAppearance       = 1180 // 法宝地图环绕外观显示与隐藏
+	OpSceneResource         = 1617 // 场景通行边界与跳点查询
+	OpNPCData               = 2030 // 场景常驻 NPC 下发
+	OpTaskDialog            = 2032 // 原生任务与批量输入弹窗（Form 6）
+	OpWarehouseMeta         = 1107 // 仓库容量与权限元数据同步
+	OpStatRespec            = 2403 // 人物洗点面板与潜能重置
+	OpNPCInteract           = 2405 // NPC 点击交互
+	OpNPCDialog             = 1176 // NPC 对话弹窗
+	OpShopPacket            = 1033 // NPC 商店购买
+	OpInventorySync         = 1008 // 背包物品同步
+	OpInventoryAction       = 1009 // 物品穿戴、卸下、使用与整理
+	OpItemDetail            = 1032 // 物品详情查看
+	OpPlayerWealth          = 1017 // 角色财富与数值属性同步
+	OpBattleControl         = 1040 // 战斗回合状态与动画控制
+	OpBattleCommand         = 1041 // 战斗回合操作指令
+	OpBattleAction          = 1042 // 战斗单位出手动作与受击效果
+	OpBattleUnit            = 1048 // 参战单位属性下发
+	OpBattleEffect          = 1059 // 战斗伤害、治疗与状态飘字
+	OpBattleInstant         = 1060 // 战斗开场状态与冷却同步
+	OpSparPacket            = 1157 // 玩家切磋请求与应答
+	OpBattleInteract        = 1158 // 强杀与观战请求
+	OpTeamControl           = 1023 // 组队创建、邀请、申请、离队与跟随控制
+	OpTeamRoster            = 1026 // 队伍成员名单同步
+	OpTeamFollowMove        = 1038 // 队长移动带动跟随队员同步位移
+	OpFriend                = 1019 // 好友、加友与黑名单社交同步
+	OpUITextInjector        = 2500 // UI 文本与排版注入
 )
 
 // Element 单个 TLV 数据单元
@@ -317,6 +318,35 @@ func ReadFrame(reader io.Reader) (*Packet, error) {
 	var frameLen uint16
 	if err := binary.Read(reader, binary.BigEndian, &frameLen); err != nil {
 		return nil, err
+	}
+	if frameLen < 2 {
+		return nil, errors.New("frame length too short")
+	}
+	packetLen := frameLen - 2
+	data := make([]byte, packetLen)
+	if _, err := io.ReadFull(reader, data); err != nil {
+		return nil, err
+	}
+	return ReadPacket(bytes.NewReader(data))
+}
+
+// ReadClientFrame 读取客户端上行封包，并在遇到客户端偶发竞态导致的 0 长度心跳坏帧（00 00 04 32 02 <byte>）时自动恢复流同步
+func ReadClientFrame(reader io.Reader) (*Packet, error) {
+	var frameLen uint16
+	if err := binary.Read(reader, binary.BigEndian, &frameLen); err != nil {
+		return nil, err
+	}
+	if frameLen == 0 {
+		var probe [4]byte
+		if _, err := io.ReadFull(reader, probe[:]); err != nil {
+			return nil, err
+		}
+		if binary.BigEndian.Uint16(probe[0:2]) == OpHeartbeat && probe[2] == TagByte {
+			pkt := NewPacket(OpHeartbeat)
+			pkt.AddByte(int8(probe[3]))
+			return pkt, nil
+		}
+		return nil, fmt.Errorf("frame length zero with unrecoverable prefix %x", probe)
 	}
 	if frameLen < 2 {
 		return nil, errors.New("frame length too short")

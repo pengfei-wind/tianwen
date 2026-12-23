@@ -32,6 +32,11 @@ func (s *Server) handleListCharacters(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, "invalid_query", err.Error())
 		return
 	}
+	raceCode, err := parseQueryOptionalInt8(r, "race_code")
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_query", err.Error())
+		return
+	}
 	minLevel, err := parseQueryOptionalInt8(r, "min_level")
 	if err != nil {
 		WriteError(w, http.StatusBadRequest, "invalid_query", err.Error())
@@ -51,6 +56,7 @@ func (s *Server) handleListCharacters(w http.ResponseWriter, r *http.Request) {
 		AccountID: accountID,
 		Status:    status,
 		SectCode:  sectCode,
+		RaceCode:  raceCode,
 		MinLevel:  minLevel,
 		MaxLevel:  maxLevel,
 		Page:      page,
@@ -334,6 +340,7 @@ func (s *Server) handleGetCharacter(w http.ResponseWriter, r *http.Request) {
 type updateCharacterRequest struct {
 	Revision         int64            `json:"revision"`
 	Name             *string          `json:"name"`
+	RaceCode         *int64           `json:"race_code"`
 	Level            *int64           `json:"level"`
 	Reincarnation    *int64           `json:"reincarnation"`
 	Status           *int64           `json:"status"`
@@ -437,6 +444,9 @@ func validateUpdateCharacterRequest(req *updateCharacterRequest) (*int8, error) 
 		if name == "" || utf8.RuneCountInString(name) > maxCharNameRunes {
 			return nil, errors.New("角色名不能为空且不能超过 32 个字符")
 		}
+	}
+	if req.RaceCode != nil && (*req.RaceCode < int64(app.RaceHuman) || *req.RaceCode > int64(app.RaceFeather)) {
+		return nil, errors.New("种族编号仅允许 1(人族)、2(妖族)、3(海族)、4(羽族)")
 	}
 	if req.Level != nil && (*req.Level < 1 || *req.Level > maxCharLevel) {
 		return nil, fmt.Errorf("角色等级必须在 1 至 %d 之间", maxCharLevel)
@@ -678,6 +688,17 @@ func (s *Server) handleUpdateCharacter(w http.ResponseWriter, r *http.Request) {
 		changedFields = append(changedFields, "cult_seal_res_level")
 	}
 
+	var raceChanged bool
+	oldRaceCode := p.RaceCode
+	if req.RaceCode != nil && int8(*req.RaceCode) != p.RaceCode {
+		if err := p.ConvertRace(int8(*req.RaceCode)); err != nil {
+			WriteError(w, http.StatusBadRequest, "invalid_race", err.Error())
+			return
+		}
+		raceChanged = true
+		changedFields = append(changedFields, "race_code")
+	}
+
 	p.RecalculateStats()
 
 	if req.HP != nil {
@@ -728,15 +749,125 @@ func (s *Server) handleUpdateCharacter(w http.ResponseWriter, r *http.Request) {
 		app.OnlinePlayers.KickExistingSessionWithoutSave(onlinePlayer.AccountID)
 	}
 
-	s.recordAudit(r, "character.update", "character", strconv.FormatInt(int64(charID), 10), map[string]any{
+	auditDetails := map[string]any{
 		"fields":       changedFields,
 		"old_revision": req.Revision,
 		"new_revision": outRec.Revision,
-	})
+	}
+	if raceChanged {
+		auditDetails["old_race_code"] = oldRaceCode
+		auditDetails["new_race_code"] = p.RaceCode
+	}
+	s.recordAudit(r, "character.update", "character", strconv.FormatInt(int64(charID), 10), auditDetails)
 
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"character": buildCharacterDetailDTO(outRec, s.resolveAccountUsername(outRec.AccountID)),
 		"extended":  buildCharacterExtendedDTO(p),
+	})
+}
+
+type convertCharacterRaceRequest struct {
+	Revision int64 `json:"revision"`
+	RaceCode int8  `json:"race_code"`
+}
+
+func (s *Server) handleConvertCharacterRace(w http.ResponseWriter, r *http.Request) {
+	charID, err := parsePathInt32(r, "id")
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_id", err.Error())
+		return
+	}
+
+	var req convertCharacterRaceRequest
+	if !s.decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Revision <= 0 {
+		WriteError(w, http.StatusBadRequest, "invalid_revision", "缺少有效的 revision 乐观锁版本号")
+		return
+	}
+	if req.RaceCode < app.RaceHuman || req.RaceCode > app.RaceFeather {
+		WriteError(w, http.StatusBadRequest, "invalid_race", "种族编号仅允许 1(人族)、2(妖族)、3(海族)、4(羽族)")
+		return
+	}
+
+	rec, err := s.gameStore.GetCharacter(charID)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			WriteError(w, http.StatusNotFound, "character_not_found", "指定角色不存在")
+			return
+		}
+		WriteError(w, http.StatusInternalServerError, "character_get_error", "读取角色存档失败")
+		return
+	}
+	if rec.Revision != req.Revision {
+		WriteError(w, http.StatusConflict, "revision_conflict", "角色数据版本冲突（Revision 不一致），请刷新最新存档后重试")
+		return
+	}
+
+	p, err := loadPlayerForAdmin(rec)
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "character_decode_error", "解析角色扩展存档失败")
+		return
+	}
+	if p.RaceCode == req.RaceCode {
+		WriteError(w, http.StatusBadRequest, "same_race", "角色当前已是该种族，无需转换")
+		return
+	}
+
+	oldRace := p.RaceCode
+	oldSectID := p.SectID
+	oldSpriteID := p.SpriteID
+	if err := p.ConvertRace(req.RaceCode); err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_race", err.Error())
+		return
+	}
+
+	outRec, err := p.ToRecord()
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "character_encode_error", "序列化角色存档失败")
+		return
+	}
+	outRec.CharID = rec.CharID
+	outRec.AccountID = rec.AccountID
+	outRec.SlotIndex = rec.SlotIndex
+	outRec.Revision = req.Revision
+
+	if err := s.gameStore.UpdateCharacterAdmin(outRec); err != nil {
+		switch {
+		case errors.Is(err, storage.ErrRevisionConflict):
+			WriteError(w, http.StatusConflict, "revision_conflict", "角色数据版本冲突（Revision 不一致），请刷新最新存档后重试")
+		case errors.Is(err, storage.ErrNotFound):
+			WriteError(w, http.StatusNotFound, "character_not_found", "指定角色不存在")
+		default:
+			WriteError(w, http.StatusInternalServerError, "character_save_error", "保存角色种族转换失败")
+		}
+		return
+	}
+
+	p.Revision = outRec.Revision
+	p.LastSaveTime = outRec.UpdatedAt
+
+	if onlinePlayer, ok := app.OnlinePlayers.FindPlayerByCharID(charID); ok && onlinePlayer != nil {
+		app.OnlinePlayers.KickExistingSessionWithoutSave(onlinePlayer.AccountID)
+	}
+
+	s.recordAudit(r, "character.convert_race", "character", strconv.FormatInt(int64(charID), 10), map[string]any{
+		"old_race_code": oldRace,
+		"new_race_code": p.RaceCode,
+		"old_sect_id":   oldSectID,
+		"new_sect_id":   p.SectID,
+		"old_sprite_id": oldSpriteID,
+		"new_sprite_id": p.SpriteID,
+		"old_revision":  req.Revision,
+		"new_revision":  outRec.Revision,
+	})
+
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"character":     buildCharacterDetailDTO(outRec, s.resolveAccountUsername(outRec.AccountID)),
+		"extended":      buildCharacterExtendedDTO(p),
+		"old_race_code": oldRace,
+		"new_race_code": p.RaceCode,
 	})
 }
 

@@ -11,8 +11,14 @@ import (
 	"tw_wind/lib/user"
 )
 
-// handleHeartbeat 原样回传心跳包
+// handleHeartbeat 处理客户端心跳保活；真实客户端仅携带单字节网络标记且不消费回包，不再原样回传以减少客户端收发并发冲突，测试探测使用的整型心跳仍原样回显
 func (s *GameSession) handleHeartbeat(pkt *protocol.Packet) {
+	if pkt == nil || len(pkt.Elements) == 0 {
+		return
+	}
+	if len(pkt.Elements) == 1 && pkt.Elements[0].Tag == protocol.TagByte {
+		return
+	}
 	_ = s.SendPacket(pkt)
 }
 
@@ -338,6 +344,14 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 		s.mu.Unlock()
 		return
 	}
+	if player.NeedsPersistenceFlush() {
+		if cleanedRec, recErr := player.ToRecord(); recErr == nil && cleanedRec != nil {
+			if saveErr := store.SaveCharacter(cleanedRec); saveErr == nil {
+				player.Revision = cleanedRec.Revision
+				player.ClearPersistenceFlush()
+			}
+		}
+	}
 
 	vipLevel := ClampVipLevel(s.vipLevel)
 	if acc, accErr := store.GetAccountByID(s.accountID); accErr == nil && acc != nil {
@@ -353,12 +367,19 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 	if targetMapID <= 0 {
 		targetMapID = tw_map.ChanganMapID
 	}
+	if tw_map.IsTowerMapID(targetMapID) {
+		targetMapID = tw_map.ChanganMapID
+		player.MapID = tw_map.ChanganMapID
+		player.X = 24
+		player.Y = 21
+	}
 	scene, ok := GlobalMaps.GetMap(targetMapID)
 	if !ok {
 		scene, _ = GlobalMaps.GetMap(tw_map.ChanganMapID)
 	}
 
 	s.player = player
+	s.logCharID.Store(player.CharID)
 	s.scene = scene
 	s.sceneReady = false
 	s.loginNoticeSent = false

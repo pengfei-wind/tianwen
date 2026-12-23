@@ -65,6 +65,16 @@ type WingExpertMenuBridge interface {
 	OpenWingExpertMenu(npcID int32)
 }
 
+// FabaoMasterMenuBridge 打开法宝大师功能选择菜单的会话扩展接口
+type FabaoMasterMenuBridge interface {
+	OpenFabaoMasterMenu(npcID int32)
+}
+
+// TowerEntryBridge 打开玲珑妖塔副本入口菜单的会话扩展接口
+type TowerEntryBridge interface {
+	OpenTowerEntryMenu(npcID int32)
+}
+
 // PlayerBridge NPC 交互所需的玩家数据读写接口
 type PlayerBridge interface {
 	GetID() int32
@@ -904,4 +914,73 @@ func (h *YunyouActionHandler) OnClick(ctx *ActionContext) error {
 		}
 		return false
 	})
+}
+
+// FabaoMasterActionHandler 法宝大师处理器，打开法宝改良、追加与洗炼菜单
+type FabaoMasterActionHandler struct {
+	BaseHandler
+}
+
+func NewFabaoMasterActionHandler() *FabaoMasterActionHandler {
+	return &FabaoMasterActionHandler{BaseHandler: BaseHandler{cat: CategoryFunction}}
+}
+
+func (h *FabaoMasterActionHandler) Category() Category {
+	return CategoryFunction
+}
+
+// OnClick 发送交互确认并打开法宝大师菜单，未接入菜单时回退提示弹窗
+func (h *FabaoMasterActionHandler) OnClick(ctx *ActionContext) error {
+	if err := sendInteractionReceipt(ctx.Session); err != nil {
+		return err
+	}
+	if bridge, ok := ctx.Session.(FabaoMasterMenuBridge); ok {
+		bridge.OpenFabaoMasterMenu(ctx.NPC.ID)
+		return nil
+	}
+	prompt := "法宝大师：少侠可在此办理法宝改良（开启凹槽与镶嵌/摘除灵石）、法宝追加与法宝洗炼（切换祭宝特效）。"
+	if ctx.NPC != nil && ctx.NPC.Dialogue != nil && ctx.NPC.Dialogue.Prompt != "" {
+		prompt = ctx.NPC.Dialogue.Prompt
+	}
+	return sendConfirmationDialog(ctx.Session, ctx.NPC.ID, prompt)
+}
+
+// OnConfirm 打开法宝大师功能菜单，未接入菜单时发送引导通知
+func (h *FabaoMasterActionHandler) OnConfirm(ctx *ActionContext) error {
+	if bridge, ok := ctx.Session.(FabaoMasterMenuBridge); ok {
+		bridge.OpenFabaoMasterMenu(ctx.NPC.ID)
+		return nil
+	}
+	ctx.Session.SendNotice("请在长安法宝大师处办理法宝改良、法宝追加或法宝洗炼！")
+	return nil
+}
+
+// LiJingTowerActionHandler 李靖元神处理器，将玩家引导至玲珑妖塔组队副本入口
+type LiJingTowerActionHandler struct {
+	BaseHandler
+}
+
+func NewLiJingTowerActionHandler() *LiJingTowerActionHandler {
+	return &LiJingTowerActionHandler{BaseHandler: BaseHandler{cat: CategoryRealm}}
+}
+
+// OnClick 若会话接入妖塔菜单接口则弹出入口对话，否则回退标准秘境传送弹窗
+func (h *LiJingTowerActionHandler) OnClick(ctx *ActionContext) error {
+	if bridge, ok := ctx.Session.(TowerEntryBridge); ok {
+		if err := sendInteractionReceipt(ctx.Session); err != nil {
+			return err
+		}
+		bridge.OpenTowerEntryMenu(ctx.NPC.ID)
+		return nil
+	}
+	return NewRealmActionHandler().OnClick(ctx)
+}
+
+// OnConfirm 若会话接入妖塔菜单接口则打开入口对话，否则回退标准秘境传送确认
+func (h *LiJingTowerActionHandler) OnConfirm(ctx *ActionContext) error {
+	if bridge, ok := ctx.Session.(TowerEntryBridge); ok {
+		bridge.OpenTowerEntryMenu(ctx.NPC.ID)
+		return nil
+	}
+	return NewRealmActionHandler().OnConfirm(ctx)
 }

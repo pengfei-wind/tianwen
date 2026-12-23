@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"tw_wind/lib/battle"
 	tw_map "tw_wind/lib/map"
 	"tw_wind/lib/npc"
 	"tw_wind/lib/protocol"
@@ -33,7 +34,7 @@ const (
 
 var (
 	// SessionWriteTimeout 单次写帧超时阈值，超时后主动断开慢连接
-	SessionWriteTimeout = 10 * time.Second
+	SessionWriteTimeout = 20 * time.Second
 	// ErrSendQueueFull 异步发送队列已满时返回
 	ErrSendQueueFull = errors.New("session: 发送队列已满")
 )
@@ -74,6 +75,13 @@ func (m *MapManager) GetMap(mapID int32) (*tw_map.MapScene, bool) {
 	return s, ok
 }
 
+// Unregister 注销指定动态地图场景
+func (m *MapManager) Unregister(mapID int32) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.scenes, mapID)
+}
+
 var nextGameSessionID uint64
 
 // GameSession 单个客户端 TCP 会话
@@ -101,6 +109,7 @@ type GameSession struct {
 	slowAborted       atomic.Bool
 	closed            atomic.Bool
 	skipSaveOnClose   atomic.Bool
+	logCharID         atomic.Int32
 	closeOnce         sync.Once
 	closeDone         chan struct{}
 	lastWorldChatAt   time.Time
@@ -108,8 +117,7 @@ type GameSession struct {
 
 	sessionPanels
 
-	battle                      *BattleSession
-	spectating                  *spectateSession
+	battleState                 battle.SessionState
 	suppressNextBattleMapReload bool
 	hasSyncedRealmBadge         bool
 	lastSyncedRealmBadge        int8
@@ -147,7 +155,17 @@ func (s *GameSession) SetSceneForTest(scene *tw_map.MapScene) {
 func (s *GameSession) IsInBattle() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.battle != nil && s.battle.active
+	return s.battleState.IsInBattle()
+}
+
+// ForceEndBattleForTest 清理会话的战斗挂载状态，供集成测试推进后续场景流程
+func (s *GameSession) ForceEndBattleForTest() {
+	s.mu.Lock()
+	s.battleState.ResetForTest()
+	if s.player != nil {
+		s.player.State = StateNone
+	}
+	s.mu.Unlock()
 }
 
 // HandleGameConnection 处理连入游戏端口的 TCP 连接
@@ -184,12 +202,12 @@ func (s *GameSession) Run() {
 
 	for {
 		_ = s.conn.SetReadDeadline(time.Now().Add(sessionIdleTimeout))
-		pkt, err := protocol.ReadFrame(s.conn)
+		pkt, err := protocol.ReadClientFrame(s.conn)
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				log.Printf("[session] 客户端断开: %s", remoteAddr)
+				log.Printf("[session] 客户端断开: %s", s.logIdentity())
 			} else if !s.closed.Load() && !s.slowAborted.Load() {
-				log.Printf("[session] 读包失败 (%s): %v", remoteAddr, err)
+				log.Printf("[session] 读包失败 (%s): %v", s.logIdentity(), err)
 			}
 			break
 		}
@@ -198,11 +216,25 @@ func (s *GameSession) Run() {
 	}
 }
 
+func (s *GameSession) logIdentity() string {
+	addr := ""
+	if s != nil && s.conn != nil && s.conn.RemoteAddr() != nil {
+		addr = s.conn.RemoteAddr().String()
+	}
+	if s == nil {
+		return addr
+	}
+	if charID := s.logCharID.Load(); charID > 0 {
+		return fmt.Sprintf("%s charID=%d", addr, charID)
+	}
+	return addr
+}
+
 func (s *GameSession) effectiveWriteTimeout() time.Duration {
 	if SessionWriteTimeout > 0 {
 		return SessionWriteTimeout
 	}
-	return 10 * time.Second
+	return 20 * time.Second
 }
 
 func writeAll(conn net.Conn, data []byte) error {
@@ -255,7 +287,7 @@ func (s *GameSession) writeLoop(ch <-chan []byte) {
 			s.sendClosed = true
 			s.sendMu.Unlock()
 			if !s.closed.Load() && !s.slowAborted.Load() {
-				log.Printf("[session] 写包失败，断开连接 (%v): %v", s.conn.RemoteAddr(), err)
+				log.Printf("[session] 写包失败，断开连接 (%s): %v", s.logIdentity(), err)
 			}
 			_ = s.conn.Close()
 			return
@@ -268,11 +300,7 @@ func (s *GameSession) abortSlowConnection() {
 		return
 	}
 	if s.slowAborted.CompareAndSwap(false, true) {
-		addr := ""
-		if s.conn != nil && s.conn.RemoteAddr() != nil {
-			addr = s.conn.RemoteAddr().String()
-		}
-		log.Printf("[session] 发送队列已满，主动断开慢连接: %s", addr)
+		log.Printf("[session] 发送队列已满，主动断开慢连接: %s", s.logIdentity())
 	}
 	s.sendMu.Lock()
 	s.sendClosed = true
@@ -368,6 +396,9 @@ func (s *GameSession) SendPacket(pkt *protocol.Packet) error {
 	frame, err := protocol.EncodeFrame(pkt)
 	if err != nil {
 		return err
+	}
+	if len(frame) > math.MaxInt16 {
+		log.Printf("[session] 单帧长度超过客户端有符号短整型上限 (%s): op=%d len=%d", s.logIdentity(), pkt.OpCode, len(frame))
 	}
 	return s.sendEncodedFrame(frame)
 }
@@ -553,26 +584,12 @@ func (s *GameSession) Close() {
 			playerRef.Team = TeamInfo{}
 		}
 
-		var activeSpar *SparBattle
-		var activeTeamBattle *TeamBattle
-		var soloSpectators []*spectateSession
-		activeSpectating := s.spectating
-		s.spectating = nil
-		if s.battle != nil {
-			s.battle.stopAutoTurnTimer()
-			if s.battle.spar != nil {
-				activeSpar = s.battle.spar
-			}
-			if s.battle.team != nil {
-				activeTeamBattle = s.battle.team
-			}
-			if s.battle.spar == nil && s.battle.team == nil {
-				s.battle.active = false
-				soloSpectators = s.battle.drainSpectators()
-				s.battle = nil
-			}
-		}
+		battleCleanup := battleEnv.DetachOnCloseLocked(s)
 		s.mu.Unlock()
+
+		if battleCleanup.SoloTowerHook != nil {
+			GlobalTowerHub.ReleaseEntityBattleLock(battleCleanup.SoloTowerHook.MapID, battleCleanup.SoloTowerHook.EntityID)
+		}
 
 		// 先从场景广播表摘除，避免关闭过程中继续接收广播或阻碍新连接进图
 		if charID > 0 {
@@ -585,19 +602,7 @@ func (s *GameSession) Close() {
 			notifyFriendsOnlineStatus(charID, charName, false)
 		}
 
-		if activeSpectating != nil {
-			detachSpectateFromBattle(activeSpectating)
-			activeSpectating.exitByViewer(false)
-		}
-		if len(soloSpectators) > 0 {
-			finishSpectators(soloSpectators, "观战的战斗已结束。")
-		}
-		if activeSpar != nil {
-			activeSpar.HandleDisconnect(s)
-		}
-		if activeTeamBattle != nil {
-			activeTeamBattle.HandleDisconnect(s)
-		}
+		battleCleanup.Finish(s)
 
 		s.mu.Lock()
 		if s.player != nil && s.accountID > 0 && GlobalStore != nil {

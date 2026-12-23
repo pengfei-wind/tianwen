@@ -116,14 +116,14 @@ var AutoRestorePoolCatalog = []PotionSpec{
 		Name:        "大红药包",
 		AutoHPPool:  100000,
 		PriceSilver: 100000,
-		Description: "自动回血药包，使用后获得 10 万点自动回血储备，使用时与每次战斗结束自动补满气血，累计消耗完毕后失效",
+		Description: "自动回血药包，使用后获得 10 万点自动回血储备，使用时与每次战斗结束自动补满人物及出战宠物气血，累计消耗完毕后失效",
 	},
 	{
 		TemplateID:  AutoMPPoolItemID,
 		Name:        "大蓝药包",
 		AutoMPPool:  30000,
 		PriceSilver: 100000,
-		Description: "自动回蓝药包，使用后获得 3 万点自动回蓝储备，使用时与每次战斗结束自动补满法力，累计消耗完毕后失效",
+		Description: "自动回蓝药包，使用后获得 3 万点自动回蓝储备，使用时与每次战斗结束自动补满人物及出战宠物法力，累计消耗完毕后失效",
 	},
 }
 

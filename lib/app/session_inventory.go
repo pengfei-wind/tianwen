@@ -8,8 +8,9 @@ import (
 	"strconv"
 	"strings"
 	"tw_wind/config"
+	"tw_wind/lib/economy"
+	"tw_wind/lib/fabao"
 	"tw_wind/lib/protocol"
-	"tw_wind/lib/ui"
 )
 
 // buildItemSyncPacket 构建物品同步包（OpCode 1008）
@@ -151,17 +152,17 @@ func (s *GameSession) sendPlayerEquips() {
 	}
 
 	if s.player.Equipment != nil {
-		s.player.Equipment.mu.RLock()
+		s.player.Equipment.RLock()
 		for _, item := range s.player.Equipment.Slots {
 			if item != nil {
 				s.sendItemSyncPacket(item, int8(item.Slot), 0)
 			}
 		}
-		s.player.Equipment.mu.RUnlock()
+		s.player.Equipment.RUnlock()
 	}
 
 	if s.player.Bag != nil {
-		s.player.Bag.mu.RLock()
+		s.player.Bag.RLock()
 		slots := make([]int16, 0, len(s.player.Bag.Slots))
 		for slotIdx, item := range s.player.Bag.Slots {
 			if item != nil {
@@ -172,11 +173,11 @@ func (s *GameSession) sendPlayerEquips() {
 		for _, slotIdx := range slots {
 			s.sendItemSyncPacket(s.player.Bag.Slots[slotIdx], 0, slotIdx-1)
 		}
-		s.player.Bag.mu.RUnlock()
+		s.player.Bag.RUnlock()
 	}
 
 	if s.player.MaterialBag != nil {
-		s.player.MaterialBag.mu.RLock()
+		s.player.MaterialBag.RLock()
 		matSlots := make([]int16, 0, len(s.player.MaterialBag.Slots))
 		for slotIdx, item := range s.player.MaterialBag.Slots {
 			if item != nil {
@@ -187,7 +188,7 @@ func (s *GameSession) sendPlayerEquips() {
 		for _, slotIdx := range matSlots {
 			s.sendItemSyncPacket(s.player.MaterialBag.Slots[slotIdx], 0, MaterialBagGridSlotOffset+slotIdx-1)
 		}
-		s.player.MaterialBag.mu.RUnlock()
+		s.player.MaterialBag.RUnlock()
 	}
 }
 
@@ -216,7 +217,7 @@ func (s *GameSession) handleItemDetail(pkt *protocol.Packet) {
 }
 
 func resolveItemDetail(viewer *Player, itemID int32) (int32, string) {
-	viewerSect := viewer.effectiveSectCode()
+	viewerSect := viewer.EffectiveSectCode()
 	if viewer != nil {
 		if protoID, desc, ok := viewer.FormatItemDetailByInstanceIDForViewer(int64(itemID), viewerSect); ok {
 			return protoID, desc
@@ -235,6 +236,10 @@ func resolveItemDetail(viewer *Player, itemID int32) (int32, string) {
 		if protoID, desc, ok := viewer.FormatItemDetailByTemplateIDForViewer(itemID, viewerSect); ok {
 			return protoID, desc
 		}
+	}
+	if fabaoTpl, ok := fabao.GetTemplate(itemID); ok && fabaoTpl != nil {
+		return fabao.ClientProtoID(fabaoTpl.KindIndex, fabaoTpl.Quality, fabaoTpl.IconFrame),
+			fabao.FormatDetailDescription(fabaoTpl, fabaoTpl.RequiredLevel, fabaoTpl.Quality, 0, nil, 0, fabaoTpl.DefaultSkillID, fabaoTpl.DefaultEffects)
 	}
 	if tpl, ok := config.GetEquipmentTemplate(itemID); ok {
 		qTier := config.ParseQualityTier(tpl.Quality)
@@ -633,9 +638,7 @@ func (s *GameSession) handleNativeInlayGem(equipID, gemID int64, slotIdx int8) {
 	}
 
 	if gemRemoved {
-		if s.forgeUI.gemID == removedGemID || int32(s.forgeUI.gemID) == int32(removedGemID) {
-			s.forgeUI.gemID = 0
-		}
+		s.panelUI.ClearRemovedItemRefs(removedGemID)
 		s.sendInventoryRemovePacket(removedGemID)
 	} else if remGem, remSlot, ok := s.player.FindBagItem(gemID); ok && remGem != nil {
 		gridSlot := remSlot - 1
@@ -871,15 +874,7 @@ func (s *GameSession) handleDropBagItem(instanceID int64) {
 		return
 	}
 
-	if s.forgeUI.targetID == droppedItem.InstanceID || int32(s.forgeUI.targetID) == int32(droppedItem.InstanceID) {
-		s.forgeUI.targetID = 0
-	}
-	if s.forgeUI.gemID == droppedItem.InstanceID || int32(s.forgeUI.gemID) == int32(droppedItem.InstanceID) {
-		s.forgeUI.gemID = 0
-	}
-	if s.forgeUI.sacrificeID == droppedItem.InstanceID || int32(s.forgeUI.sacrificeID) == int32(droppedItem.InstanceID) {
-		s.forgeUI.sacrificeID = 0
-	}
+	s.panelUI.ClearRemovedItemRefs(droppedItem.InstanceID)
 
 	s.sendInventoryRemovePacket(droppedItem.InstanceID)
 
@@ -909,9 +904,9 @@ func (s *GameSession) handleUseConsumableItem(instanceID int64) {
 		if config.IsCurrencyConsumable(item.TemplateID) {
 			totalCount := s.player.CountBagConsumableByTemplate(item.TemplateID)
 			if totalCount > 1 {
-				s.synthUI.pendingDialog = synthDialogNone
+				s.synthUI.PendingDialog = economy.SynthDialogNone
 				s.yunyouUI.reset()
-				s.synthUI.pendingBatchConsumableID = item.InstanceID
+				s.synthUI.PendingBatchConsumableID = item.InstanceID
 				s.openBatchConsumableDialog(item, totalCount)
 				return
 			}
@@ -961,56 +956,80 @@ func (s *GameSession) openBatchConsumableDialog(item *Item, totalCount int32) {
 // handleTaskDialog 处理 Form 6 弹窗确认（OpCode 2032）
 func (s *GameSession) handleTaskDialog(pkt *protocol.Packet) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	if s.stage != StageInWorld || s.player == nil || len(pkt.Elements) < 6 {
+		s.mu.Unlock()
 		return
 	}
 	idxTaskVal, okTask := pkt.GetInteger(4)
 	ucActionVal, okAction := pkt.GetInteger(5)
 	if !okTask || !okAction || ucActionVal != 101 {
+		s.mu.Unlock()
 		return
 	}
 
-	if s.warehouseUI.menuOpen {
+	if s.warehouseUI.MenuOpen {
 		s.handleWarehouseDialog(int8(idxTaskVal))
+		s.mu.Unlock()
 		return
 	}
 
-	if s.vipUI.pendingDialog != vipDialogNone {
+	if s.panelUI.HasPendingVipDialog() {
 		s.handleVipTaskDialog(int8(idxTaskVal))
+		s.mu.Unlock()
 		return
 	}
 
 	if s.yunyouUI.pendingDialog != yunyouDialogNone {
 		rawInput, _ := pkt.GetString(6)
 		s.handleYunyouPotentialDialog(int8(idxTaskVal), rawInput)
+		s.mu.Unlock()
 		return
 	}
 
-	if s.forgeUI.pendingDialog != forgeDialogNone {
+	if s.panelUI.HasPendingForgeDialog() {
 		s.handleForgeDialog(int8(idxTaskVal))
+		s.mu.Unlock()
 		return
 	}
 
-	if s.wingExpertUI.pendingDialog != wingExpertDialogNone {
+	if s.panelUI.HasPendingWingExpertDialog() {
 		s.handleWingExpertDialog(int8(idxTaskVal))
+		s.mu.Unlock()
 		return
 	}
 
-	if s.equipCraftUI.pendingDialog != equipCraftDialogNone {
+	if s.fabaoMasterUI.PendingDialog != 0 {
+		s.handleFabaoMasterDialog(int8(idxTaskVal))
+		s.mu.Unlock()
+		return
+	}
+
+	if s.panelUI.HasPendingEquipCraftDialog() {
 		s.handleEquipCraftDialog(int8(idxTaskVal))
+		s.mu.Unlock()
 		return
 	}
 
-	if s.synthUI.pendingDialog != synthDialogNone {
+	if s.synthUI.PendingDialog != economy.SynthDialogNone {
 		rawInput, _ := pkt.GetString(6)
 		s.handleMaterialSynthDialog(int8(idxTaskVal), rawInput)
+		s.mu.Unlock()
 		return
 	}
 
-	instanceID := s.synthUI.pendingBatchConsumableID
-	s.synthUI.pendingBatchConsumableID = 0
+	if s.towerUI.PendingDialog != 0 {
+		towerState := s.towerUI
+		s.towerUI.Reset()
+		s.mu.Unlock()
+		s.handleTowerDialogUnlocked(towerState, int8(idxTaskVal))
+		return
+	}
+
+	defer s.mu.Unlock()
+
+	instanceID := s.synthUI.PendingBatchConsumableID
+	s.synthUI.PendingBatchConsumableID = 0
 	if instanceID <= 0 {
 		s.SendFloatingNotice("当前没有待确认的使用操作")
 		return
@@ -1101,20 +1120,31 @@ func (s *GameSession) applyBagConsumableUse(instanceID int64, qty int32) {
 
 	if res.AutoHPPoolAdded > 0 || res.AutoMPPoolAdded > 0 {
 		s.SyncVitals()
+		if res.PetHPRestored > 0 || res.PetMPRestored > 0 {
+			s.syncActivePetVitals()
+		}
 		_ = s.SavePlayer()
-		if s.advancedUI.pageOpen && s.advancedUI.tab == ui.AdvancedTabStatusIdx {
+		if s.panelUI.IsAdvancedStatusTabOpen() {
 			s.refreshAdvancedPanelInPlace()
 		}
 		var notice string
 		switch {
 		case res.AutoHPPoolAdded > 0 && res.AutoMPPoolAdded > 0:
 			notice = fmt.Sprintf("使用了【%s】，战后自动回血储备 +%d（当前 %d），自动回蓝储备 +%d（当前 %d）", res.Item.Name, res.AutoHPPoolAdded, res.AutoHPPoolTotal, res.AutoMPPoolAdded, res.AutoMPPoolTotal)
+		case res.AutoHPPoolAdded > 0 && res.HPRestored > 0 && res.PetHPRestored > 0:
+			notice = fmt.Sprintf("使用了【%s】，立即恢复气血 %d 点、宠物气血 %d 点，战后自动回血剩余储备：%d", res.Item.Name, res.HPRestored, res.PetHPRestored, res.AutoHPPoolTotal)
 		case res.AutoHPPoolAdded > 0 && res.HPRestored > 0:
 			notice = fmt.Sprintf("使用了【%s】，立即恢复气血 %d 点，战后自动回血剩余储备：%d", res.Item.Name, res.HPRestored, res.AutoHPPoolTotal)
+		case res.AutoHPPoolAdded > 0 && res.PetHPRestored > 0:
+			notice = fmt.Sprintf("使用了【%s】，立即恢复宠物气血 %d 点，战后自动回血剩余储备：%d", res.Item.Name, res.PetHPRestored, res.AutoHPPoolTotal)
 		case res.AutoHPPoolAdded > 0:
 			notice = fmt.Sprintf("使用了【%s】，获得 %d 点战后自动回血储备（当前剩余：%d）", res.Item.Name, res.AutoHPPoolAdded, res.AutoHPPoolTotal)
+		case res.MPRestored > 0 && res.PetMPRestored > 0:
+			notice = fmt.Sprintf("使用了【%s】，立即恢复法力 %d 点、宠物真气 %d 点，战后自动回蓝剩余储备：%d", res.Item.Name, res.MPRestored, res.PetMPRestored, res.AutoMPPoolTotal)
 		case res.MPRestored > 0:
 			notice = fmt.Sprintf("使用了【%s】，立即恢复法力 %d 点，战后自动回蓝剩余储备：%d", res.Item.Name, res.MPRestored, res.AutoMPPoolTotal)
+		case res.PetMPRestored > 0:
+			notice = fmt.Sprintf("使用了【%s】，立即恢复宠物真气 %d 点，战后自动回蓝剩余储备：%d", res.Item.Name, res.PetMPRestored, res.AutoMPPoolTotal)
 		default:
 			notice = fmt.Sprintf("使用了【%s】，获得 %d 点战后自动回蓝储备（当前剩余：%d）", res.Item.Name, res.AutoMPPoolAdded, res.AutoMPPoolTotal)
 		}
@@ -1140,18 +1170,36 @@ func (s *GameSession) sendPostBattleAutoRestoreNotice(res PostBattleAutoRestoreR
 	if s == nil {
 		return
 	}
-	if res.HPRestored > 0 {
+	if res.HPRestored > 0 || res.PetHPRestored > 0 {
+		var detail string
+		switch {
+		case res.HPRestored > 0 && res.PetHPRestored > 0:
+			detail = fmt.Sprintf("大红药包自动恢复气血 %d 点、宠物气血 %d 点", res.HPRestored, res.PetHPRestored)
+		case res.HPRestored > 0:
+			detail = fmt.Sprintf("大红药包自动恢复气血 %d 点", res.HPRestored)
+		default:
+			detail = fmt.Sprintf("大红药包自动恢复宠物气血 %d 点", res.PetHPRestored)
+		}
 		if res.HPExhausted {
-			s.SendSystemNotice(fmt.Sprintf("大红药包自动恢复气血 %d 点（储备已耗尽）。", res.HPRestored))
+			s.SendSystemNotice(detail + "（储备已耗尽）。")
 		} else {
-			s.SendSystemNotice(fmt.Sprintf("大红药包自动恢复气血 %d 点（剩余储备：%d）。", res.HPRestored, res.HPRemaining))
+			s.SendSystemNotice(fmt.Sprintf("%s（剩余储备：%d）。", detail, res.HPRemaining))
 		}
 	}
-	if res.MPRestored > 0 {
+	if res.MPRestored > 0 || res.PetMPRestored > 0 {
+		var detail string
+		switch {
+		case res.MPRestored > 0 && res.PetMPRestored > 0:
+			detail = fmt.Sprintf("大蓝药包自动恢复法力 %d 点、宠物真气 %d 点", res.MPRestored, res.PetMPRestored)
+		case res.MPRestored > 0:
+			detail = fmt.Sprintf("大蓝药包自动恢复法力 %d 点", res.MPRestored)
+		default:
+			detail = fmt.Sprintf("大蓝药包自动恢复宠物真气 %d 点", res.PetMPRestored)
+		}
 		if res.MPExhausted {
-			s.SendSystemNotice(fmt.Sprintf("大蓝药包自动恢复法力 %d 点（储备已耗尽）。", res.MPRestored))
+			s.SendSystemNotice(detail + "（储备已耗尽）。")
 		} else {
-			s.SendSystemNotice(fmt.Sprintf("大蓝药包自动恢复法力 %d 点（剩余储备：%d）。", res.MPRestored, res.MPRemaining))
+			s.SendSystemNotice(fmt.Sprintf("%s（剩余储备：%d）。", detail, res.MPRemaining))
 		}
 	}
 }
@@ -1238,234 +1286,6 @@ func (s *GameSession) handleOrganizeBag(bagTabType int8) {
 	log.Printf("[inv] 玩家 %s 整理背包 tab=%d count=%d merged_removed=%d", s.player.Name, bagTabType, len(res.Synced), len(res.RemovedIDs))
 }
 
-func formatItemFallbackForViewer(item *Item, viewerSect int8) string {
-	if item == nil {
-		return ""
-	}
-	if item.Type != ItemTypeEquip && item.Slot == EquipSlotNone {
-		if gemTpl, ok := config.GetGemTemplate(item.TemplateID); ok && gemTpl != nil {
-			return config.FormatGemDetailDescription(gemTpl, item.Count)
-		}
-		if featherTpl, ok := config.GetFeatherTemplate(item.TemplateID); ok && featherTpl != nil {
-			return config.FormatFeatherDetailDescription(featherTpl, item.Count)
-		}
-		if config.IsWingWutongCrystalID(item.TemplateID) {
-			return config.FormatWingWutongCrystalDetailDescription(item.Count)
-		}
-		if craftedSpec, ok := config.GetCraftedFeatherSpec(item.TemplateID); ok && craftedSpec != nil {
-			tier := item.FeatherTier
-			if tier <= 0 {
-				tier = 5
-			}
-			qual := item.Quality
-			if qual <= 0 {
-				qual = config.QualityImmortal
-			}
-			return config.FormatCraftedFeatherDetailDescription(craftedSpec, tier, qual, item.Qualifications, item.CreatorName)
-		}
-		cnt := item.Count
-		if cnt <= 0 {
-			cnt = 1
-		}
-		descText := "随身携带的修行物资"
-		if item.Ext != nil {
-			if raw, ok := item.Ext["description"].(string); ok && strings.TrimSpace(raw) != "" {
-				descText = raw
-			}
-		}
-		return strings.Join([]string{
-			item.Name,
-			"*9位置：*0随身",
-			fmt.Sprintf("*9数量：*0%d", cnt),
-			"*9描述：*0" + descText,
-		}, "_")
-	}
-
-	colorTag := config.QualityColorTag(item.Quality)
-	qualityName := config.QualityTierName(item.Quality)
-	title := item.Name
-	if item.EnhanceLevel > 0 {
-		title = fmt.Sprintf("+%d %s", item.EnhanceLevel, item.Name)
-	}
-	lines := []string{
-		title,
-		"*9位置：*0" + EquipSlotName(item.Slot),
-		"*9品质：" + colorTag + qualityName,
-		fmt.Sprintf("*9等级：*0%d", item.RequiredLevel),
-	}
-	if item.RequiredSect > 0 {
-		if sectVal := config.FormatSectDetailValueForViewer(config.SectDisplayName(item.RequiredSect), viewerSect); sectVal != "" {
-			lines = append(lines, "*9门派："+sectVal)
-		}
-	}
-	lines = append(lines, fmt.Sprintf("*9耐久：*0%d/%d", item.Durability, item.MaxDurability))
-	// 默认展示只显示基础与强化属性，避免把宝石和资质重复计入“属性：”行
-	baseStats := item.Stats
-	if item.EnhanceLevel > 0 {
-		rate := float64(item.EnhanceLevel) * (config.DefaultUpgradePctPerLevel / 100.0)
-		baseStats.PhysAtk += int32(math.Round(float64(item.Stats.PhysAtk) * rate))
-		baseStats.MagAtk += int32(math.Round(float64(item.Stats.MagAtk) * rate))
-		baseStats.PhysDef += int32(math.Round(float64(item.Stats.PhysDef) * rate))
-		baseStats.MagDef += int32(math.Round(float64(item.Stats.MagDef) * rate))
-		baseStats.MaxHP += int32(math.Round(float64(item.Stats.MaxHP) * rate))
-		baseStats.MaxMP += int32(math.Round(float64(item.Stats.MaxMP) * rate))
-		baseStats.Hit += int16(math.Round(float64(item.Stats.Hit) * rate))
-	}
-	attrAdded := false
-	addStatLine := func(label string, val int32) {
-		if val <= 0 {
-			return
-		}
-		if !attrAdded {
-			lines = append(lines, fmt.Sprintf("*9属性：*3%s +%d", label, val))
-			attrAdded = true
-		} else {
-			lines = append(lines, fmt.Sprintf("　　　*3%s +%d", label, val))
-		}
-	}
-	addStatLine("攻击", baseStats.PhysAtk)
-	addStatLine("法攻", baseStats.MagAtk)
-	addStatLine("物防", baseStats.PhysDef)
-	addStatLine("法防", baseStats.MagDef)
-	addStatLine("气血", baseStats.MaxHP)
-	addStatLine("法力", baseStats.MaxMP)
-	addStatLine("速度", int32(baseStats.Speed))
-	addStatLine("命中", int32(baseStats.Hit))
-	addStatLine("闪避", int32(baseStats.Dodge))
-	if item.Slot == EquipSlotWing {
-		addPctLine := func(label string, val int16) {
-			if val <= 0 {
-				return
-			}
-			pct := float64(val) / 100.0
-			if !attrAdded {
-				lines = append(lines, fmt.Sprintf("*9属性：*3%s +%.1f%%", label, pct))
-				attrAdded = true
-			} else {
-				lines = append(lines, fmt.Sprintf("　　　*3%s +%.1f%%", label, pct))
-			}
-		}
-		addPctLine("攻击强化", baseStats.PhysDamageBonus)
-		addPctLine("法攻强化", baseStats.MagDamageBonus)
-		addPctLine("防御强化", baseStats.PhysDamageReduce)
-		addPctLine("法防强化", baseStats.MagDamageReduce)
-		if baseStats.PhysCrit >= 100 {
-			addStatLine("必杀攻击", int32(baseStats.PhysCrit)/10)
-		}
-		if baseStats.MagCrit >= 100 {
-			addStatLine("法术暴击", int32(baseStats.MagCrit)/10)
-		}
-		if baseStats.PhysCritResist > 0 && baseStats.PhysCritResist == baseStats.MagCritResist {
-			addStatLine("暴击回避", int32(baseStats.PhysCritResist)/10)
-		} else {
-			if baseStats.PhysCritResist > 0 {
-				addStatLine("必杀回避", int32(baseStats.PhysCritResist)/10)
-			}
-			if baseStats.MagCritResist > 0 {
-				addStatLine("法暴回避", int32(baseStats.MagCritResist)/10)
-			}
-		}
-	} else {
-		critDisplay := int32(baseStats.PhysCrit)
-		if critDisplay >= 100 {
-			critDisplay /= 100
-		}
-		addStatLine("暴击", critDisplay)
-	}
-	if item.CanAppraise() {
-		if !item.IsIdentified {
-			lines = append(lines, "*9资质：*0未鉴定")
-		} else if len(item.Qualifications) > 0 {
-			for i, q := range item.Qualifications {
-				prefix := "　　　"
-				if i == 0 {
-					prefix = "*9资质："
-				}
-				lines = append(lines, fmt.Sprintf("%s*6%s %s +%d%%", prefix, q.StatName, q.TierName, q.Percent))
-			}
-		}
-	}
-	socketCount := item.SocketCount
-	if item.IsWing() && socketCount < config.MaxEquipmentSockets {
-		socketCount = config.MaxEquipmentSockets
-	}
-	lines = config.AppendSocketDetailLines(lines, socketCount, item.BuildSocketEntries())
-	var appendLine string
-	if item.IsWing() {
-		appendLine = config.FormatWingAppendDetailLine(item.AppendStatKey, item.AppendLevel)
-	} else {
-		appendLine = config.FormatEquipAppendDetailLine(item.AppendStatKey, item.AppendLevel)
-	}
-	if appendLine != "" {
-		lines = append(lines, appendLine)
-	}
-	if effectNames := item.SpecialEffectNames(); len(effectNames) > 0 {
-		for i, eff := range effectNames {
-			if i == 0 {
-				lines = append(lines, "*9特效：*4"+eff)
-			} else {
-				lines = append(lines, "　　　*4"+eff)
-			}
-		}
-	}
-	bp := item.GetTotalBonusPoints()
-	if bonusLines := (config.EquipmentBonusPoints{
-		Strength:  bp.Strength,
-		Defense:   bp.Defense,
-		Vitality:  bp.Vitality,
-		Intellect: bp.Intellect,
-		Agility:   bp.Agility,
-	}).FormatDetailLines(); len(bonusLines) > 0 {
-		for i, bl := range bonusLines {
-			if i == 0 {
-				lines = append(lines, "*9附加属性：*4"+bl)
-			} else {
-				lines = append(lines, "　　　　　*4"+bl)
-			}
-		}
-	}
-	lines = append(lines, "*9描述：*0蕴含玄奇道韵的修真异宝")
-	return strings.Join(lines, "_")
-}
-
 func formatUnknownItem(itemID int32) string {
 	return fmt.Sprintf("修真灵物 (编号 %d)_*9位置：*0随身_*9品质：*5上品_*9描述：*0天地造化所钟之物，蕴含无上修真玄机。_*2可仙晶寄售", itemID)
-}
-
-// EquipSlotName 返回装备槽位中文名
-func EquipSlotName(slot EquipSlot) string {
-	switch slot {
-	case EquipSlotHelmet:
-		return "头部"
-	case EquipSlotShoulder:
-		return "护肩"
-	case EquipSlotArmor:
-		return "衣服"
-	case EquipSlotBelt:
-		return "腰带"
-	case EquipSlotPants:
-		return "护腿"
-	case EquipSlotNecklace:
-		return "项链"
-	case EquipSlotCloak:
-		return "披风"
-	case EquipSlotBracer:
-		return "护腕"
-	case EquipSlotGloves:
-		return "手套"
-	case EquipSlotShoes:
-		return "鞋子"
-	case EquipSlotRingLeft:
-		return "戒指"
-	case EquipSlotRingRgt:
-		return "饰品"
-	case EquipSlotWeapon:
-		return "武器"
-	case EquipSlotTalisman:
-		return "法宝"
-	case EquipSlotWing:
-		return "翅膀"
-	default:
-		return "装备"
-	}
 }

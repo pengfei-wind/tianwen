@@ -31,9 +31,9 @@ const (
 	BulkAllocActionConfirm int32 = 1
 	BulkAllocActionClear   int32 = 2
 
-	bulkAllocButtonTableFlag = ButtonTableFlag
+	bulkAllocButtonTableFlag      = ButtonTableFlag
 	bulkAllocWidgetCount     byte = 16
-	bulkAllocNumericMode     = TextModeNumeric
+	bulkAllocNumericMode          = TextModeNumeric
 )
 
 var bulkAllocStatLabels = [5]struct {

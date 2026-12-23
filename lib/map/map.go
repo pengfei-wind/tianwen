@@ -221,6 +221,61 @@ func (m *MapScene) GetNPC(npcID int32) (*MapNPC, bool) {
 	return nil, false
 }
 
+// SnapshotNPCs 返回场景内 NPC 列表的并发安全副本
+func (m *MapScene) SnapshotNPCs() []MapNPC {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	out := make([]MapNPC, len(m.NPCs))
+	for i, n := range m.NPCs {
+		if len(n.Parts) > 0 {
+			parts := make([]NPCAppearancePart, len(n.Parts))
+			copy(parts, n.Parts)
+			n.Parts = parts
+		}
+		out[i] = n
+	}
+	return out
+}
+
+// RemoveNPC 按 ID 移除场景内指定 NPC
+func (m *MapScene) RemoveNPC(npcID int32) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for i := range m.NPCs {
+		if m.NPCs[i].ID == npcID {
+			m.NPCs = append(m.NPCs[:i], m.NPCs[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+// UpdateNPCPosition 更新场景内指定 NPC 的坐标
+func (m *MapScene) UpdateNPCPosition(npcID int32, x, y int16) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for i := range m.NPCs {
+		if m.NPCs[i].ID == npcID {
+			m.NPCs[i].X = x
+			m.NPCs[i].Y = y
+			return true
+		}
+	}
+	return false
+}
+
 // InBounds 判断坐标是否在地图范围内
 func (m *MapScene) InBounds(x, y int16) bool {
 	return m != nil && x >= 0 && y >= 0 && x < m.GridWidth && y < m.GridHeight

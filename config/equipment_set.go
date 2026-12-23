@@ -154,7 +154,7 @@ func ComputeEquipSetTierBonus(category EquipSetCategory, reqLevel int16, tier in
 		case 4:
 			return EquipSetBonus{CritBP: scaleSetBP(critBP, ratio)}
 		case 6:
-			return EquipSetBonus{CritDmgBP: scaleSetBP(critBP, ratio)}
+			return EquipSetBonus{CritDmgBP: scaleSetBP(critBP*2, ratio)}
 		}
 	}
 	return EquipSetBonus{}

@@ -61,6 +61,7 @@ type CharacterListFilter struct {
 	AccountID int64
 	Status    *int8
 	SectCode  *int8
+	RaceCode  *int8
 	MinLevel  *int8
 	MaxLevel  *int8
 	Page      int
@@ -446,6 +447,10 @@ func (s *SQLiteStore) ListCharacters(filter CharacterListFilter) ([]*CharacterAd
 		conds = append(conds, `c.sect_code = ?`)
 		args = append(args, *filter.SectCode)
 	}
+	if filter.RaceCode != nil {
+		conds = append(conds, `c.race_code = ?`)
+		args = append(args, *filter.RaceCode)
+	}
 	if filter.MinLevel != nil {
 		conds = append(conds, `c.level >= ?`)
 		args = append(args, *filter.MinLevel)
@@ -552,6 +557,10 @@ func (s *SQLiteStore) UpdateCharacterAdmin(rec *CharacterRecord) error {
 	query := `
 	UPDATE characters SET
 		name = ?,
+		sect_id = ?,
+		sect_code = ?,
+		race_code = ?,
+		sprite_id = ?,
 		level = ?,
 		reincarnation = ?,
 		status = ?,
@@ -571,6 +580,10 @@ func (s *SQLiteStore) UpdateCharacterAdmin(rec *CharacterRecord) error {
 	`
 	res, err := s.writeDB.Exec(query,
 		name,
+		rec.SectID,
+		rec.SectCode,
+		rec.RaceCode,
+		rec.SpriteID,
 		rec.Level,
 		rec.Reincarnation,
 		rec.Status,
