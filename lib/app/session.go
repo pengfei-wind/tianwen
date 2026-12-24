@@ -95,11 +95,12 @@ type GameSession struct {
 	username          string
 	player            *Player
 	scene             *tw_map.MapScene
-	sceneReady        bool
-	loginNoticeSent   bool
-	loginBulletinSent bool
-	friendSynced      bool
-	buybackSynced     bool
+	sceneReady               bool
+	loginNoticeSent          bool
+	loginBulletinSent        bool
+	friendSynced             bool
+	buybackSynced            bool
+	pendingTeamReconnectSync bool
 	mu                sync.Mutex
 	writeMu           sync.Mutex
 	sendMu            sync.RWMutex
@@ -534,6 +535,9 @@ func (s *GameSession) Dispatch(pkt *protocol.Packet) {
 	case protocol.OpMallPacket:
 		s.handleMallPacket(pkt)
 
+	case protocol.OpSpecialShop:
+		s.handleSpecialShopPacket(pkt)
+
 	case protocol.OpMailPoll:
 		// 邮件轮询暂无待处理事件，忽略
 
@@ -595,7 +599,7 @@ func (s *GameSession) Close() {
 		if charID > 0 {
 			leftMapID, peers := GlobalSceneHub.Unregister(s, charID)
 			broadcastPlayerLeaveToSessions(peers, charID, leftMapID)
-			s.broadcastTeamLeave(charID, charName)
+			s.handleTeamDisconnect(charID, charName)
 			npc.ClearPending(charID)
 			GlobalSparHub.ClearCharacter(charID)
 			GlobalFriendHub.ClearCharacter(charID)

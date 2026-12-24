@@ -513,6 +513,8 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	loginAnnounce, _ := app.LoadLoginAnnouncement(s.gameStore)
+	maintenanceCfg, _ := app.LoadMaintenanceConfig(s.gameStore)
+	fubenResetCfg, _ := app.LoadFubenResetConfig(s.gameStore)
 	announcementTasks, _ := s.gameStore.ListAnnouncementTasks()
 	if announcementTasks == nil {
 		announcementTasks = make([]*storage.AnnouncementTaskRecord, 0)
@@ -523,6 +525,8 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		"online_count":       len(onlinePlayers),
 		"online_players":     onlinePlayers,
 		"login_announcement": loginAnnounce,
+		"maintenance":        maintenanceCfg,
+		"fuben_reset":        fubenResetCfg,
 		"announcement_tasks": announcementTasks,
 		"security":           s.cfg.SecuritySummary(),
 		"audit_chain_valid":  chainValid,

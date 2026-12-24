@@ -60,6 +60,13 @@ func (s *GameSession) handleTicketAuth(pkt *protocol.Packet) {
 		return
 	}
 
+	if inMaint, maintMsg := GetMaintenanceStatus(); inMaint {
+		s.SendNotice(maintMsg)
+		s.mu.Unlock()
+		s.flushAndCloseConn()
+		return
+	}
+
 	if len(pkt.Elements) < 2 {
 		s.SendSystemNotice("登录凭据格式不完整。")
 		s.mu.Unlock()
@@ -184,6 +191,10 @@ func (s *GameSession) handleCreateCharacter(pkt *protocol.Packet) {
 		s.SendSystemNotice("请停留在选角页面进行创角。")
 		return
 	}
+	if inMaint, maintMsg := GetMaintenanceStatus(); inMaint {
+		s.SendNotice(maintMsg)
+		return
+	}
 
 	name, ok := pkt.GetString(0)
 	if !ok || name == "" {
@@ -298,6 +309,12 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 		s.mu.Unlock()
 		return
 	}
+	if inMaint, maintMsg := GetMaintenanceStatus(); inMaint {
+		s.SendNotice(maintMsg)
+		s.mu.Unlock()
+		s.flushAndCloseConn()
+		return
+	}
 
 	charIDVal, ok := pkt.GetInteger(0)
 	if !ok || charIDVal <= 0 {
@@ -367,7 +384,21 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 	if targetMapID <= 0 {
 		targetMapID = tw_map.ChanganMapID
 	}
-	if tw_map.IsTowerMapID(targetMapID) {
+
+	rejoiningTeam := false
+	if _, leaderID, canRejoin := GlobalTeamHub.PeekReconnectTarget(player.CharID, time.Now()); canRejoin {
+		if leaderSnap, hasLeader := GlobalSceneHub.GetSnapshot(leaderID); hasLeader && leaderSnap.MapID > 0 {
+			if _, okMap := GlobalMaps.GetMap(leaderSnap.MapID); okMap {
+				targetMapID = leaderSnap.MapID
+				player.MapID = leaderSnap.MapID
+				player.X = leaderSnap.X
+				player.Y = leaderSnap.Y
+				rejoiningTeam = true
+			}
+		}
+	}
+
+	if !rejoiningTeam && tw_map.IsTowerMapID(targetMapID) {
 		targetMapID = tw_map.ChanganMapID
 		player.MapID = tw_map.ChanganMapID
 		player.X = 24
@@ -376,6 +407,7 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 	scene, ok := GlobalMaps.GetMap(targetMapID)
 	if !ok {
 		scene, _ = GlobalMaps.GetMap(tw_map.ChanganMapID)
+		rejoiningTeam = false
 	}
 
 	s.player = player
@@ -385,6 +417,7 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 	s.loginNoticeSent = false
 	s.loginBulletinSent = false
 	s.friendSynced = false
+	s.pendingTeamReconnectSync = false
 	s.stage = StageInWorld
 	OnlinePlayers.RegisterSession(s.accountID, s, player)
 
@@ -424,10 +457,17 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 	if hasSnap {
 		GlobalSceneHub.RegisterOrUpdate(s, snap)
 	}
+	charIDForTeam := player.CharID
+	charNameForTeam := player.Name
 	s.mu.Unlock()
 
 	if hasSnap {
 		s.syncSceneEntryBroadcast(snap)
+		if rejoiningTeam && s.tryReconnectTeam(charIDForTeam, charNameForTeam) {
+			s.mu.Lock()
+			s.pendingTeamReconnectSync = true
+			s.mu.Unlock()
+		}
 	}
 }
 

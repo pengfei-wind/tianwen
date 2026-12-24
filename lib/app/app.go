@@ -160,6 +160,8 @@ func RunWithHooks(hooks RunHooks) error {
 		log.Printf("[db] 打开 sqlite 失败，改用内存模式: %v", err)
 	} else {
 		DefaultRuntime.SetStore(store)
+		_, _ = LoadMaintenanceConfig(store)
+		_, _ = LoadFubenResetConfig(store)
 		log.Printf("[db] sqlite 已就绪 (WAL): %s", dbPath)
 	}
 

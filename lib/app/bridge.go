@@ -374,7 +374,11 @@ func (a *mohunSessionAdapter) TargetMohunInfo(targetID int32, targetName string)
 		return false, nil, 0, "", nil
 	}
 	ms := target.EnsureMohun()
-	return true, ms, target.SpriteID, formatSeePlayerTalismanNoticeText(target), newSeePlayerEquipPhotoPacket(target)
+	var photoPkt *protocol.Packet
+	if a.s.player == nil || target.CharID != a.s.player.CharID {
+		photoPkt = newSeePlayerEquipPhotoPacket(target)
+	}
+	return true, ms, target.SpriteID, formatSeePlayerTalismanNoticeText(target), photoPkt
 }
 
 // OpenMohunPanel 打开魔魂主界面（Form 360）
@@ -1016,14 +1020,6 @@ func (s *GameSession) OpenFabaoMasterMenu(npcID int32) {
 	fabao.OpenMasterMenu(&fabaoSessionAdapter{s: s}, &s.fabaoMasterUI, npcID)
 }
 
-// OpenFabaoImprovePanel 打开法宝改良界面（Form 196）
-func (s *GameSession) OpenFabaoImprovePanel(npcID int32) {
-	if s == nil || s.player == nil {
-		return
-	}
-	fabao.OpenMasterForm(&fabaoSessionAdapter{s: s}, &s.fabaoMasterUI, fabao.ImproveFormID, npcID)
-}
-
 // OpenFabaoAppendPanel 打开法宝追加界面（Form 197）
 func (s *GameSession) OpenFabaoAppendPanel(npcID int32) {
 	if s == nil || s.player == nil {
@@ -1040,6 +1036,14 @@ func (s *GameSession) OpenFabaoReforgePanel(npcID int32) {
 	fabao.OpenMasterForm(&fabaoSessionAdapter{s: s}, &s.fabaoMasterUI, fabao.ReforgeFormID, npcID)
 }
 
+// OpenFabaoUpgradePanel 打开法宝升级界面（Form 199，集成升级、升品与开孔）
+func (s *GameSession) OpenFabaoUpgradePanel(npcID int32) {
+	if s == nil || s.player == nil {
+		return
+	}
+	fabao.OpenMasterForm(&fabaoSessionAdapter{s: s}, &s.fabaoMasterUI, fabao.UpgradeFormID, npcID)
+}
+
 func (s *GameSession) handleFabaoMasterDialog(idxTask int8) {
 	if s == nil || s.player == nil {
 		return
@@ -1052,13 +1056,6 @@ func (s *GameSession) handleFabaoUIForm(pkt *protocol.Packet, subCmd, resourceID
 		return
 	}
 	fabao.HandleUIForm(&fabaoSessionAdapter{s: s}, &s.fabaoUI, pkt, subCmd, resourceID, extra)
-}
-
-func (s *GameSession) handleFabaoImproveUIForm(pkt *protocol.Packet, subCmd, resourceID, extra int32) {
-	if s == nil || s.player == nil {
-		return
-	}
-	fabao.HandleImproveUIForm(&fabaoSessionAdapter{s: s}, &s.fabaoMasterUI, pkt, subCmd, resourceID, extra)
 }
 
 func (s *GameSession) handleFabaoAppendUIForm(pkt *protocol.Packet, subCmd, resourceID, extra int32) {
@@ -1075,6 +1072,13 @@ func (s *GameSession) handleFabaoReforgeUIForm(pkt *protocol.Packet, subCmd, res
 	fabao.HandleReforgeUIForm(&fabaoSessionAdapter{s: s}, &s.fabaoMasterUI, pkt, subCmd, resourceID, extra)
 }
 
+func (s *GameSession) handleFabaoUpgradeUIForm(pkt *protocol.Packet, subCmd, resourceID, extra int32) {
+	if s == nil || s.player == nil {
+		return
+	}
+	fabao.HandleUpgradeUIForm(&fabaoSessionAdapter{s: s}, &s.fabaoMasterUI, pkt, subCmd, resourceID, extra)
+}
+
 type fabaoSessionAdapter struct {
 	s *GameSession
 }
@@ -1089,6 +1093,10 @@ func (a *fabaoSessionAdapter) toItemView(it *Item, isEquipped bool) *fabao.ItemV
 		effects = make([]fabao.EffectEntry, len(it.FabaoEffects))
 		copy(effects, it.FabaoEffects)
 	}
+	var skillName string
+	if sk, ok := fabao.GetSkillSpec(it.FabaoSkillID); ok {
+		skillName = sk.Name
+	}
 	return &fabao.ItemView{
 		InstanceID:     it.InstanceID,
 		ProtoID:        it.FabaoProtoID(),
@@ -1098,6 +1106,7 @@ func (a *fabaoSessionAdapter) toItemView(it *Item, isEquipped bool) *fabao.ItemV
 		SocketCount:    it.SocketCount,
 		InlaidGemCount: len(it.InlaidGems),
 		AppendLevel:    it.FabaoAppendLevel,
+		SkillName:      skillName,
 		Effects:        effects,
 		IsEquipped:     isEquipped,
 	}
@@ -1175,12 +1184,6 @@ func (a *fabaoSessionAdapter) SendCharacterSkillList() {
 	a.s.sendCharacterSkillList()
 }
 
-func (a *fabaoSessionAdapter) SendEquipPhotoPacket() {
-	if appearPkt := newSeePlayerEquipPhotoPacket(a.s.player); appearPkt != nil {
-		_ = a.s.SendPacket(appearPkt)
-	}
-}
-
 func (a *fabaoSessionAdapter) SavePlayer() error {
 	return a.s.SavePlayer()
 }
@@ -1201,6 +1204,13 @@ func (a *fabaoSessionAdapter) GetSilver() int64 {
 	return a.s.player.GetSilver()
 }
 
+func (a *fabaoSessionAdapter) GetCultivation() int32 {
+	a.s.player.RLock()
+	val := a.s.player.Wealth.Cultivation
+	a.s.player.RUnlock()
+	return val
+}
+
 func (a *fabaoSessionAdapter) GetAura() int32 {
 	if a.s.player == nil {
 		return 0
@@ -1218,6 +1228,10 @@ func (a *fabaoSessionAdapter) RenderEquipAppendBagCells() string {
 
 func (a *fabaoSessionAdapter) CountFireEssenceByTier(tier int8) int32 {
 	return a.s.player.CountFireEssenceByTier(tier)
+}
+
+func (a *fabaoSessionAdapter) CountBagTemplate(templateID int32) int32 {
+	return a.s.player.CountBagTemplate(templateID)
 }
 
 func (a *fabaoSessionAdapter) EquippedFabaos() (slots [fabao.EquipSlotCount]*fabao.ItemView, displaySlot int8) {
@@ -1245,19 +1259,6 @@ func (a *fabaoSessionAdapter) FindFabaoView(instanceID int64) (*fabao.ItemView, 
 		return nil, false
 	}
 	return a.toItemView(it, eqSlot >= 0), true
-}
-
-func (a *fabaoSessionAdapter) FindBagGemView(gemID int64) (*fabao.BagGemView, bool) {
-	it, _, ok := a.s.player.FindBagItem(gemID)
-	if !ok || it == nil || !config.IsGemTemplateID(it.TemplateID) || it.Count <= 0 {
-		return nil, false
-	}
-	return &fabao.BagGemView{
-		InstanceID: it.InstanceID,
-		TemplateID: it.TemplateID,
-		Name:       it.Name,
-		Count:      it.Count,
-	}, true
 }
 
 func (a *fabaoSessionAdapter) InspectItemByID(instanceID int64) {
@@ -1311,26 +1312,20 @@ func (a *fabaoSessionAdapter) SetDisplaySlot(slotIdx int) (string, error) {
 	return item.Name, nil
 }
 
-func (a *fabaoSessionAdapter) HandleMasterBagClick(pkt *protocol.Packet, extra int32, allowGem bool) (int64, int64, string, bool) {
+func (a *fabaoSessionAdapter) HandleMasterBagClick(pkt *protocol.Packet, extra int32) (int64, string, bool) {
 	grid := a.s.buildForgeBagGridCells()
 	selected, actionCode := resolveBagGridClick(pkt, extra, grid, a.s.player.FindBagItem)
 	if selected == nil {
-		return 0, 0, "该格子为空", false
+		return 0, "该格子为空", false
 	}
 	if actionCode == 2 {
 		a.s.sendForgeItemDetail(selected)
-		return 0, 0, "", true
+		return 0, "", true
 	}
 	if selected.IsFabao() {
-		return selected.InstanceID, 0, "", false
+		return selected.InstanceID, "", false
 	}
-	if allowGem && config.IsGemTemplateID(selected.TemplateID) && selected.Count > 0 {
-		return 0, selected.InstanceID, "", false
-	}
-	if allowGem {
-		return 0, 0, "只能放入法宝或镶嵌灵石", false
-	}
-	return 0, 0, "只能放入法宝", false
+	return 0, "只能放入法宝", false
 }
 
 func (a *fabaoSessionAdapter) DrillSocket(instanceID int64) (string, int8, bool, error) {
@@ -1341,46 +1336,10 @@ func (a *fabaoSessionAdapter) DrillSocket(instanceID int64) (string, int8, bool,
 	return it.Name, newSockets, isEquipped, nil
 }
 
-func (a *fabaoSessionAdapter) InlayGem(fabaoID int64, gemID int64) (string, int8, string, *protocol.Packet, bool, bool, error) {
-	it, slotIdx, gemTpl, removed, removedID, isEquipped, err := a.s.player.InlayFabaoGem(fabaoID, gemID)
-	if err != nil {
-		return "", 0, "", nil, false, isEquipped, err
-	}
-	var syncPkt *protocol.Packet
-	if removed {
-		syncPkt = protocol.NewPacket(protocol.OpInventoryAction).AddShort(3).AddInt(int32(removedID))
-	} else if gemIt, gemSlot, ok := a.s.player.FindBagItem(gemID); ok && gemIt != nil {
-		gridSlot := gemSlot - 1
-		if gridSlot < 0 {
-			gridSlot = 0
-		}
-		syncPkt = a.s.buildItemSyncPacket(1, gemIt, 0, gridSlot, -1, nil)
-	}
-	return it.Name, slotIdx, gemTpl.Name, syncPkt, removed, isEquipped, nil
-}
-
-func (a *fabaoSessionAdapter) ExtractGem(fabaoID int64) (string, int8, string, *protocol.Packet, bool, error) {
-	it, slotIdx, gemTpl, isEquipped, err := a.s.player.ExtractFabaoGem(fabaoID)
-	if err != nil {
-		return "", 0, "", nil, isEquipped, err
-	}
-	var syncPkt *protocol.Packet
-	if gemTpl != nil {
-		if retGem, retSlot, ok := a.s.player.FindBagItem(int64(gemTpl.TemplateID)); ok && retGem != nil {
-			gridSlot := retSlot - 1
-			if gridSlot < 0 {
-				gridSlot = 0
-			}
-			syncPkt = a.s.buildItemSyncPacket(1, retGem, 0, gridSlot, -1, nil)
-		}
-	}
-	return it.Name, slotIdx, gemTpl.Name, syncPkt, isEquipped, nil
-}
-
-func (a *fabaoSessionAdapter) AppendFabao(instanceID int64, allowSilver bool) (string, int16, int16, []*protocol.Packet, bool, bool, error) {
+func (a *fabaoSessionAdapter) AppendFabao(instanceID int64, allowSilver bool) (string, int16, int16, int16, bool, bool, []*protocol.Packet, bool, bool, error) {
 	res, needConfirm, err := a.s.player.AppendFabao(instanceID, allowSilver)
 	if err != nil {
-		return "", 0, 0, nil, false, needConfirm, err
+		return "", 0, 0, 0, false, false, nil, false, needConfirm, err
 	}
 	var pkts []*protocol.Packet
 	for _, rmID := range res.RemovedMatIDs {
@@ -1393,15 +1352,110 @@ func (a *fabaoSessionAdapter) AppendFabao(instanceID int64, allowSilver bool) (s
 			}
 		}
 	}
-	return res.Item.Name, res.OldLevel, res.NewLevel, pkts, res.IsEquipped, false, nil
+	return res.Item.Name, res.OldLevel, res.NewLevel, res.Dropped, res.Succeeded, res.Protected, pkts, res.IsEquipped, false, nil
 }
 
-func (a *fabaoSessionAdapter) ReforgeEffects(instanceID int64, allowSilver bool) (string, []fabao.EffectEntry, bool, bool, error) {
+func (a *fabaoSessionAdapter) ReforgeEffects(instanceID int64, allowSilver bool) (string, string, []fabao.EffectEntry, bool, bool, error) {
 	it, newEffs, isEquipped, needConfirm, err := a.s.player.ReforgeFabaoEffects(instanceID, allowSilver)
 	if err != nil {
-		return "", nil, isEquipped, needConfirm, err
+		return "", "", nil, isEquipped, needConfirm, err
 	}
-	return it.Name, newEffs, isEquipped, false, nil
+	var skillName string
+	if sk, ok := fabao.GetSkillSpec(it.FabaoSkillID); ok {
+		skillName = sk.Name
+	}
+	return it.Name, skillName, newEffs, isEquipped, false, nil
+}
+
+func (a *fabaoSessionAdapter) CraftFabao(fabaoTemplateID int32) (string, int8, int16, []*protocol.Packet, error) {
+	res, err := a.s.player.CraftFabao(fabaoTemplateID)
+	if err != nil {
+		return "", 0, 0, nil, err
+	}
+	var pkts []*protocol.Packet
+	for _, rmID := range res.RemovedMatIDs {
+		pkts = append(pkts, protocol.NewPacket(protocol.OpInventoryAction).AddShort(3).AddInt(int32(rmID)))
+	}
+	for _, upd := range res.UpdatedMats {
+		if upd.Item != nil {
+			if p := a.s.buildItemSyncPacket(1, upd.Item, 0, upd.GridSlot, -1, nil); p != nil {
+				pkts = append(pkts, p)
+			}
+		}
+	}
+	if res.Item != nil {
+		if p := a.s.buildItemSyncPacket(1, res.Item, 0, res.BagGridSlot, -1, nil); p != nil {
+			pkts = append(pkts, p)
+		}
+	}
+	return res.Item.Name, res.Item.Quality, res.Item.RequiredLevel, pkts, nil
+}
+
+func (a *fabaoSessionAdapter) UpgradeFabaoLevel(instanceID int64) (string, int, int, int16, int16, []*protocol.Packet, bool, error) {
+	res, err := a.s.player.UpgradeFabaoLevel(instanceID)
+	if err != nil {
+		return "", 0, 0, 0, 0, nil, false, err
+	}
+	var pkts []*protocol.Packet
+	for _, rmID := range res.RemovedMatIDs {
+		pkts = append(pkts, protocol.NewPacket(protocol.OpInventoryAction).AddShort(3).AddInt(int32(rmID)))
+	}
+	for _, upd := range res.UpdatedMats {
+		if upd.Item != nil {
+			if p := a.s.buildItemSyncPacket(1, upd.Item, 0, upd.GridSlot, -1, nil); p != nil {
+				pkts = append(pkts, p)
+			}
+		}
+	}
+	if res.Item != nil && !res.IsEquipped && res.BagGridSlot >= 0 {
+		if p := a.s.buildItemSyncPacket(1, res.Item, 0, res.BagGridSlot, -1, nil); p != nil {
+			pkts = append(pkts, p)
+		}
+	}
+	return res.Item.Name, res.OldTier, res.NewTier, res.OldLevel, res.NewLevel, pkts, res.IsEquipped, nil
+}
+
+func (a *fabaoSessionAdapter) UpgradeFabaoQuality(instanceID int64) (string, int8, int8, []*protocol.Packet, bool, error) {
+	res, err := a.s.player.UpgradeFabaoQuality(instanceID)
+	if err != nil {
+		return "", 0, 0, nil, false, err
+	}
+	var pkts []*protocol.Packet
+	for _, rmID := range res.RemovedMatIDs {
+		pkts = append(pkts, protocol.NewPacket(protocol.OpInventoryAction).AddShort(3).AddInt(int32(rmID)))
+	}
+	for _, upd := range res.UpdatedMats {
+		if upd.Item != nil {
+			if p := a.s.buildItemSyncPacket(1, upd.Item, 0, upd.GridSlot, -1, nil); p != nil {
+				pkts = append(pkts, p)
+			}
+		}
+	}
+	if res.Item != nil && !res.IsEquipped && res.BagGridSlot >= 0 {
+		if p := a.s.buildItemSyncPacket(1, res.Item, 0, res.BagGridSlot, -1, nil); p != nil {
+			pkts = append(pkts, p)
+		}
+	}
+	return res.Item.Name, res.OldQuality, res.NewQuality, pkts, res.IsEquipped, nil
+}
+
+func (a *fabaoSessionAdapter) ExchangePolishForSand(sandTier int8) (string, int32, []*protocol.Packet, error) {
+	res, err := a.s.player.ExchangePolishForSand(sandTier)
+	if err != nil {
+		return "", 0, nil, err
+	}
+	var pkts []*protocol.Packet
+	for _, rmID := range res.RemovedMatIDs {
+		pkts = append(pkts, protocol.NewPacket(protocol.OpInventoryAction).AddShort(3).AddInt(int32(rmID)))
+	}
+	for _, upd := range res.UpdatedMats {
+		if upd.Item != nil {
+			if p := a.s.buildItemSyncPacket(1, upd.Item, 0, upd.GridSlot, -1, nil); p != nil {
+				pkts = append(pkts, p)
+			}
+		}
+	}
+	return res.SandName, res.PolishConsumed, pkts, nil
 }
 
 // 技能面板与快捷栏桥梁实现，具体实现位于 lib/skill
@@ -1655,10 +1709,11 @@ func (a *skillSessionAdapter) CollectFabaoSkills() []skill.FabaoSkillEntry {
 	out := make([]skill.FabaoSkillEntry, 0, len(specs))
 	for _, sp := range specs {
 		out = append(out, skill.FabaoSkillEntry{
-			SkillID: sp.SkillID,
-			Name:    sp.Name,
-			IconID:  sp.IconID,
-			CostMP:  sp.CostMP,
+			SkillID:     sp.SkillID,
+			Name:        sp.Name,
+			Description: sp.Description,
+			IconID:      sp.IconID,
+			CostMP:      sp.CostMP,
 		})
 	}
 	return out
@@ -2616,6 +2671,30 @@ func (h *TowerHub) EnterTowerFromLiJing(leader *GameSession) bool {
 		return false
 	}
 
+	now := time.Now()
+	boundary := EffectiveFubenBoundary(now)
+	leader.mu.Lock()
+	leaderEntered := leader.player != nil && leader.player.HasEnteredTowerSince(boundary)
+	leader.mu.Unlock()
+	if leaderEntered {
+		leader.SendNotice("今日已进入过玲珑妖塔，请明日再来。")
+		return false
+	}
+	for _, fs := range readyFollowers {
+		fs.mu.Lock()
+		memberEntered := fs.player != nil && fs.player.HasEnteredTowerSince(boundary)
+		memberName := ""
+		if fs.player != nil {
+			memberName = fs.player.Name
+		}
+		fs.mu.Unlock()
+		if memberEntered {
+			leader.SendNotice(fmt.Sprintf("队员【%s】今日已进入过玲珑妖塔，无法重复进入。", memberName))
+			fs.SendNotice("今日已进入过玲珑妖塔，无法重复进入。")
+			return false
+		}
+	}
+
 	oldMapID := h.mgr.TeamActiveMapID(teamID)
 	avgLevel := calcPartyAverageLevel(leader, readyFollowers)
 	inst := h.CreateFloorInstance(teamID, charID, 1, avgLevel)
@@ -2625,6 +2704,21 @@ func (h *TowerHub) EnterTowerFromLiJing(leader *GameSession) bool {
 	}
 	if oldMapID > 0 && oldMapID != inst.MapID {
 		h.DestroyInstance(oldMapID)
+	}
+
+	leader.mu.Lock()
+	if leader.player != nil {
+		leader.player.MarkTowerEntered(now)
+		_ = leader.SavePlayer()
+	}
+	leader.mu.Unlock()
+	for _, fs := range readyFollowers {
+		fs.mu.Lock()
+		if fs.player != nil {
+			fs.player.MarkTowerEntered(now)
+			_ = fs.SavePlayer()
+		}
+		fs.mu.Unlock()
 	}
 
 	enterMsg := "已踏入【玲珑妖塔·第1层】，沿塔道绕行可抵北端传送阵前往下一层，如需返回长安可与入口旁土地公对话。"
@@ -2876,6 +2970,7 @@ func (a *economySessionAdapter) LockSession()            { a.s.mu.Lock() }
 func (a *economySessionAdapter) UnlockSession()          { a.s.mu.Unlock() }
 func (a *economySessionAdapter) IsClosed() bool          { return a.s.isClosed() }
 func (a *economySessionAdapter) IsInWorld() bool         { return a.s.stage == StageInWorld }
+func (a *economySessionAdapter) InBattle() bool          { return a.s.InBattle() }
 func (a *economySessionAdapter) Player() *Player         { return a.s.player }
 func (a *economySessionAdapter) NPCSession() npc.SessionBridge { return a.s }
 func (a *economySessionAdapter) EffectiveVipLevel() int8 { return a.s.effectiveVipLevel() }
@@ -2920,6 +3015,7 @@ func (a *economySessionAdapter) SendInventoryRemove(instanceID int64) {
 	a.s.sendInventoryRemovePacket(instanceID)
 }
 func (a *economySessionAdapter) SyncCurrencyOnly() { a.s.syncCurrencyOnly() }
+func (a *economySessionAdapter) SyncWealth()       { a.s.SyncWealth() }
 func (a *economySessionAdapter) SavePlayer() error { return a.s.SavePlayer() }
 
 func (s *GameSession) sendInventoryRemovePacket(instanceID int64) {
@@ -2931,6 +3027,20 @@ func (s *GameSession) sendInventoryRemovePacket(instanceID int64) {
 
 func (s *GameSession) handleMallPacket(pkt *protocol.Packet) {
 	economy.HandleMallPacket(&economySessionAdapter{s: s}, pkt)
+}
+
+func (s *GameSession) OpenTongBaoShop() bool {
+	if s == nil {
+		return false
+	}
+	return economy.OpenTongBaoShop(&economySessionAdapter{s: s})
+}
+
+func (s *GameSession) handleSpecialShopPacket(pkt *protocol.Packet) {
+	if s == nil {
+		return
+	}
+	economy.HandleSpecialShopPacket(&economySessionAdapter{s: s}, pkt)
 }
 
 func (s *GameSession) handleShopPacket(pkt *protocol.Packet) {
@@ -3310,6 +3420,18 @@ func (s *GameSession) handleTeamInvite(selfID, targetID int32) {
 
 func (s *GameSession) broadcastTeamLeave(charID int32, charName string) {
 	socialEnv.BroadcastTeamLeave(s, charID, charName)
+}
+
+func (s *GameSession) handleTeamDisconnect(charID int32, charName string) {
+	socialEnv.HandleTeamDisconnect(s, charID, charName)
+}
+
+func (s *GameSession) tryReconnectTeam(charID int32, charName string) bool {
+	return socialEnv.TryReconnectTeam(s, charID, charName)
+}
+
+func (s *GameSession) resyncTeamState(charID int32) {
+	socialEnv.ResyncTeamState(charID)
 }
 
 func (s *GameSession) broadcastTeamVitals(charID int32, pkt *protocol.Packet) {

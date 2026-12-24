@@ -164,7 +164,7 @@ func (s *GameSession) handleUIFormClose(resourceID int32) {
 		s.clearMohunInspectState()
 	case fabao.FormID, fabao.FormBase:
 		s.fabaoUI.Close()
-	case fabao.ImproveFormID, fabao.ImproveFormBase, fabao.AppendFormID, fabao.AppendFormBase, fabao.ReforgeFormID, fabao.ReforgeFormBase:
+	case fabao.AppendFormID, fabao.AppendFormBase, fabao.ReforgeFormID, fabao.ReforgeFormBase, fabao.UpgradeFormID, fabao.UpgradeFormBase:
 		s.fabaoMasterUI.Close()
 		s.clearSilverFallbackConfirm()
 	case ui.MailQtyFormID, ui.MailQtyFormBase:
@@ -243,6 +243,8 @@ func (s *GameSession) handleUIFormMenuOpen(pkt *protocol.Packet, resourceID, ext
 		s.OpenSeePlayerPanel(extra, extractSeePlayerTargetName(pkt, extra))
 	case ui.VipMenuResource:
 		s.OpenVipPanel()
+	case economy.TongBaoShopMenuResource:
+		s.OpenTongBaoShop()
 	case 288000:
 		s.handleQuickMatchFriends()
 	case 146:
@@ -304,12 +306,12 @@ func (s *GameSession) dispatchUIFormByResource(pkt *protocol.Packet, subCmd, res
 		s.handleMohunUIForm(pkt, subCmd, resourceID, extra)
 	case fabao.IsFormResource(resourceID):
 		s.handleFabaoUIForm(pkt, subCmd, resourceID, extra)
-	case fabao.IsImproveFormResource(resourceID):
-		s.handleFabaoImproveUIForm(pkt, subCmd, resourceID, extra)
 	case fabao.IsAppendFormResource(resourceID):
 		s.handleFabaoAppendUIForm(pkt, subCmd, resourceID, extra)
 	case fabao.IsReforgeFormResource(resourceID):
 		s.handleFabaoReforgeUIForm(pkt, subCmd, resourceID, extra)
+	case fabao.IsUpgradeFormResource(resourceID):
+		s.handleFabaoUpgradeUIForm(pkt, subCmd, resourceID, extra)
 	case ui.IsWuhunFormResource(resourceID):
 		s.handleWuhunUIForm(pkt, subCmd, resourceID, extra)
 	case ui.IsWingExpertFormResource(resourceID):
@@ -371,12 +373,12 @@ func (s *GameSession) dispatchUIFormByActivePanel(pkt *protocol.Packet, subCmd, 
 		s.handleFabaoUIForm(pkt, subCmd, resourceID, extra)
 	case s.fabaoMasterUI.PageOpen:
 		switch s.fabaoMasterUI.ActiveForm {
-		case fabao.ImproveFormID:
-			s.handleFabaoImproveUIForm(pkt, subCmd, resourceID, extra)
 		case fabao.AppendFormID:
 			s.handleFabaoAppendUIForm(pkt, subCmd, resourceID, extra)
 		case fabao.ReforgeFormID:
 			s.handleFabaoReforgeUIForm(pkt, subCmd, resourceID, extra)
+		case fabao.UpgradeFormID:
+			s.handleFabaoUpgradeUIForm(pkt, subCmd, resourceID, extra)
 		}
 	case s.wuhunUI.PageOpen:
 		s.handleWuhunUIForm(pkt, subCmd, resourceID, extra)
@@ -471,9 +473,6 @@ func (s *GameSession) clearRemovedItemRefs(instanceID int64) {
 	s.panelUI.ClearRemovedItemRefs(instanceID)
 	if same(s.fabaoMasterUI.TargetID) {
 		s.fabaoMasterUI.TargetID = 0
-	}
-	if same(s.fabaoMasterUI.GemID) {
-		s.fabaoMasterUI.GemID = 0
 	}
 	s.mailSendUI.ClearRemovedAttachmentRef(instanceID)
 }

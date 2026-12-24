@@ -330,6 +330,31 @@ func NewPlayerFromRecord(rec *storage.CharacterRecord) (*Player, error) {
 	if p.PruneUnsupportedFabaos() > 0 {
 		p.needsPersistenceFlush = true
 	}
+	if p.Equipment != nil {
+		var migrated []*Item
+		p.Equipment.mu.Lock()
+		for slot, it := range p.Equipment.Slots {
+			if it != nil && it.IsFabao() {
+				migrated = append(migrated, it)
+				delete(p.Equipment.Slots, slot)
+			}
+		}
+		p.Equipment.mu.Unlock()
+		for _, it := range migrated {
+			placed := false
+			for i := 0; i < FabaoEquipSlotCount; i++ {
+				if p.Fabao.Slots[i] == nil {
+					p.Fabao.Slots[i] = it
+					placed = true
+					break
+				}
+			}
+			if !placed {
+				_, _ = p.AddBagItem(it)
+			}
+			p.needsPersistenceFlush = true
+		}
+	}
 	if p.Fabao != nil {
 		for _, it := range p.Fabao.Slots {
 			if it == nil {

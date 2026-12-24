@@ -43,33 +43,6 @@ const (
 	EquipPopupHideSpec = "卸下@1_查看@2_隐藏@4"
 )
 
-// Form 196 法宝改良面板及控件编号（开启凹槽、镶嵌灵石、摘除灵石）
-const (
-	ImproveFormID   int32 = 196
-	ImproveFormBase int32 = 196000
-
-	ImproveSlotTable    int32 = 196006
-	ImproveGemSlotTable int32 = 196007
-	ImproveBagTable     int32 = 196008
-
-	ImproveStatusLabel int32 = 196031
-	ImproveGemLabel    int32 = 196032
-	ImproveSilverLabel int32 = 196033
-
-	ImproveBtnSocket  int32 = 196051
-	ImproveBtnInlay   int32 = 196052
-	ImproveBtnExtract int32 = 196053
-	ImproveBtnInspect int32 = 196054
-	ImproveBtnClear   int32 = 196055
-
-	ImproveSoftLeft  int32 = 196097
-	ImproveSoftRight int32 = 196098
-
-	ImproveSlotPopupMenuSpec = "开启凹槽@1_切换法宝@4_查看@2_取下@3"
-	ImproveBagPopupMenuSpec  = "放入@1_查看@2"
-	ImproveGemPopupMenuSpec  = "镶嵌@1_查看@2_取下@3"
-)
-
 // Form 197 法宝追加面板及控件编号
 const (
 	AppendFormID   int32 = 197
@@ -117,14 +90,35 @@ const (
 	ReforgeBagPopupMenuSpec  = "放入@1_查看@2"
 )
 
+// Form 199 法宝升级面板及控件编号（集成法宝升级、法宝升品与开启凹槽）
+const (
+	UpgradeFormID   int32 = 199
+	UpgradeFormBase int32 = 199000
+
+	UpgradeSlotTable       int32 = 199006
+	UpgradePolishSlotTable int32 = 199007
+	UpgradeBagTable        int32 = 199008
+
+	UpgradeStatusLabel int32 = 199031
+	UpgradeCostLabel   int32 = 199032
+	UpgradeResLabel    int32 = 199033
+
+	UpgradeBtnDo      int32 = 199051
+	UpgradeBtnInspect int32 = 199052
+	UpgradeBtnClear   int32 = 199053
+	UpgradeBtnQuality int32 = 199054
+	UpgradeBtnSocket  int32 = 199055
+
+	UpgradeSoftLeft  int32 = 199097
+	UpgradeSoftRight int32 = 199098
+
+	UpgradeSlotPopupMenuSpec = "法宝升级@1_法宝升品@5_开启凹槽@6_切换法宝@4_查看@2_取下@3"
+	UpgradeBagPopupMenuSpec  = "放入@1_查看@2"
+)
+
 // IsFormResource 判断资源编号是否属于人物法宝窗体（Form 223）
 func IsFormResource(resourceID int32) bool {
 	return ui.IsFormResource(resourceID, FormID, FormBase)
-}
-
-// IsImproveFormResource 判断资源编号是否属于法宝改良面板（Form 196）
-func IsImproveFormResource(resourceID int32) bool {
-	return ui.IsFormResource(resourceID, ImproveFormID, ImproveFormBase)
 }
 
 // IsAppendFormResource 判断资源编号是否属于法宝追加面板（Form 197）
@@ -135,6 +129,11 @@ func IsAppendFormResource(resourceID int32) bool {
 // IsReforgeFormResource 判断资源编号是否属于法宝洗炼面板（Form 198）
 func IsReforgeFormResource(resourceID int32) bool {
 	return ui.IsFormResource(resourceID, ReforgeFormID, ReforgeFormBase)
+}
+
+// IsUpgradeFormResource 判断资源编号是否属于法宝升级面板（Form 199）
+func IsUpgradeFormResource(resourceID int32) bool {
+	return ui.IsFormResource(resourceID, UpgradeFormID, UpgradeFormBase)
 }
 
 // BuildMainUI 构建人物法宝主界面（Form 223）二进制布局
@@ -220,57 +219,7 @@ func appendBagAndFooter(
 	return count
 }
 
-// BuildImproveUI 构建 Form 196 法宝改良界面布局（左槽法宝，右槽灵石）
-func BuildImproveUI(bagRows int) []byte {
-	rel := func(id int32) int8 { return ui.RelID(ImproveFormBase, id) }
-	body := new(bytes.Buffer)
-	var widgetCount byte
-
-	ui.WriteTable(body, ImproveSlotTable, rel(ImproveBtnInspect), rel(ImproveBtnSocket), rel(ImproveGemSlotTable), rel(ImproveGemSlotTable), 68, 26, 20, 20, []int16{20}, []int8{20}, ui.FlagButton)
-	widgetCount++
-	ui.WriteTable(body, ImproveGemSlotTable, rel(ImproveBtnClear), rel(ImproveBtnExtract), rel(ImproveSlotTable), rel(ImproveSlotTable), 152, 26, 20, 20, []int16{20}, []int8{20}, ui.FlagButton)
-	widgetCount++
-
-	ui.WriteLabel(body, ImproveBtnSocket, rel(ImproveSlotTable), rel(ImproveBagTable), rel(ImproveBtnExtract), rel(ImproveBtnInlay), 12, 52, 68, 22, ui.FlagButton, "开启凹槽")
-	widgetCount++
-	ui.WriteLabel(body, ImproveBtnInlay, rel(ImproveSlotTable), rel(ImproveBagTable), rel(ImproveBtnSocket), rel(ImproveBtnExtract), 86, 52, 68, 22, ui.FlagButton, "镶嵌灵石")
-	widgetCount++
-	ui.WriteLabel(body, ImproveBtnExtract, rel(ImproveGemSlotTable), rel(ImproveBagTable), rel(ImproveBtnInlay), rel(ImproveBtnSocket), 160, 52, 68, 22, ui.FlagButton, "摘除灵石")
-	widgetCount++
-
-	ui.WriteLabel(body, ImproveStatusLabel, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, 16, 78, 208, 15, ui.FlagVisible, "请放入法宝")
-	widgetCount++
-	ui.WriteLabel(body, ImproveGemLabel, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, 16, 95, 208, 15, ui.FlagVisible, "灵石：未选择")
-	widgetCount++
-	ui.WriteLabel(body, ImproveSilverLabel, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, 16, 112, 208, 15, ui.FlagVisible, "储备：0  银两：0")
-	widgetCount++
-
-	widgetCount += appendBagAndFooter(
-		body,
-		ImproveFormBase,
-		ImproveBagTable,
-		ImproveBtnInspect,
-		ImproveBtnClear,
-		ImproveSoftLeft,
-		ImproveSoftRight,
-		rel(ImproveBtnInlay),
-		rel(ImproveSlotTable),
-		rel(ImproveGemSlotTable),
-		bagRows,
-	)
-
-	out := new(bytes.Buffer)
-	ui.WriteFormHeader(out, ImproveFormBase, 1, ui.FormWidth, ui.FormHeight, rel(ImproveBagTable), rel(ImproveSoftLeft), rel(ImproveSoftRight), ui.ThemedCmd, widgetCount)
-	_, _ = out.Write(body.Bytes())
-	return out.Bytes()
-}
-
-// ImprovePlainFlagsPacket 构造法宝改良界面文字标签的无框样式包
-func ImprovePlainFlagsPacket() *protocol.Packet {
-	return ui.PlainFlagsPacket(ImproveFormID, ImproveStatusLabel, ImproveGemLabel, ImproveSilverLabel)
-}
-
-// BuildAppendUI 构建 Form 197 法宝追加界面布局（左槽法宝，右槽所需火精）
+// BuildAppendUI 构建 Form 197 法宝追加界面布局（左槽法宝，右槽所需法宝追加石）
 func BuildAppendUI(bagRows int) []byte {
 	rel := func(id int32) int8 { return ui.RelID(AppendFormBase, id) }
 	body := new(bytes.Buffer)
@@ -358,4 +307,54 @@ func BuildReforgeUI(bagRows int) []byte {
 // ReforgePlainFlagsPacket 构造法宝洗炼界面文字标签的无框样式包
 func ReforgePlainFlagsPacket() *protocol.Packet {
 	return ui.PlainFlagsPacket(ReforgeFormID, ReforgeStatusLabel, ReforgeEffectLabel, ReforgeCostLabel)
+}
+
+// BuildUpgradeUI 构建 Form 199 法宝升级界面布局（集成法宝升级、法宝升品与开启凹槽）
+func BuildUpgradeUI(bagRows int) []byte {
+	rel := func(id int32) int8 { return ui.RelID(UpgradeFormBase, id) }
+	body := new(bytes.Buffer)
+	var widgetCount byte
+
+	ui.WriteTable(body, UpgradeSlotTable, rel(UpgradeBtnInspect), rel(UpgradeBtnDo), rel(UpgradePolishSlotTable), rel(UpgradePolishSlotTable), 68, 26, 20, 20, []int16{20}, []int8{20}, ui.FlagButton)
+	widgetCount++
+	ui.WriteTable(body, UpgradePolishSlotTable, rel(UpgradeBtnClear), rel(UpgradeBtnSocket), rel(UpgradeSlotTable), rel(UpgradeSlotTable), 152, 26, 20, 20, []int16{20}, []int8{20}, ui.FlagButton)
+	widgetCount++
+
+	ui.WriteLabel(body, UpgradeBtnDo, rel(UpgradeSlotTable), rel(UpgradeBagTable), rel(UpgradeBtnSocket), rel(UpgradeBtnQuality), 12, 52, 68, 22, ui.FlagButton, "法宝升级")
+	widgetCount++
+	ui.WriteLabel(body, UpgradeBtnQuality, rel(UpgradeSlotTable), rel(UpgradeBagTable), rel(UpgradeBtnDo), rel(UpgradeBtnSocket), 86, 52, 68, 22, ui.FlagButton, "法宝升品")
+	widgetCount++
+	ui.WriteLabel(body, UpgradeBtnSocket, rel(UpgradePolishSlotTable), rel(UpgradeBagTable), rel(UpgradeBtnQuality), rel(UpgradeBtnDo), 160, 52, 68, 22, ui.FlagButton, "开启凹槽")
+	widgetCount++
+
+	ui.WriteLabel(body, UpgradeStatusLabel, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, 16, 78, 208, 15, ui.FlagVisible, "请放入法宝")
+	widgetCount++
+	ui.WriteLabel(body, UpgradeCostLabel, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, 16, 95, 208, 15, ui.FlagVisible, "升级：—")
+	widgetCount++
+	ui.WriteLabel(body, UpgradeResLabel, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, 16, 112, 208, 15, ui.FlagVisible, "修为：0  灵气：0")
+	widgetCount++
+
+	widgetCount += appendBagAndFooter(
+		body,
+		UpgradeFormBase,
+		UpgradeBagTable,
+		UpgradeBtnInspect,
+		UpgradeBtnClear,
+		UpgradeSoftLeft,
+		UpgradeSoftRight,
+		rel(UpgradeBtnQuality),
+		rel(UpgradeSlotTable),
+		rel(UpgradePolishSlotTable),
+		bagRows,
+	)
+
+	out := new(bytes.Buffer)
+	ui.WriteFormHeader(out, UpgradeFormBase, 1, ui.FormWidth, ui.FormHeight, rel(UpgradeBagTable), rel(UpgradeSoftLeft), rel(UpgradeSoftRight), ui.ThemedCmd, widgetCount)
+	_, _ = out.Write(body.Bytes())
+	return out.Bytes()
+}
+
+// UpgradePlainFlagsPacket 构造法宝升级界面文字标签的无框样式包
+func UpgradePlainFlagsPacket() *protocol.Packet {
+	return ui.PlainFlagsPacket(UpgradeFormID, UpgradeStatusLabel, UpgradeCostLabel, UpgradeResLabel)
 }

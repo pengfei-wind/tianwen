@@ -114,9 +114,10 @@ type Item struct {
 	EnhanceLevel       int16
 	AppendStatKey      string              `json:"append_stat_key,omitempty"`
 	AppendLevel        int8                `json:"append_level,omitempty"`
-	FabaoAppendLevel   int16               `json:"fabao_append_level,omitempty"`
-	FabaoSkillID       int32               `json:"fabao_skill_id,omitempty"`
-	FabaoEffects       []fabao.EffectEntry `json:"fabao_effects,omitempty"`
+	FabaoAppendLevel   int16                     `json:"fabao_append_level,omitempty"`
+	FabaoSkillID       int32                     `json:"fabao_skill_id,omitempty"`
+	FabaoEffects       []fabao.EffectEntry       `json:"fabao_effects,omitempty"`
+	FabaoRandomEffects []fabao.RandomEffectEntry `json:"fabao_random_effects,omitempty"`
 	WingLayer          int8                // 羽翼在当前境界内的层数 (1..5)
 	IsIdentified       bool
 	GuaranteedQualTier string `json:"guaranteed_qual_tier,omitempty"` // 鉴定时保底产出的资质档位（如六等青铜锻造为“完美”）
@@ -592,6 +593,9 @@ func (p *Player) UpgradeItemQuality(instanceID int64) (*Item, int8, int8, error)
 	}
 
 	item.SyncMetaFromTemplate()
+	if item.IsFabao() {
+		return nil, item.Quality, item.Quality, fmt.Errorf("法宝无法在此提品，请前往法宝大师处进行法宝升品")
+	}
 	if item.HasSpecialEffect(config.EquipEffectWuJiBie) {
 		return nil, item.Quality, item.Quality, fmt.Errorf("无级别装备不可提升品质")
 	}
@@ -632,6 +636,9 @@ func (p *Player) UpgradeItemLevelTier(instanceID int64) (*Item, string, int16, e
 	}
 
 	item.SyncMetaFromTemplate()
+	if item.IsFabao() {
+		return nil, item.Name, item.RequiredLevel, fmt.Errorf("法宝无法在此升级，请前往法宝大师处进行法宝升级")
+	}
 	if item.HasSpecialEffect(config.EquipEffectWuJiBie) {
 		return nil, item.Name, item.RequiredLevel, fmt.Errorf("无级别装备不可升级")
 	}
@@ -710,6 +717,9 @@ func (p *Player) DowngradeItemLevelTier(instanceID int64) (*Item, string, int16,
 	}
 
 	item.SyncMetaFromTemplate()
+	if item.IsFabao() {
+		return nil, item.Name, item.RequiredLevel, fmt.Errorf("法宝不支持装备降级")
+	}
 	if item.HasSpecialEffect(config.EquipEffectWuJiBie) {
 		return nil, item.Name, item.RequiredLevel, fmt.Errorf("无级别装备不可降级")
 	}
@@ -1146,6 +1156,13 @@ func (p *Player) FindEquipmentByInstanceID(instanceID int64) (*Item, bool, int16
 		}
 		p.Equipment.mu.RUnlock()
 	}
+	if p.Fabao != nil {
+		for _, it := range p.Fabao.Slots {
+			if it != nil && (it.InstanceID == instanceID || int32(it.InstanceID) == int32(instanceID)) {
+				return it, true, int16(EquipSlotTalisman), true
+			}
+		}
+	}
 	if p.Bag != nil {
 		p.Bag.mu.RLock()
 		for slot, it := range p.Bag.Slots {
@@ -1255,6 +1272,9 @@ func (p *Player) OpenBagItemSocket(instanceID int64) (*Item, int8, error) {
 	}
 
 	item.SyncMetaFromTemplate()
+	if item.IsFabao() {
+		return nil, item.SocketCount, fmt.Errorf("法宝开孔请前往法宝大师处操作")
+	}
 	if item.IsWing() {
 		return nil, item.SocketCount, fmt.Errorf("羽翼默认自带 %d 个羽毛凹槽，无需开孔", config.MaxEquipmentSockets)
 	}
@@ -1906,11 +1926,26 @@ func resolveItemRequiredSect(item *Item) int8 {
 	return 0
 }
 
+func appendBindDetailLine(desc string, isBind bool) string {
+	if !isBind || desc == "" {
+		return desc
+	}
+	if strings.HasSuffix(desc, "_*2绑定") || desc == "*2绑定" {
+		return desc
+	}
+	return desc + "_*2绑定"
+}
+
 // formatItemDetailSnapshot 只读构建物品协议 ID 与详情文本
 func formatItemDetailSnapshot(item *Item, viewerSect int8) (int32, string) {
 	if item == nil {
 		return 0, ""
 	}
+	protoID, desc := formatItemDetailBody(item, viewerSect)
+	return protoID, appendBindDetailLine(desc, item.IsBind)
+}
+
+func formatItemDetailBody(item *Item, viewerSect int8) (int32, string) {
 	if gemTpl, ok := config.GetGemTemplate(item.TemplateID); ok && item.Type != ItemTypeEquip && item.Slot == EquipSlotNone {
 		return config.NormalizeGemTemplateID(item.TemplateID), config.FormatGemDetailDescription(gemTpl, item.Count)
 	}
@@ -2365,13 +2400,16 @@ func (item *Item) syncFabaoFromTemplate() bool {
 	if item.Durability <= 0 || item.Durability > item.MaxDurability {
 		item.Durability = item.MaxDurability
 	}
-	if item.FabaoSkillID <= 0 {
+	if _, okSkill := fabao.GetSkillSpec(item.FabaoSkillID); !okSkill {
 		item.FabaoSkillID = tpl.DefaultSkillID
 	}
 	if len(item.FabaoEffects) == 0 && len(tpl.DefaultEffects) > 0 {
 		copied := make([]fabao.EffectEntry, len(tpl.DefaultEffects))
 		copy(copied, tpl.DefaultEffects)
 		item.FabaoEffects = copied
+	}
+	if len(item.FabaoRandomEffects) == 0 {
+		item.FabaoRandomEffects = fabao.RollRandomEffects()
 	}
 	base := fabao.ComputeBaseStats(tpl, item.RequiredLevel, item.Quality)
 	item.Stats = CombatStats{
@@ -2380,6 +2418,7 @@ func (item *Item) syncFabaoFromTemplate() bool {
 		PhysPenetrate:  base.PhysPenetrate,
 		MagPenetrate:   base.MagPenetrate,
 		DefenseEnhance: base.DefenseEnhance,
+		MagDefEnhance:  base.MagDefEnhance,
 		PhysCrit:       base.PhysCrit,
 		MagCrit:        base.MagCrit,
 	}
@@ -2437,7 +2476,7 @@ func FormatFabaoItemDetail(item *Item) (int32, string, bool) {
 		effects = tpl.DefaultEffects
 	}
 	protoID := fabao.ClientProtoID(tpl.KindIndex, q, tpl.IconFrame)
-	desc := fabao.FormatDetailDescription(tpl, reqLvl, q, item.SocketCount, item.BuildSocketEntries(), item.FabaoAppendLevel, skillID, effects)
+	desc := fabao.FormatDetailDescription(tpl, reqLvl, q, item.SocketCount, item.BuildSocketEntries(), item.FabaoAppendLevel, skillID, effects, item.FabaoRandomEffects...)
 	return protoID, desc, true
 }
 
@@ -2704,6 +2743,8 @@ func ComputeFabaoItemCombatStats(item *Item) CombatStats {
 			total.MagPenetrate += ap.MagPenetrate
 			total.PhysDamageReduce += ap.PhysDamageReduce
 			total.MagDamageReduce += ap.MagDamageReduce
+			total.DefenseEnhance += ap.DefenseEnhance
+			total.MagDefEnhance += ap.MagDefEnhance
 			total.PhysCrit += ap.PhysCrit
 			total.MagCrit += ap.MagCrit
 		}
@@ -2779,15 +2820,212 @@ func (p *Player) FabaoSectCombatModifiers(enemySect int8) (dmgBonusBP int16, dmg
 	return dmgBonusBP, dmgReduceBP
 }
 
-func applyFabaoSectModifiers(attacker *config.BattleStats, atkPlayer *Player, defender *config.BattleStats, defPlayer *Player) {
+func applyFabaoSectModifiers(attacker *config.BattleStats, atkPlayer *Player, atkFabaoActive bool, defender *config.BattleStats, defPlayer *Player, defFabaoActive bool) {
 	if attacker == nil || defender == nil || atkPlayer == nil || defPlayer == nil {
 		return
 	}
-	if dmgBonusBP, _ := atkPlayer.FabaoSectCombatModifiers(defPlayer.SectCode); dmgBonusBP > 0 {
-		attacker.DamageBonus += float64(dmgBonusBP) / 10000.0
+	if atkFabaoActive {
+		if dmgBonusBP, _ := atkPlayer.FabaoSectCombatModifiers(defPlayer.SectCode); dmgBonusBP > 0 {
+			defender.IncomingDamageBonus += float64(dmgBonusBP) / 10000.0
+		}
 	}
-	if _, dmgReduceBP := defPlayer.FabaoSectCombatModifiers(atkPlayer.SectCode); dmgReduceBP > 0 {
+	if defFabaoActive {
+		if _, dmgReduceBP := defPlayer.FabaoSectCombatModifiers(atkPlayer.SectCode); dmgReduceBP > 0 {
+			defender.DefenseBonus += float64(dmgReduceBP) / 10000.0
+		}
+	}
+}
+
+// FabaoPetCombatModifiers 计算角色佩戴法宝对宠物的增伤与受宠物伤害降低万分比
+func (p *Player) FabaoPetCombatModifiers() (dmgBonusBP int16, dmgReduceBP int16) {
+	if p == nil {
+		return 0, 0
+	}
+	seen := make(map[int64]bool, FabaoEquipSlotCount+1)
+	collect := func(it *Item) {
+		if it == nil || !it.IsFabao() {
+			return
+		}
+		if it.InstanceID > 0 && seen[it.InstanceID] {
+			return
+		}
+		if it.InstanceID > 0 {
+			seen[it.InstanceID] = true
+		}
+		for _, eff := range it.FabaoEffects {
+			if eff.ValueBP <= 0 {
+				continue
+			}
+			switch eff.Kind {
+			case fabao.EffectKindPetDamageBonus:
+				dmgBonusBP += eff.ValueBP
+			case fabao.EffectKindPetDamageReduce:
+				dmgReduceBP += eff.ValueBP
+			}
+		}
+	}
+	if p.Fabao != nil {
+		for _, it := range p.Fabao.Slots {
+			collect(it)
+		}
+	}
+	if p.Equipment != nil {
+		p.Equipment.mu.RLock()
+		collect(p.Equipment.Slots[int16(EquipSlotTalisman)])
+		p.Equipment.mu.RUnlock()
+	}
+	return dmgBonusBP, dmgReduceBP
+}
+
+func applyFabaoAttackPetModifiers(defender *config.BattleStats, atkPlayer *Player, atkFabaoActive bool) {
+	if defender == nil || atkPlayer == nil || !atkFabaoActive {
+		return
+	}
+	if dmgBonusBP, _ := atkPlayer.FabaoPetCombatModifiers(); dmgBonusBP > 0 {
+		defender.IncomingDamageBonus += float64(dmgBonusBP) / 10000.0
+	}
+}
+
+func applyFabaoDefendPetModifiers(defender *config.BattleStats, defPlayer *Player, defFabaoActive bool) {
+	if defender == nil || defPlayer == nil || !defFabaoActive {
+		return
+	}
+	if _, dmgReduceBP := defPlayer.FabaoPetCombatModifiers(); dmgReduceBP > 0 {
 		defender.DefenseBonus += float64(dmgReduceBP) / 10000.0
+	}
+}
+
+// FabaoRandomAttackModifierBP 汇总已佩戴法宝对指定类型与站位目标的随机特效增伤万分比
+func (p *Player) FabaoRandomAttackModifierBP(isMagical, targetIsPlayer, targetIsBackRow bool) int16 {
+	if p == nil {
+		return 0
+	}
+	seen := make(map[int64]bool, FabaoEquipSlotCount+1)
+	var bonusBP int16
+	collect := func(it *Item) {
+		if it == nil || !it.IsFabao() {
+			return
+		}
+		if it.InstanceID > 0 && seen[it.InstanceID] {
+			return
+		}
+		if it.InstanceID > 0 {
+			seen[it.InstanceID] = true
+		}
+		for _, eff := range it.FabaoRandomEffects {
+			if eff.ValueBP <= 0 {
+				continue
+			}
+			switch eff.Kind {
+			case fabao.RandomEffectPhysVsPlayerBonus:
+				if !isMagical && targetIsPlayer {
+					bonusBP += eff.ValueBP
+				}
+			case fabao.RandomEffectMagVsPlayerBonus:
+				if isMagical && targetIsPlayer {
+					bonusBP += eff.ValueBP
+				}
+			case fabao.RandomEffectPhysVsFrontBonus:
+				if !isMagical && !targetIsBackRow {
+					bonusBP += eff.ValueBP
+				}
+			case fabao.RandomEffectMagVsFrontBonus:
+				if isMagical && !targetIsBackRow {
+					bonusBP += eff.ValueBP
+				}
+			case fabao.RandomEffectPhysVsBackBonus:
+				if !isMagical && targetIsBackRow {
+					bonusBP += eff.ValueBP
+				}
+			case fabao.RandomEffectMagVsBackBonus:
+				if isMagical && targetIsBackRow {
+					bonusBP += eff.ValueBP
+				}
+			}
+		}
+	}
+	if p.Fabao != nil {
+		for _, it := range p.Fabao.Slots {
+			collect(it)
+		}
+	}
+	if p.Equipment != nil {
+		p.Equipment.mu.RLock()
+		collect(p.Equipment.Slots[int16(EquipSlotTalisman)])
+		p.Equipment.mu.RUnlock()
+	}
+	return bonusBP
+}
+
+// FabaoRandomDefendModifierBP 汇总已佩戴法宝承受指定来源与站位攻击时的随机特效免伤万分比
+func (p *Player) FabaoRandomDefendModifierBP(isMagical, attackerIsPlayer, attackerIsBackRow bool) int16 {
+	if p == nil {
+		return 0
+	}
+	seen := make(map[int64]bool, FabaoEquipSlotCount+1)
+	var reduceBP int16
+	collect := func(it *Item) {
+		if it == nil || !it.IsFabao() {
+			return
+		}
+		if it.InstanceID > 0 && seen[it.InstanceID] {
+			return
+		}
+		if it.InstanceID > 0 {
+			seen[it.InstanceID] = true
+		}
+		for _, eff := range it.FabaoRandomEffects {
+			if eff.ValueBP <= 0 {
+				continue
+			}
+			switch eff.Kind {
+			case fabao.RandomEffectPhysVsPlayerReduce:
+				if !isMagical && attackerIsPlayer {
+					reduceBP += eff.ValueBP
+				}
+			case fabao.RandomEffectMagVsPlayerReduce:
+				if isMagical && attackerIsPlayer {
+					reduceBP += eff.ValueBP
+				}
+			case fabao.RandomEffectVsFrontReduce:
+				if !attackerIsBackRow {
+					reduceBP += eff.ValueBP
+				}
+			case fabao.RandomEffectVsBackReduce:
+				if attackerIsBackRow {
+					reduceBP += eff.ValueBP
+				}
+			}
+		}
+	}
+	if p.Fabao != nil {
+		for _, it := range p.Fabao.Slots {
+			collect(it)
+		}
+	}
+	if p.Equipment != nil {
+		p.Equipment.mu.RLock()
+		collect(p.Equipment.Slots[int16(EquipSlotTalisman)])
+		p.Equipment.mu.RUnlock()
+	}
+	return reduceBP
+}
+
+func applyFabaoRandomAttackModifiers(defender *config.BattleStats, atkPlayer *Player, isMagical, targetIsPlayer, targetIsBackRow bool) {
+	if defender == nil || atkPlayer == nil {
+		return
+	}
+	if bonusBP := atkPlayer.FabaoRandomAttackModifierBP(isMagical, targetIsPlayer, targetIsBackRow); bonusBP > 0 {
+		defender.IncomingDamageBonus += float64(bonusBP) / 10000.0
+	}
+}
+
+func applyFabaoRandomDefendModifiers(defender *config.BattleStats, defPlayer *Player, isMagical, attackerIsPlayer, attackerIsBackRow bool) {
+	if defender == nil || defPlayer == nil {
+		return
+	}
+	if reduceBP := defPlayer.FabaoRandomDefendModifierBP(isMagical, attackerIsPlayer, attackerIsBackRow); reduceBP > 0 {
+		defender.DefenseBonus += float64(reduceBP) / 10000.0
 	}
 }
 
@@ -2905,6 +3143,9 @@ type FabaoAppendResult struct {
 	IsEquipped    bool
 	OldLevel      int16
 	NewLevel      int16
+	Dropped       int16
+	Succeeded     bool
+	Protected     bool
 	FireTier      int8
 	FireName      string
 	FireConsumed  int32
@@ -2913,7 +3154,388 @@ type FabaoAppendResult struct {
 	UpdatedMats   []ConsumableSlotSync
 }
 
-// AppendFabao 将指定法宝追加等级提升一级（上限 120 级）
+// FabaoCraftResult 描述一次法宝制造的结果与材料扣减明细
+type FabaoCraftResult struct {
+	Item          *Item
+	BagGridSlot   int16
+	SandTier      int8
+	SandName      string
+	SandCount     int32
+	PolishCount   int32
+	RemovedMatIDs []int64
+	UpdatedMats   []ConsumableSlotSync
+}
+
+// CountBagTemplate 统计随身背包中指定非装备模板物品的总数量（含绑定与非绑定）
+func (p *Player) CountBagTemplate(templateID int32) int32 {
+	if p == nil || p.Bag == nil || templateID == 0 {
+		return 0
+	}
+	p.Bag.mu.RLock()
+	defer p.Bag.mu.RUnlock()
+	var total int32
+	for _, it := range p.Bag.Slots {
+		if it == nil || it.Type == ItemTypeEquip || it.Slot != EquipSlotNone || it.Count <= 0 {
+			continue
+		}
+		if it.TemplateID == templateID {
+			total += it.Count
+		}
+	}
+	return total
+}
+
+// ConsumeBagTemplate 从随身背包扣减指定数量的模板道具（优先扣非绑定，再扣绑定）
+func (p *Player) ConsumeBagTemplate(templateID int32, count int32) (removedIDs []int64, updated []ConsumableSlotSync, usedBind bool, err error) {
+	if p == nil || p.Bag == nil {
+		return nil, nil, false, fmt.Errorf("随身背包尚未就绪")
+	}
+	if count <= 0 {
+		return nil, nil, false, fmt.Errorf("消耗数量必须大于 0")
+	}
+
+	p.Bag.mu.Lock()
+	defer p.Bag.mu.Unlock()
+
+	type slotItem struct {
+		slot int16
+		item *Item
+	}
+	var unboundSlots []slotItem
+	var boundSlots []slotItem
+	var totalAvail int64
+
+	for slot, it := range p.Bag.Slots {
+		if it == nil || it.Type == ItemTypeEquip || it.Slot != EquipSlotNone || it.Count <= 0 {
+			continue
+		}
+		if it.TemplateID != templateID {
+			continue
+		}
+		totalAvail += int64(it.Count)
+		if it.IsBind {
+			boundSlots = append(boundSlots, slotItem{slot: slot, item: it})
+		} else {
+			unboundSlots = append(unboundSlots, slotItem{slot: slot, item: it})
+		}
+	}
+
+	if totalAvail < int64(count) {
+		name := "所需材料"
+		if sp, ok := fabao.GetMaterialSpec(templateID); ok && sp != nil {
+			name = sp.Name
+		}
+		return nil, nil, false, fmt.Errorf("%s不足（需要 %d，当前仅有 %d）", name, count, totalAvail)
+	}
+
+	sort.Slice(unboundSlots, func(i, j int) bool { return unboundSlots[i].slot < unboundSlots[j].slot })
+	sort.Slice(boundSlots, func(i, j int) bool { return boundSlots[i].slot < boundSlots[j].slot })
+
+	ordered := make([]slotItem, 0, len(unboundSlots)+len(boundSlots))
+	ordered = append(ordered, unboundSlots...)
+	ordered = append(ordered, boundSlots...)
+
+	remain := count
+	for _, entry := range ordered {
+		if remain <= 0 {
+			break
+		}
+		it := entry.item
+		if it == nil || it.Count <= 0 {
+			continue
+		}
+		take := it.Count
+		if take > remain {
+			take = remain
+		}
+		if it.IsBind {
+			usedBind = true
+		}
+		it.Count -= take
+		remain -= take
+		if it.Count > 0 {
+			updated = append(updated, ConsumableSlotSync{
+				Item:     it,
+				GridSlot: entry.slot - 1,
+			})
+		} else {
+			delete(p.Bag.Slots, entry.slot)
+			removedIDs = append(removedIDs, it.InstanceID)
+		}
+	}
+
+	return removedIDs, updated, usedBind, nil
+}
+
+// FabaoUpgradeResult 描述一次法宝升级的消耗与结果
+type FabaoUpgradeResult struct {
+	Item            *Item
+	IsEquipped      bool
+	BagGridSlot     int16
+	OldTier         int
+	NewTier         int
+	OldLevel       int16
+	NewLevel       int16
+	PolishConsumed int32
+	RemovedMatIDs  []int64
+	UpdatedMats    []ConsumableSlotSync
+}
+
+// FabaoQualityUpgradeResult 描述一次法宝升品的消耗与结果
+type FabaoQualityUpgradeResult struct {
+	Item          *Item
+	IsEquipped    bool
+	BagGridSlot   int16
+	OldQuality    int8
+	NewQuality    int8
+	SandName      string
+	RemovedMatIDs []int64
+	UpdatedMats   []ConsumableSlotSync
+}
+
+// CraftFabao 在法宝大师处消耗 1 个一等法宝砂和 50 个法宝打磨石制造最低等级（23 级）良品法宝
+func (p *Player) CraftFabao(fabaoTemplateID int32) (*FabaoCraftResult, error) {
+	if p == nil || p.Bag == nil {
+		return nil, fmt.Errorf("角色背包尚未就绪")
+	}
+	tpl, okTpl := fabao.GetTemplate(fabaoTemplateID)
+	if !okTpl || tpl == nil {
+		return nil, fmt.Errorf("未找到目标法宝配方")
+	}
+	sandSpec, okSand := fabao.GetSandSpecByTier(1)
+	if !okSand || sandSpec == nil {
+		return nil, fmt.Errorf("缺少一等法宝砂配置")
+	}
+
+	if canFit, _, _, _ := p.CheckBagCapacityForPurchase(tpl.TemplateID, true, 1); !canFit {
+		return nil, fmt.Errorf("随身背包空间不足，请先清理空位后再制造法宝")
+	}
+
+	ownedSand := p.CountBagTemplate(sandSpec.TemplateID)
+	if ownedSand < fabao.CraftSandCost {
+		return nil, fmt.Errorf("材料不足：制造法宝需要 %s x%d（当前拥有 %d）", sandSpec.Name, fabao.CraftSandCost, ownedSand)
+	}
+	ownedPolish := p.CountBagTemplate(fabao.PolishStoneID)
+	if ownedPolish < fabao.CraftPolishStoneCost {
+		return nil, fmt.Errorf("材料不足：制造法宝需要 法宝打磨石 x%d（当前拥有 %d）", fabao.CraftPolishStoneCost, ownedPolish)
+	}
+
+	rmSand, updSand, bindSand, err := p.ConsumeBagTemplate(sandSpec.TemplateID, fabao.CraftSandCost)
+	if err != nil {
+		return nil, err
+	}
+	rmPolish, updPolish, bindPolish, err := p.ConsumeBagTemplate(fabao.PolishStoneID, fabao.CraftPolishStoneCost)
+	if err != nil {
+		_, _ = p.AddBagStackWithBind(sandSpec.TemplateID, sandSpec.Name, fabao.CraftSandCost, bindSand)
+		return nil, err
+	}
+
+	crafted := &Item{
+		InstanceID:    NextItemInstanceID(),
+		TemplateID:    fabao.ClientProtoID(tpl.KindIndex, config.QualityGood, tpl.IconFrame),
+		Name:          tpl.Name,
+		Type:          ItemTypeEquip,
+		Slot:          EquipSlotTalisman,
+		RequiredLevel: fabao.MinLevel,
+		Quality:       config.QualityGood,
+		Count:         1,
+		MaxStack:      1,
+		IsBind:        bindSand || bindPolish,
+		Durability:    200,
+		MaxDurability: 200,
+	}
+	crafted.SyncMetaFromTemplate()
+	crafted.CalculateScore()
+
+	bagSlot, addErr := p.AddBagItem(crafted)
+	if addErr != nil {
+		_, _ = p.AddBagStackWithBind(sandSpec.TemplateID, sandSpec.Name, fabao.CraftSandCost, bindSand)
+		_, _ = p.AddBagStackWithBind(fabao.PolishStoneID, "法宝打磨石", fabao.CraftPolishStoneCost, bindPolish)
+		return nil, addErr
+	}
+
+	removedIDs := append(rmSand, rmPolish...)
+	updatedMats := append(updSand, updPolish...)
+	return &FabaoCraftResult{
+		Item:          crafted,
+		BagGridSlot:   bagSlot - 1,
+		SandTier:      1,
+		SandName:      sandSpec.Name,
+		SandCount:     fabao.CraftSandCost,
+		PolishCount:   fabao.CraftPolishStoneCost,
+		RemovedMatIDs: removedIDs,
+		UpdatedMats:   updatedMats,
+	}, nil
+}
+
+// UpgradeFabaoLevel 消耗法宝打磨石将法宝升级至下一阶等级（最高 25 阶 120 级）
+func (p *Player) UpgradeFabaoLevel(instanceID int64) (*FabaoUpgradeResult, error) {
+	if p == nil || p.Bag == nil {
+		return nil, fmt.Errorf("角色背包尚未就绪")
+	}
+	item, eqSlot, bagSlot, found := p.FindFabaoItemByInstanceID(instanceID)
+	if !found || item == nil {
+		return nil, fmt.Errorf("未找到指定法宝")
+	}
+	item.SyncMetaFromTemplate()
+
+	oldLevel := item.RequiredLevel
+	curTier, nextTier, nextLevel, polishCost, ok := fabao.UpgradeCost(oldLevel)
+	if !ok {
+		return nil, fmt.Errorf("【%s】已达最高阶，无法继续升级", item.Name)
+	}
+	if eqSlot >= 0 && int16(p.Level) < nextLevel {
+		return nil, fmt.Errorf("已佩戴法宝升级后需 %d 级穿戴，当前角色等级不足，请先提升等级或卸下后再升级", nextLevel)
+	}
+
+	ownedPolish := p.CountBagTemplate(fabao.PolishStoneID)
+	if ownedPolish < polishCost {
+		return nil, fmt.Errorf("材料不足：法宝升级需要 法宝打磨石 x%d（当前拥有 %d）", polishCost, ownedPolish)
+	}
+
+	removedIDs, updatedMats, usedBind, err := p.ConsumeBagTemplate(fabao.PolishStoneID, polishCost)
+	if err != nil {
+		return nil, err
+	}
+
+	item.RequiredLevel = nextLevel
+	if usedBind {
+		item.IsBind = true
+	}
+	item.SyncMetaFromTemplate()
+	item.CalculateScore()
+	if eqSlot >= 0 {
+		p.RecalculateStats()
+	}
+
+	var gridSlot int16 = -1
+	if bagSlot > 0 {
+		gridSlot = bagSlot - 1
+	}
+	return &FabaoUpgradeResult{
+		Item:           item,
+		IsEquipped:     eqSlot >= 0,
+		BagGridSlot:    gridSlot,
+		OldTier:        curTier,
+		NewTier:        nextTier,
+		OldLevel:       oldLevel,
+		NewLevel:       nextLevel,
+		PolishConsumed: polishCost,
+		RemovedMatIDs:  removedIDs,
+		UpdatedMats:    updatedMats,
+	}, nil
+}
+
+// UpgradeFabaoQuality 消耗 1 个对应等阶法宝砂提升法宝品质（良品→上品→精品→仙品）
+func (p *Player) UpgradeFabaoQuality(instanceID int64) (*FabaoQualityUpgradeResult, error) {
+	if p == nil || p.Bag == nil {
+		return nil, fmt.Errorf("角色背包尚未就绪")
+	}
+	item, eqSlot, bagSlot, found := p.FindFabaoItemByInstanceID(instanceID)
+	if !found || item == nil {
+		return nil, fmt.Errorf("未找到指定法宝")
+	}
+	item.SyncMetaFromTemplate()
+	tpl, okTpl := fabao.GetTemplate(item.TemplateID)
+	if !okTpl || tpl == nil {
+		return nil, fmt.Errorf("未找到法宝模板配置")
+	}
+
+	oldQuality := item.Quality
+	if oldQuality >= config.QualityImmortal {
+		return nil, fmt.Errorf("【%s】已达最高仙品品质，无需继续升品", item.Name)
+	}
+	if oldQuality < config.QualityCommon {
+		oldQuality = config.QualityCommon
+	}
+	// 普通(1)→良品(2)需1等砂，良品(2)→上品(3)需2等砂，上品(3)→精品(4)需3等砂，精品(4)→仙品(5)需4等砂
+	sandTier := oldQuality
+	sandSpec, okSand := fabao.GetSandSpecByTier(sandTier)
+	if !okSand || sandSpec == nil {
+		return nil, fmt.Errorf("未找到对应等阶的法宝砂配方")
+	}
+
+	ownedSand := p.CountBagTemplate(sandSpec.TemplateID)
+	if ownedSand < fabao.QualitySandCost {
+		return nil, fmt.Errorf("材料不足：法宝升品需要 %s x%d（当前拥有 %d）", sandSpec.Name, fabao.QualitySandCost, ownedSand)
+	}
+
+	rmSand, updSand, bindSand, err := p.ConsumeBagTemplate(sandSpec.TemplateID, fabao.QualitySandCost)
+	if err != nil {
+		return nil, err
+	}
+
+	item.Quality = sandSpec.TargetQuality
+	item.TemplateID = fabao.ClientProtoID(tpl.KindIndex, item.Quality, tpl.IconFrame)
+	if bindSand {
+		item.IsBind = true
+	}
+	item.SyncMetaFromTemplate()
+	item.CalculateScore()
+	if eqSlot >= 0 {
+		p.RecalculateStats()
+	}
+
+	var gridSlot int16 = -1
+	if bagSlot > 0 {
+		gridSlot = bagSlot - 1
+	}
+	return &FabaoQualityUpgradeResult{
+		Item:          item,
+		IsEquipped:    eqSlot >= 0,
+		BagGridSlot:   gridSlot,
+		OldQuality:    oldQuality,
+		NewQuality:    item.Quality,
+		SandName:      sandSpec.Name,
+		RemovedMatIDs: rmSand,
+		UpdatedMats:   updSand,
+	}, nil
+}
+
+// FabaoSandExchangeResult 描述一次法宝打磨石兑换法宝砂的结果
+type FabaoSandExchangeResult struct {
+	SandTier       int8
+	SandName       string
+	PolishConsumed int32
+	IsBind         bool
+	RemovedMatIDs  []int64
+	UpdatedMats    []ConsumableSlotSync
+}
+
+// ExchangePolishForSand 在法宝大师处消耗法宝打磨石兑换 1 个对应等阶法宝砂
+func (p *Player) ExchangePolishForSand(sandTier int8) (*FabaoSandExchangeResult, error) {
+	if p == nil || p.Bag == nil {
+		return nil, fmt.Errorf("角色背包尚未就绪")
+	}
+	sandSpec, ok := fabao.GetSandSpecByTier(sandTier)
+	if !ok || sandSpec == nil || sandSpec.ExchangePolishCost <= 0 {
+		return nil, fmt.Errorf("无效的法宝砂等阶")
+	}
+	ownedPolish := p.CountBagTemplate(fabao.PolishStoneID)
+	if ownedPolish < sandSpec.ExchangePolishCost {
+		return nil, fmt.Errorf("材料不足：兑换%s需要法宝打磨石 x%d，当前仅有 %d", sandSpec.Name, sandSpec.ExchangePolishCost, ownedPolish)
+	}
+
+	rmPolish, updPolish, usedBind, err := p.ConsumeBagTemplate(fabao.PolishStoneID, sandSpec.ExchangePolishCost)
+	if err != nil {
+		return nil, err
+	}
+	addedSand, addErr := p.AddBagStackWithBind(sandSpec.TemplateID, sandSpec.Name, 1, usedBind)
+	if addErr != nil {
+		_, _ = p.AddBagStackWithBind(fabao.PolishStoneID, "法宝打磨石", sandSpec.ExchangePolishCost, usedBind)
+		return nil, addErr
+	}
+	return &FabaoSandExchangeResult{
+		SandTier:       sandTier,
+		SandName:       sandSpec.Name,
+		PolishConsumed: sandSpec.ExchangePolishCost,
+		IsBind:         usedBind,
+		RemovedMatIDs:  rmPolish,
+		UpdatedMats:    append(updPolish, addedSand...),
+	}, nil
+}
+
+// AppendFabao 消耗法宝追加石与货币将指定法宝追加等级提升一级（上限 120 级）
 func (p *Player) AppendFabao(instanceID int64, allowSilverFallback bool) (*FabaoAppendResult, bool, error) {
 	if p == nil {
 		return nil, false, fmt.Errorf("角色未就绪")
@@ -2923,18 +3545,17 @@ func (p *Player) AppendFabao(instanceID int64, allowSilverFallback bool) (*Fabao
 		return nil, false, fmt.Errorf("未找到指定法宝")
 	}
 	item.SyncMetaFromTemplate()
-	fireTier, fireCount, coinCost, ok := fabao.AppendCost(item.FabaoAppendLevel)
+	stoneTier, stoneCount, coinCost, ok := fabao.AppendCost(item.FabaoAppendLevel)
 	if !ok {
 		return nil, false, fmt.Errorf("【%s】已达法宝追加上限 %d 级", item.Name, fabao.MaxAppendLevel)
 	}
-	fireTpl, _ := config.GetFireEssenceTemplateByTier(fireTier)
-	fireName := fmt.Sprintf("%d等火精", fireTier)
-	if fireTpl != nil {
-		fireName = fireTpl.Name
+	stoneName := "法宝追加石"
+	if sp, okSp := fabao.GetMaterialSpec(fabao.AppendStoneID); okSp && sp != nil {
+		stoneName = sp.Name
 	}
-	ownedFire := p.CountFireEssenceByTier(fireTier)
-	if ownedFire < fireCount {
-		return nil, false, fmt.Errorf("材料不足：本次追加需要 %s x%d（当前拥有 %d）", fireName, fireCount, ownedFire)
+	ownedStone := p.CountBagTemplate(fabao.AppendStoneID)
+	if ownedStone < stoneCount {
+		return nil, false, fmt.Errorf("材料不足：本次追加需要 %s x%d（当前拥有 %d）", stoneName, stoneCount, ownedStone)
 	}
 
 	usedReserve, usedSilver, needConfirm, paid := p.SpendCoinWithReserveFirst(coinCost, allowSilverFallback)
@@ -2945,7 +3566,7 @@ func (p *Player) AppendFabao(instanceID int64, allowSilverFallback bool) (*Fabao
 		return nil, false, fmt.Errorf("货币不足：本次追加需要 %d", coinCost)
 	}
 
-	removedIDs, updated, _, consumeErr := p.ConsumeFireEssenceByTier(fireTier, fireCount)
+	removedIDs, updated, _, consumeErr := p.ConsumeBagTemplate(fabao.AppendStoneID, stoneCount)
 	if consumeErr != nil {
 		if usedReserve > 0 {
 			p.AddReserveCoins(usedReserve)
@@ -2957,7 +3578,8 @@ func (p *Player) AppendFabao(instanceID int64, allowSilverFallback bool) (*Fabao
 	}
 
 	oldLevel := item.FabaoAppendLevel
-	item.FabaoAppendLevel++
+	newLevel, dropped, succeeded, protected := fabao.ResolveAppendRoll(oldLevel, fabao.RollAppendChance(), fabao.RollAppendChance())
+	item.FabaoAppendLevel = newLevel
 	item.CalculateScore()
 	if eqSlot >= 0 {
 		p.RecalculateStats()
@@ -2967,16 +3589,19 @@ func (p *Player) AppendFabao(instanceID int64, allowSilverFallback bool) (*Fabao
 		IsEquipped:    eqSlot >= 0,
 		OldLevel:      oldLevel,
 		NewLevel:      item.FabaoAppendLevel,
-		FireTier:      fireTier,
-		FireName:      fireName,
-		FireConsumed:  fireCount,
+		Dropped:       dropped,
+		Succeeded:     succeeded,
+		Protected:     protected,
+		FireTier:      stoneTier,
+		FireName:      stoneName,
+		FireConsumed:  stoneCount,
 		CoinCost:      coinCost,
 		RemovedMatIDs: removedIDs,
 		UpdatedMats:   updated,
 	}, false, nil
 }
 
-// ReforgeFabaoEffects 消耗灵气与储备金（不足可银两补足）洗炼法宝祭宝特效
+// ReforgeFabaoEffects 消耗灵气与储备金（不足可银两补足）同步洗炼法宝祭宝特技与门派特效
 func (p *Player) ReforgeFabaoEffects(instanceID int64, allowSilverFallback bool) (*Item, []fabao.EffectEntry, bool, bool, error) {
 	if p == nil {
 		return nil, nil, false, false, fmt.Errorf("角色未就绪")
@@ -2987,21 +3612,23 @@ func (p *Player) ReforgeFabaoEffects(instanceID int64, allowSilverFallback bool)
 	}
 	item.SyncMetaFromTemplate()
 	if p.Wealth.Aura < fabao.ReforgeAuraCost {
-		return nil, nil, eqSlot >= 0, false, fmt.Errorf("灵气不足：洗炼祭宝特效需要 %d 灵气（当前 %d）", fabao.ReforgeAuraCost, p.Wealth.Aura)
+		return nil, nil, eqSlot >= 0, false, fmt.Errorf("灵气不足：洗炼法宝需要 %d 灵气（当前 %d）", fabao.ReforgeAuraCost, p.Wealth.Aura)
 	}
 	_, _, needConfirm, paid := p.SpendCoinWithReserveFirst(fabao.ReforgeCoinCost, allowSilverFallback)
 	if !paid {
 		if needConfirm {
-			return nil, nil, eqSlot >= 0, true, fmt.Errorf("储备金不足，洗炼祭宝特效需消耗 %d（可用银两补足）", fabao.ReforgeCoinCost)
+			return nil, nil, eqSlot >= 0, true, fmt.Errorf("储备金不足，洗炼法宝需消耗 %d（可用银两补足）", fabao.ReforgeCoinCost)
 		}
-		return nil, nil, eqSlot >= 0, false, fmt.Errorf("货币不足：洗炼祭宝特效需要 %d", fabao.ReforgeCoinCost)
+		return nil, nil, eqSlot >= 0, false, fmt.Errorf("货币不足：洗炼法宝需要 %d", fabao.ReforgeCoinCost)
 	}
 	p.mu.Lock()
 	p.Wealth.Aura -= fabao.ReforgeAuraCost
 	p.mu.Unlock()
 
-	newEffects := fabao.RollEffectsAvoiding(item.FabaoEffects)
+	newSkillID, newEffects := fabao.RollSkillAndEffectsAvoiding(item.FabaoSkillID, item.FabaoEffects)
+	item.FabaoSkillID = newSkillID
 	item.FabaoEffects = newEffects
+	item.FabaoRandomEffects = fabao.RollRandomEffectsAvoiding(item.FabaoRandomEffects)
 	return item, newEffects, eqSlot >= 0, false, nil
 }
 
@@ -3345,6 +3972,9 @@ func (p *Player) appendItemStat(instanceID int64, statKey string, wingMode, allo
 	} else {
 		if item.IsWing() {
 			return res, 0, 0, false, fmt.Errorf("羽翼类装备无法进行装备追加，请前往羽翼专家处进行羽翼追加")
+		}
+		if item.IsFabao() {
+			return res, 0, 0, false, fmt.Errorf("法宝无法进行装备追加，请前往法宝大师处进行法宝追加")
 		}
 		if !item.CanAppend() {
 			return res, 0, 0, false, fmt.Errorf("该装备不支持追加属性")

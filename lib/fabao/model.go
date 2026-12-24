@@ -16,13 +16,13 @@ const (
 
 	IconAtlas byte = 36
 
-	TemplateHaoTianTaID  int32 = -1594773693 // 无符号 2700193603，昊天塔（5361616 第 3 帧）
-	TemplateDongHuangID  int32 = -1594673694 // 无符号 2700293602，东皇钟（5361616 第 2 帧）
-	TemplateKunLunJingID int32 = -1594573696 // 无符号 2700393600，昆仑镜（5361616 第 0 帧）
+	TemplateHaoTianTaID   int32 = -1594773693 // 无符号 2700193603，昊天塔（5361616 第 3 帧）
+	TemplateDongHuangID   int32 = -1594673694 // 无符号 2700293602，东皇钟（5361616 第 2 帧）
+	TemplateKunLunJingID  int32 = -1594573695 // 无符号 2700393601，昆仑镜（5361616 第 1 帧）
+	TemplateKongTongYinID int32 = -1594473696 // 无符号 2700493600，崆峒印（5361616 第 0 帧）
 
-	SkillIDHaoTian int32 = config.FabaoSkillIDHaoTian
-	SkillIDDongHu  int32 = config.FabaoSkillIDDongHu
-	SkillIDKunLun  int32 = config.FabaoSkillIDKunLun
+	SkillIDGuiMing int32 = config.FabaoSkillIDGuiMing
+	SkillIDGuiXin  int32 = config.FabaoSkillIDGuiXin
 
 	EquipSlotCount int = 3
 
@@ -31,15 +31,30 @@ const (
 	MinLevel int16 = 23
 	MaxLevel int16 = 120
 
-	MaxAppendLevel       int16 = 120
-	AppendStatBPPerLevel int16 = 10 // 万分比，每级 +0.1%
-	AppendCoinStep       int64 = 3000
+	MaxAppendLevel            int16 = 120
+	AppendStatBPPerLevel      int16 = 10 // 万分比，每级 +0.1%
+	AppendCoinStep            int64 = 3000
+	AppendSafeSuccessMaxLevel int16 = 40 // 0-40 级 100% 成功，之后每级降 1%
+	AppendProtectStep         int16 = 5  // 每 5 级一道保级保护线
 
 	ReforgeAuraCost int32 = 500
 	ReforgeCoinCost int64 = 10000
 
 	EffectKindSectDamageReduce = "sect_damage_reduce"
 	EffectKindSectDamageBonus  = "sect_damage_bonus"
+	EffectKindPetDamageBonus   = "pet_damage_bonus"
+	EffectKindPetDamageReduce  = "pet_damage_reduce"
+
+	RandomEffectPhysVsPlayerBonus  = "phys_vs_player_bonus"
+	RandomEffectMagVsPlayerBonus   = "mag_vs_player_bonus"
+	RandomEffectPhysVsPlayerReduce = "phys_vs_player_reduce"
+	RandomEffectMagVsPlayerReduce  = "mag_vs_player_reduce"
+	RandomEffectPhysVsFrontBonus   = "phys_vs_front_bonus"
+	RandomEffectMagVsFrontBonus    = "mag_vs_front_bonus"
+	RandomEffectPhysVsBackBonus    = "phys_vs_back_bonus"
+	RandomEffectMagVsBackBonus     = "mag_vs_back_bonus"
+	RandomEffectVsFrontReduce      = "vs_front_reduce"
+	RandomEffectVsBackReduce       = "vs_back_reduce"
 
 	// 仙品法宝核心百分比线性公式（7阶=3.4%，9阶=3.8%，15阶=5.0%，25阶=7.0%）
 	immortalSecBPBase        int16 = 200
@@ -61,7 +76,13 @@ type SkillSpec struct {
 type EffectEntry struct {
 	Kind       string `json:"kind"`
 	TargetSect int8   `json:"target_sect"`
-	ValueBP    int16  `json:"value_bp"` // 万分比，如 200 代表 2.0%
+	ValueBP    int16  `json:"value_bp"` // 万分比，如 200 代表 2%
+}
+
+// RandomEffectEntry 法宝随机特效词条
+type RandomEffectEntry struct {
+	Kind    string `json:"kind"`
+	ValueBP int16  `json:"value_bp"` // 万分比，如 500 代表 5%
 }
 
 // AppendStatPerLevel 追加每级提供的属性万分比增量
@@ -73,6 +94,8 @@ type AppendStatPerLevel struct {
 	MagPenetrateBP     int16
 	PhysDamageReduceBP int16
 	MagDamageReduceBP  int16
+	DefenseEnhanceBP   int16
+	MagDefEnhanceBP    int16
 	PhysCritBP         int16
 	MagCritBP          int16
 }
@@ -84,6 +107,7 @@ type ComputedStats struct {
 	PhysPenetrate    int16
 	MagPenetrate     int16
 	DefenseEnhance   int16
+	MagDefEnhance    int16
 	PhysDamageBonus  int16
 	MagDamageBonus   int16
 	DamageBonus      int16
@@ -124,29 +148,20 @@ type Template struct {
 
 var skillSpecs = []SkillSpec{
 	{
-		SkillID:     SkillIDHaoTian,
+		SkillID:     SkillIDGuiMing,
 		Name:        "秘祝·归命",
-		Description: "恢复己方单体气血并施加护佑减伤，持续3回合",
+		Description: "祭宝特技，回复己方全体20%生命，并驱除所有不良状态。",
 		IconID:      53603,
-		CostMP:      80,
+		CostMP:      0,
 		Cooldown:    0,
 		Group:       1,
 	},
 	{
-		SkillID:     SkillIDDongHu,
-		Name:        "钟鸣·镇魂",
-		Description: "为己方全体施加镇魂护体，降低所受伤害，持续3回合",
-		IconID:      53602,
-		CostMP:      100,
-		Cooldown:    0,
-		Group:       1,
-	},
-	{
-		SkillID:     SkillIDKunLun,
-		Name:        "镜花·破虚",
-		Description: "唤出昆仑镜芒攻击敌方最多3个目标",
-		IconID:      53600,
-		CostMP:      100,
+		SkillID:     SkillIDGuiXin,
+		Name:        "秘祝·归心",
+		Description: "祭宝特技，回复己方单体40%生命，并驱除所有不良状态。",
+		IconID:      53601,
+		CostMP:      0,
 		Cooldown:    0,
 		Group:       1,
 	},
@@ -164,7 +179,7 @@ var templates = []*Template{
 		MaxSockets:       config.MaxEquipmentSockets,
 		PriceCrystal:     200,
 		Description:      "物理向赤炎宝塔法宝，提供生命与防御忽视，追加提升物理伤害与防御忽视。",
-		DefaultSkillID:   SkillIDHaoTian,
+		DefaultSkillID:   SkillIDGuiMing,
 		DefaultEffects:   []EffectEntry{{Kind: EffectKindSectDamageReduce, TargetSect: 7, ValueBP: 300}},
 		AppendPerLevel: AppendStatPerLevel{
 			PhysDamageBonusBP: AppendStatBPPerLevel,
@@ -181,12 +196,12 @@ var templates = []*Template{
 		FloatingSpriteID: 2220000,
 		MaxSockets:       config.MaxEquipmentSockets,
 		PriceCrystal:     200,
-		Description:      "防御向古铜钟鸣法宝，提供生命与防御强化，追加提升物理免伤与法术免伤。",
-		DefaultSkillID:   SkillIDDongHu,
+		Description:      "物防向古铜钟鸣法宝，提供生命与防御强化，追加提升物理免伤与防御强化。",
+		DefaultSkillID:   SkillIDGuiMing,
 		DefaultEffects:   []EffectEntry{{Kind: EffectKindSectDamageReduce, TargetSect: 1, ValueBP: 300}},
 		AppendPerLevel: AppendStatPerLevel{
 			PhysDamageReduceBP: AppendStatBPPerLevel,
-			MagDamageReduceBP:  AppendStatBPPerLevel,
+			DefenseEnhanceBP:   AppendStatBPPerLevel,
 		},
 	},
 	{
@@ -195,12 +210,30 @@ var templates = []*Template{
 		Name:             "昆仑镜",
 		Quality:          config.QualityImmortal,
 		RequiredLevel:    100,
+		IconFrame:        1,
+		FloatingSpriteID: 2250000,
+		MaxSockets:       config.MaxEquipmentSockets,
+		PriceCrystal:     200,
+		Description:      "法防向翠芒仙镜法宝，提供生命与法防强化，追加提升法术免伤与法防强化。",
+		DefaultSkillID:   SkillIDGuiXin,
+		DefaultEffects:   []EffectEntry{{Kind: EffectKindSectDamageReduce, TargetSect: 5, ValueBP: 300}},
+		AppendPerLevel: AppendStatPerLevel{
+			MagDamageReduceBP: AppendStatBPPerLevel,
+			MagDefEnhanceBP:   AppendStatBPPerLevel,
+		},
+	},
+	{
+		TemplateID:       TemplateKongTongYinID,
+		KindIndex:        4,
+		Name:             "崆峒印",
+		Quality:          config.QualityImmortal,
+		RequiredLevel:    100,
 		IconFrame:        0,
 		FloatingSpriteID: 2240000,
 		MaxSockets:       config.MaxEquipmentSockets,
 		PriceCrystal:     200,
-		Description:      "法师向紫芒仙镜法宝，提供生命与法防忽视，追加提升法术伤害与法防忽视。",
-		DefaultSkillID:   SkillIDKunLun,
+		Description:      "法攻向紫龙仙语法宝，提供生命与法防忽视，追加提升法术伤害与法防忽视。",
+		DefaultSkillID:   SkillIDGuiXin,
 		DefaultEffects:   []EffectEntry{{Kind: EffectKindSectDamageBonus, TargetSect: 5, ValueBP: 300}},
 		AppendPerLevel: AppendStatPerLevel{
 			MagDamageBonusBP: AppendStatBPPerLevel,
@@ -380,6 +413,8 @@ func ComputeBaseStats(tpl *Template, requiredLevel int16, quality int8) Computed
 	case 2:
 		out.DefenseEnhance = secBP
 	case 3:
+		out.MagDefEnhance = secBP
+	case 4:
 		out.MagPenetrate = secBP
 	}
 	return out
@@ -403,6 +438,8 @@ func ComputeAppendStats(tpl *Template, appendLevel int16) ComputedStats {
 		MagPenetrate:     int16(int32(ap.MagPenetrateBP) * lvl),
 		PhysDamageReduce: int16(int32(ap.PhysDamageReduceBP) * lvl),
 		MagDamageReduce:  int16(int32(ap.MagDamageReduceBP) * lvl),
+		DefenseEnhance:   int16(int32(ap.DefenseEnhanceBP) * lvl),
+		MagDefEnhance:    int16(int32(ap.MagDefEnhanceBP) * lvl),
 		PhysCrit:         int16(int32(ap.PhysCritBP) * lvl),
 		MagCrit:          int16(int32(ap.MagCritBP) * lvl),
 	}
@@ -464,6 +501,13 @@ func AllTemplates() []*Template {
 	return out
 }
 
+// AllSkillSpecs 返回当前全部法宝祭宝特技列表副本
+func AllSkillSpecs() []SkillSpec {
+	out := make([]SkillSpec, len(skillSpecs))
+	copy(out, skillSpecs)
+	return out
+}
+
 // GetSkillSpec 按技能编号查询祭宝特技元数据
 func GetSkillSpec(skillID int32) (SkillSpec, bool) {
 	spec, ok := skillMap[skillID]
@@ -484,8 +528,31 @@ func FloatingSpriteID(id int32) int32 {
 	return 2230000
 }
 
-// AppendCost 计算法宝从当前追加等级提升一级所需的火精等阶、数量与货币消耗
-func AppendCost(currentLevel int16) (fireTier int8, fireCount int32, coinCost int64, ok bool) {
+// NextTierLevel 计算当前法宝等级对应的阶数及下一阶目标等级
+func NextTierLevel(curLevel int16) (curTier, nextTier int, nextLevel int16, ok bool) {
+	if curLevel <= 0 {
+		curLevel = MinLevel
+	}
+	curTier = TierForLevel(curLevel)
+	if curTier >= MaxTier {
+		return curTier, curTier, MaxLevel, false
+	}
+	nextTier = curTier + 1
+	nextLevel = tierRequiredLevel(nextTier)
+	return curTier, nextTier, nextLevel, true
+}
+
+// UpgradeCost 计算法宝升级至下一阶所需的法宝打磨石数量（固定不随等级增长）
+func UpgradeCost(curLevel int16) (curTier, nextTier int, nextLevel int16, polishCost int32, ok bool) {
+	curTier, nextTier, nextLevel, ok = NextTierLevel(curLevel)
+	if !ok {
+		return curTier, curTier, MaxLevel, 0, false
+	}
+	return curTier, nextTier, nextLevel, UpgradePolishCost, true
+}
+
+// AppendCost 计算法宝从当前追加等级提升一级所需的法宝追加石数量与货币消耗
+func AppendCost(currentLevel int16) (stoneTier int8, stoneCount int32, coinCost int64, ok bool) {
 	if currentLevel < 0 || currentLevel >= MaxAppendLevel {
 		return 0, 0, 0, false
 	}
@@ -495,39 +562,140 @@ func AppendCost(currentLevel int16) (fireTier int8, fireCount int32, coinCost in
 	case next <= 20:
 		return 1, 1, coinCost, true
 	case next <= 40:
-		return 2, 1, coinCost, true
+		return 2, 2, coinCost, true
 	case next <= 60:
-		return 3, 1, coinCost, true
+		return 3, 3, coinCost, true
 	case next <= 80:
-		return 4, 1, coinCost, true
+		return 4, 4, coinCost, true
 	default:
-		return 5, 1, coinCost, true
+		return 5, 5, coinCost, true
 	}
 }
 
-// RollEffects 随机洗炼 1 至 2 条祭宝门派增减伤特效
-func RollEffects() []EffectEntry {
-	count := 1
-	if rand.Intn(100) < 45 {
-		count = 2
+// AppendRollFunc 法宝追加随机钩子（默认 rand.Intn(100)），供测试注入确定性随机值
+var AppendRollFunc func() int
+
+// RollAppendChance 生成单次法宝追加随机判定值（0 至 99）
+func RollAppendChance() int {
+	if AppendRollFunc != nil {
+		return AppendRollFunc()
 	}
-	used := make(map[string]bool, count)
+	return rand.Intn(100)
+}
+
+// AppendSuccessRate 返回法宝追加成功率（0-40 级 100%，之后每级降 1%，最低 1%）
+func AppendSuccessRate(curLevel int16) int {
+	if curLevel <= AppendSafeSuccessMaxLevel {
+		return 100
+	}
+	rate := 100 - int(curLevel-AppendSafeSuccessMaxLevel)
+	if rate < 1 {
+		return 1
+	}
+	return rate
+}
+
+// AppendProtectFloor 返回当前法宝追加等级对应的每 5 级保底保护下限
+func AppendProtectFloor(curLevel int16) int16 {
+	if curLevel <= 0 {
+		return 0
+	}
+	return (curLevel / AppendProtectStep) * AppendProtectStep
+}
+
+// RollAppendFailureDrop 根据 [0,99] 随机值决定法宝追加失败掉级数（与武魂保持一致）
+func RollAppendFailureDrop(roll int) int16 {
+	if roll < 50 {
+		return 0
+	}
+	if roll < 75 {
+		return 1
+	}
+	if roll < 95 {
+		return 2
+	}
+	return 3
+}
+
+// ResolveAppendRoll 按武魂同款概率与每 5 级保级规则结算一次法宝追加结果
+func ResolveAppendRoll(curLevel int16, successRoll, dropRoll int) (newLevel int16, dropped int16, succeeded bool, protected bool) {
+	if curLevel < 0 {
+		curLevel = 0
+	}
+	if curLevel >= MaxAppendLevel {
+		return MaxAppendLevel, 0, false, true
+	}
+	rate := AppendSuccessRate(curLevel)
+	if rate >= 100 || successRoll < rate {
+		return curLevel + 1, 0, true, false
+	}
+	floor := AppendProtectFloor(curLevel)
+	if curLevel%AppendProtectStep == 0 {
+		return curLevel, 0, false, true
+	}
+	rawDrop := RollAppendFailureDrop(dropRoll)
+	target := curLevel - rawDrop
+	if target < floor {
+		target = floor
+		protected = true
+	}
+	return target, curLevel - target, false, protected
+}
+
+// RollSkillID 在当前可用祭宝特技（秘祝·归命、秘祝·归心）中随机抽取一项
+func RollSkillID() int32 {
+	if len(skillSpecs) == 0 {
+		return SkillIDGuiMing
+	}
+	return skillSpecs[rand.Intn(len(skillSpecs))].SkillID
+}
+
+// RollEffectCount 根据 [0,99] 随机值返回洗炼词条数量（30% 1条、30% 2条、30% 3条、10% 4条）
+func RollEffectCount(roll int) int {
+	switch {
+	case roll < 30:
+		return 1
+	case roll < 60:
+		return 2
+	case roll < 90:
+		return 3
+	default:
+		return 4
+	}
+}
+
+// RollEffects 随机洗炼 1 至 4 条祭宝特效（包含门派增减伤与对宠物增减伤）
+func RollEffects() []EffectEntry {
+	count := RollEffectCount(rand.Intn(100))
+
+	type candidate struct {
+		kind       string
+		targetSect int8
+	}
+	pool := make([]candidate, 0, 18)
+	for sect := int8(1); sect <= 8; sect++ {
+		pool = append(pool,
+			candidate{kind: EffectKindSectDamageBonus, targetSect: sect},
+			candidate{kind: EffectKindSectDamageReduce, targetSect: sect},
+		)
+	}
+	pool = append(pool,
+		candidate{kind: EffectKindPetDamageBonus, targetSect: 0},
+		candidate{kind: EffectKindPetDamageReduce, targetSect: 0},
+	)
+	rand.Shuffle(len(pool), func(i, j int) {
+		pool[i], pool[j] = pool[j], pool[i]
+	})
+	if count > len(pool) {
+		count = len(pool)
+	}
+
 	out := make([]EffectEntry, 0, count)
-	for len(out) < count {
-		kind := EffectKindSectDamageReduce
-		if rand.Intn(2) == 1 {
-			kind = EffectKindSectDamageBonus
-		}
-		sect := int8(1 + rand.Intn(8))
-		key := fmt.Sprintf("%s:%d", kind, sect)
-		if used[key] {
-			continue
-		}
-		used[key] = true
+	for i := 0; i < count; i++ {
 		valBP := int16((2 + rand.Intn(5)) * 100)
 		out = append(out, EffectEntry{
-			Kind:       kind,
-			TargetSect: sect,
+			Kind:       pool[i].kind,
+			TargetSect: pool[i].targetSect,
 			ValueBP:    valBP,
 		})
 	}
@@ -574,17 +742,149 @@ func RollEffectsAvoiding(prev []EffectEntry) []EffectEntry {
 	return rolled
 }
 
+// RollSkillAndEffectsAvoiding 同步随机洗炼祭宝特技（秘祝·归命 / 秘祝·归心）与门派增减伤特效，并尽量避开与当前完全相同的组合
+func RollSkillAndEffectsAvoiding(prevSkillID int32, prevEffects []EffectEntry) (int32, []EffectEntry) {
+	var skillID int32
+	var rolled []EffectEntry
+	for i := 0; i < 8; i++ {
+		skillID = RollSkillID()
+		rolled = RollEffects()
+		if skillID != prevSkillID || !EffectsEqual(rolled, prevEffects) {
+			return skillID, rolled
+		}
+	}
+	return skillID, rolled
+}
+
+func formatWholeOrTenthPercent(bp int16) string {
+	if bp%100 == 0 {
+		return fmt.Sprintf("%d%%", bp/100)
+	}
+	return fmt.Sprintf("%.1f%%", float64(bp)/100.0)
+}
+
+var allRandomEffectKinds = []string{
+	RandomEffectPhysVsPlayerBonus,
+	RandomEffectMagVsPlayerBonus,
+	RandomEffectPhysVsPlayerReduce,
+	RandomEffectMagVsPlayerReduce,
+	RandomEffectPhysVsFrontBonus,
+	RandomEffectMagVsFrontBonus,
+	RandomEffectPhysVsBackBonus,
+	RandomEffectMagVsBackBonus,
+	RandomEffectVsFrontReduce,
+	RandomEffectVsBackReduce,
+}
+
+// RollRandomEffects 随机生成 1 至 2 条法宝随机特效（对人物/前排/后排增减伤）
+func RollRandomEffects() []RandomEffectEntry {
+	count := 1
+	if rand.Intn(100) < 60 {
+		count = 2
+	}
+	pool := make([]string, len(allRandomEffectKinds))
+	copy(pool, allRandomEffectKinds)
+	rand.Shuffle(len(pool), func(i, j int) {
+		pool[i], pool[j] = pool[j], pool[i]
+	})
+	out := make([]RandomEffectEntry, 0, count)
+	for i := 0; i < count; i++ {
+		valBP := int16((3 + rand.Intn(8)) * 100)
+		out = append(out, RandomEffectEntry{
+			Kind:    pool[i],
+			ValueBP: valBP,
+		})
+	}
+	return out
+}
+
+// RandomEffectsEqual 判断两组随机特效是否完全一致（忽略顺序）
+func RandomEffectsEqual(a, b []RandomEffectEntry) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	used := make([]bool, len(b))
+	for _, ea := range a {
+		matched := false
+		for j, eb := range b {
+			if used[j] {
+				continue
+			}
+			if ea.Kind == eb.Kind && ea.ValueBP == eb.ValueBP {
+				used[j] = true
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+// RollRandomEffectsAvoiding 随机洗炼法宝随机特效，尽量避开与当前完全相同的组合
+func RollRandomEffectsAvoiding(prev []RandomEffectEntry) []RandomEffectEntry {
+	var rolled []RandomEffectEntry
+	for i := 0; i < 8; i++ {
+		rolled = RollRandomEffects()
+		if !RandomEffectsEqual(rolled, prev) {
+			return rolled
+		}
+	}
+	return rolled
+}
+
+// FormatRandomEffectLine 将单条随机特效格式化为物品信息展示行
+func FormatRandomEffectLine(eff RandomEffectEntry) string {
+	pct := formatWholeOrTenthPercent(eff.ValueBP)
+	switch eff.Kind {
+	case RandomEffectPhysVsPlayerBonus:
+		return fmt.Sprintf("物理攻击对人物伤害提升%s", pct)
+	case RandomEffectMagVsPlayerBonus:
+		return fmt.Sprintf("法术攻击对人物伤害提升%s", pct)
+	case RandomEffectPhysVsPlayerReduce:
+		return fmt.Sprintf("受人物物理伤害降低%s", pct)
+	case RandomEffectMagVsPlayerReduce:
+		return fmt.Sprintf("受人物法术伤害降低%s", pct)
+	case RandomEffectPhysVsFrontBonus:
+		return fmt.Sprintf("物理攻击对前排伤害提升%s", pct)
+	case RandomEffectMagVsFrontBonus:
+		return fmt.Sprintf("法术攻击对前排伤害提升%s", pct)
+	case RandomEffectPhysVsBackBonus:
+		return fmt.Sprintf("物理攻击对后排伤害提升%s", pct)
+	case RandomEffectMagVsBackBonus:
+		return fmt.Sprintf("法术攻击对后排伤害提升%s", pct)
+	case RandomEffectVsFrontReduce:
+		return fmt.Sprintf("受前排伤害降低%s", pct)
+	case RandomEffectVsBackReduce:
+		return fmt.Sprintf("受后排伤害降低%s", pct)
+	default:
+		return ""
+	}
+}
+
 // FormatEffectLine 将单条祭宝特效格式化为详情文本
 func FormatEffectLine(eff EffectEntry) string {
-	sectName := config.SectShortName(eff.TargetSect)
-	if sectName == "" {
-		sectName = "全门派"
+	pct := formatWholeOrTenthPercent(eff.ValueBP)
+	switch eff.Kind {
+	case EffectKindPetDamageBonus:
+		return fmt.Sprintf("对宠物伤害提升%s", pct)
+	case EffectKindPetDamageReduce:
+		return fmt.Sprintf("受宠物伤害降低%s", pct)
+	case EffectKindSectDamageBonus:
+		sectName := config.SectShortName(eff.TargetSect)
+		if sectName == "" {
+			sectName = "全门派"
+		}
+		return fmt.Sprintf("对%s伤害提升%s", sectName, pct)
+	default:
+		sectName := config.SectShortName(eff.TargetSect)
+		if sectName == "" {
+			sectName = "全门派"
+		}
+		return fmt.Sprintf("对%s免伤提升%s", sectName, pct)
 	}
-	pct := float64(eff.ValueBP) / 100.0
-	if eff.Kind == EffectKindSectDamageBonus {
-		return fmt.Sprintf("对%s伤害提升%.1f%%", sectName, pct)
-	}
-	return fmt.Sprintf("对%s免伤提升%.1f%%", sectName, pct)
 }
 
 // FormatAppendDetailLine 生成法宝追加属性详情行
@@ -615,6 +915,12 @@ func FormatAppendDetailLine(tpl *Template, appendLevel int16) string {
 	if ap.MagDamageReduce > 0 {
 		parts = append(parts, fmt.Sprintf("法术免伤+%.1f%%", float64(ap.MagDamageReduce)/100.0))
 	}
+	if ap.DefenseEnhance > 0 {
+		parts = append(parts, fmt.Sprintf("防御强化+%.1f%%", float64(ap.DefenseEnhance)/100.0))
+	}
+	if ap.MagDefEnhance > 0 {
+		parts = append(parts, fmt.Sprintf("法防强化+%.1f%%", float64(ap.MagDefEnhance)/100.0))
+	}
 	if ap.PhysCrit > 0 && ap.PhysCrit == ap.MagCrit {
 		parts = append(parts, fmt.Sprintf("暴击几率+%.1f%%", float64(ap.PhysCrit)/100.0))
 	} else {
@@ -632,7 +938,7 @@ func FormatAppendDetailLine(tpl *Template, appendLevel int16) string {
 }
 
 // FormatDetailDescription 生成法宝原生详情文本（OpCode 1032）
-func FormatDetailDescription(tpl *Template, requiredLevel int16, quality int8, socketCount int8, sockets []config.SocketEntry, appendLevel int16, skillID int32, effects []EffectEntry) string {
+func FormatDetailDescription(tpl *Template, requiredLevel int16, quality int8, socketCount int8, sockets []config.SocketEntry, appendLevel int16, skillID int32, effects []EffectEntry, randomEffects ...RandomEffectEntry) string {
 	if tpl == nil {
 		return ""
 	}
@@ -679,6 +985,9 @@ func FormatDetailDescription(tpl *Template, requiredLevel int16, quality int8, s
 	if base.DefenseEnhance > 0 {
 		addAttr(fmt.Sprintf("防御强化 + %.1f%%", float64(base.DefenseEnhance)/100.0))
 	}
+	if base.MagDefEnhance > 0 {
+		addAttr(fmt.Sprintf("法防强化 + %.1f%%", float64(base.MagDefEnhance)/100.0))
+	}
 	if base.PhysCrit > 0 && base.PhysCrit == base.MagCrit {
 		addAttr(fmt.Sprintf("暴击几率 + %.1f%%", float64(base.PhysCrit)/100.0))
 	} else {
@@ -698,22 +1007,25 @@ func FormatDetailDescription(tpl *Template, requiredLevel int16, quality int8, s
 	}
 
 	effSkillID := skillID
-	if effSkillID <= 0 {
+	if _, ok := GetSkillSpec(effSkillID); !ok {
 		effSkillID = tpl.DefaultSkillID
 	}
 	if sk, ok := GetSkillSpec(effSkillID); ok {
 		lines = append(lines, "*9祭宝特技：*4"+sk.Name)
 	}
 	if len(effects) > 0 {
-		for i, eff := range effects {
-			if i == 0 {
-				lines = append(lines, "*9祭宝特效：*4"+FormatEffectLine(eff))
-			} else {
-				lines = append(lines, "　　　　　*4"+FormatEffectLine(eff))
+		lines = append(lines, "*9祭宝特效：")
+		for _, eff := range effects {
+			lines = append(lines, "　*4"+FormatEffectLine(eff))
+		}
+	}
+	if len(randomEffects) > 0 {
+		lines = append(lines, "*9随机特效：")
+		for _, reff := range randomEffects {
+			if txt := FormatRandomEffectLine(reff); txt != "" {
+				lines = append(lines, "　*4"+txt)
 			}
 		}
-	} else if tpl.Description != "" {
-		lines = append(lines, "*9描述：*0"+tpl.Description)
 	}
 	return strings.Join(lines, "_")
 }

@@ -41,7 +41,7 @@ var equipSpecialEffectMetas = []EquipSpecialEffectMeta{
 		ID:          EquipEffectWuJiBie,
 		Name:        "无级别",
 		Category:    "通用",
-		Description: "穿戴不受等级限制，但无法升级、降级或提升品质（武器不可出现）",
+		Description: "穿戴不受等级限制，无法升级、降级或提升品质",
 	},
 	{
 		ID:          EquipEffectJianYi,

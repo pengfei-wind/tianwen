@@ -149,36 +149,29 @@ func registerDefaultSectBattleSkillLogics() {
 }
 
 const (
-	FabaoSkillIDHaoTian int32 = 910001 // 秘祝·归命
-	FabaoSkillIDDongHu  int32 = 910002 // 钟鸣·镇魂
-	FabaoSkillIDKunLun  int32 = 910003 // 镜花·破虚
+	FabaoSkillIDGuiMing int32 = 910001 // 秘祝·归命
+	FabaoSkillIDGuiXin  int32 = 910002 // 秘祝·归心
 )
 
 func registerFabaoBattleSkills() {
 	RegisterSkillLogic(&SkillLogic{
-		ClientID:      FabaoSkillIDHaoTian,
+		ClientID:      FabaoSkillIDGuiMing,
 		Sect:          "法宝",
 		Name:          "秘祝·归命",
 		Scope:         SkillScopeAlly,
-		TargetMode:    SkillTargetSingle,
-		CostMP:        80,
+		TargetMode:    SkillTargetAll,
+		TargetCount:   10,
+		CostMP:        0,
 		CooldownTurns: 0,
+		IsDispel:      true,
 		Formula: SkillFormula{
-			EffectType:   EffectTypeHealHP,
-			BaseAmount:   400,
-			AttackRate:   0.60,
-			LevelScaling: 40,
-			Variance:     0.05,
-			CanCrit:      true,
-		},
-		Buff: &SkillBuffConfig{
-			TargetSelf:    false,
-			Name:          "秘祝归命",
-			BuffType:      BuffTypeDefenseBonus,
-			Rate:          0.18,
-			Duration:      3,
-			DisplayText:   "减伤18%",
-			DisplayVisual: 41,
+			EffectType:      EffectTypeHealHP,
+			BaseAmount:      0,
+			AttackRate:      0,
+			TargetMaxHPRate: 0.20,
+			LevelScaling:    0,
+			Variance:        0,
+			CanCrit:         false,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -187,53 +180,27 @@ func registerFabaoBattleSkills() {
 	})
 
 	RegisterSkillLogic(&SkillLogic{
-		ClientID:      FabaoSkillIDDongHu,
+		ClientID:      FabaoSkillIDGuiXin,
 		Sect:          "法宝",
-		Name:          "钟鸣·镇魂",
+		Name:          "秘祝·归心",
 		Scope:         SkillScopeAlly,
-		TargetMode:    SkillTargetAll,
-		TargetCount:   10,
-		CostMP:        100,
+		TargetMode:    SkillTargetSingle,
+		TargetCount:   1,
+		CostMP:        0,
 		CooldownTurns: 0,
+		IsDispel:      true,
 		Formula: SkillFormula{
-			EffectType: 0,
-		},
-		Buff: &SkillBuffConfig{
-			TargetSelf:    false,
-			Name:          "钟鸣镇魂",
-			BuffType:      BuffTypeDefenseBonus,
-			Rate:          0.20,
-			Duration:      3,
-			DisplayText:   "减伤20%",
-			DisplayVisual: 41,
+			EffectType:      EffectTypeHealHP,
+			BaseAmount:      0,
+			AttackRate:      0,
+			TargetMaxHPRate: 0.40,
+			LevelScaling:    0,
+			Variance:        0,
+			CanCrit:         false,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualAegisStars,
-		},
-	})
-
-	RegisterSkillLogic(&SkillLogic{
-		ClientID:      FabaoSkillIDKunLun,
-		Sect:          "法宝",
-		Name:          "镜花·破虚",
-		Scope:         SkillScopeEnemy,
-		TargetMode:    SkillTargetMulti,
-		TargetCount:   3,
-		CostMP:        100,
-		CooldownTurns: 0,
-		Element:       "雷",
-		Formula: SkillFormula{
-			EffectType:   EffectTypeMagicalDamage,
-			BaseAmount:   320,
-			AttackRate:   1.35,
-			LevelScaling: 28,
-			Variance:     0.05,
-			CanCrit:      true,
-		},
-		Visuals: SkillVisuals{
-			ActionType:   SkillMotionCast,
-			TargetEffect: VisualPurpleStar,
+			TargetEffect: VisualHealCross,
 		},
 	})
 }

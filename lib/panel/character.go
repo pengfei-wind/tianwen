@@ -132,15 +132,12 @@ func formatSeePlayerEquipCells(target *player.Player, slots []player.EquipSlot, 
 		if i < len(emptyFrames) && emptyFrames[i] >= 0 {
 			emptyCell = fmt.Sprintf("%%5801616@%d@%d@0", emptyFrames[i], ui.SeePlayerEquipClickUp)
 		}
-		if slot == player.EquipSlotNone || equipMap == nil {
+		if slot == player.EquipSlotNone || slot == player.EquipSlotTalisman || equipMap == nil {
 			cells[i] = emptyCell
 			continue
 		}
 		item := equipMap[int16(slot)]
-		if item == nil && slot == player.EquipSlotTalisman && target != nil && target.Fabao != nil {
-			item = target.Fabao.Slots[0]
-		}
-		if item == nil {
+		if item == nil || item.IsFabao() {
 			cells[i] = emptyCell
 			continue
 		}
@@ -303,14 +300,6 @@ func formatSeePlayerTalismanNoticeText(target *player.Player) string {
 	for i := 0; i < player.FabaoEquipSlotCount; i++ {
 		lines = append(lines, fmt.Sprintf("*9第%d栏：*0%s", i+1, player.FormatFabaoSummaryLine(fb.Slots[i])))
 	}
-	if target.Equipment != nil {
-		target.Equipment.RLock()
-		talisman := target.Equipment.Slots[int16(player.EquipSlotTalisman)]
-		target.Equipment.RUnlock()
-		if talisman != nil {
-			lines = append(lines, fmt.Sprintf("*9护身法宝：*5%s（%d品 %d级 %d孔）", talisman.Name, talisman.Quality, talisman.RequiredLevel, talisman.SocketCount))
-		}
-	}
 	return strings.Join(lines, "_")
 }
 
@@ -322,16 +311,17 @@ func formatSeePlayerMohunText(target *player.Player) string {
 		fmt.Sprintf("*9【%s】法宝与魔魂一览", target.Name),
 	}
 
-	var talisman *player.Item
-	if target.Equipment != nil {
-		target.Equipment.RLock()
-		talisman = target.Equipment.Slots[int16(player.EquipSlotTalisman)]
-		target.Equipment.RUnlock()
+	fb := target.EnsureFabao()
+	equippedFabaos := 0
+	for i := 0; i < player.FabaoEquipSlotCount; i++ {
+		if fb.Slots[i] == nil {
+			continue
+		}
+		equippedFabaos++
+		lines = append(lines, fmt.Sprintf("*9法宝%d栏：*0%s", i+1, player.FormatFabaoSummaryLine(fb.Slots[i])))
 	}
-	if talisman != nil {
-		lines = append(lines, fmt.Sprintf("*9佩戴法宝：*5%s（%d品 %d级 %d孔）", talisman.Name, talisman.Quality, talisman.RequiredLevel, talisman.SocketCount))
-	} else {
-		lines = append(lines, "*9佩戴法宝：*0暂未穿戴")
+	if equippedFabaos == 0 {
+		lines = append(lines, "*9佩戴法宝：*0暂未佩戴")
 	}
 
 	ms := target.EnsureMohun()

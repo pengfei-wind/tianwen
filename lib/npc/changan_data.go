@@ -2,7 +2,6 @@ package npc
 
 import (
 	"tw_wind/config"
-	"tw_wind/lib/fabao"
 )
 
 // changanArenaMasterModel 擂主模型 ID
@@ -21,30 +20,6 @@ var CrystalMallDefinition = Definition{
 		ShopType:   "仙晶商城",
 		StoreTitle: "长安仙晶百宝阁",
 		Goods: []ShopGoods{
-			{
-				PrototypeID:  fabao.TemplateHaoTianTaID,
-				Name:         "昊天塔",
-				PriceCrystal: 200,
-				Slot:         15,
-				MaxBuyCount:  99,
-				Description:  "物理向赤炎宝塔法宝，提供生命与防御忽视，追加提升物理伤害与防御忽视，售价 200 仙晶",
-			},
-			{
-				PrototypeID:  fabao.TemplateDongHuangID,
-				Name:         "东皇钟",
-				PriceCrystal: 200,
-				Slot:         15,
-				MaxBuyCount:  99,
-				Description:  "防御向古铜钟鸣法宝，提供生命与防御强化，追加提升物理免伤与法术免伤，售价 200 仙晶",
-			},
-			{
-				PrototypeID:  fabao.TemplateKunLunJingID,
-				Name:         "昆仑镜",
-				PriceCrystal: 200,
-				Slot:         15,
-				MaxBuyCount:  99,
-				Description:  "法师向紫芒仙镜法宝，提供生命与法防忽视，追加提升法术伤害与法防忽视，售价 200 仙晶",
-			},
 			{
 				PrototypeID:  1903953300,
 				Name:         "曜崩之羽",
@@ -348,10 +323,10 @@ var ChanganNPCDefinitions = []Definition{
 			Speed:   110,
 		},
 		Dialogue: &DialogueConfig{
-			Prompt: "法宝大师：少侠可在此办理法宝改良（开启凹槽、镶嵌或摘除灵石）、法宝追加（消耗火精提升法宝属性）以及法宝洗炼（切换祭宝特效）。",
+			Prompt: "法宝大师：灵宝通玄，少侠可在此办理法宝升级、法宝追加、法宝洗炼与法宝制造。",
 			DialogLines: []string{
-				"法宝改良可开启最多六个凹槽，并镶嵌或摘除各类灵石。",
-				"法宝追加消耗火精与储备金或银两提升法宝追加等级；法宝洗炼消耗灵气与储备金或银两切换祭宝特效。",
+				"法宝升级可提升法宝阶数、品质并开启凹槽。",
+				"法宝追加可提升法宝追加等级，法宝洗炼可重洗祭宝特技与特效。",
 			},
 		},
 	},
@@ -379,10 +354,10 @@ var ChanganNPCDefinitions = []Definition{
 			Speed:   90,
 		},
 		Dialogue: &DialogueConfig{
-			Prompt: "羽翼专家：少侠可在此进行精羽合成（制作成品羽毛）、将成品羽毛分解返还 80% 灵气，或为背包中的羽翼进行羽翼追加！若需羽翼羽毛镶嵌、替换或卸下，请在背包/装备栏选中羽翼点击「镶嵌」。",
+			Prompt: "羽翼专家：少侠可在此办理精羽合成、羽毛分解、羽翼追加与羽翼洗练，羽翼羽毛镶嵌请直接在背包中操作。",
 			DialogLines: []string{
-				"消耗对应档位的精羽材料与灵气、修为、经验、储备金，可随机制作十种成品羽毛。",
-				"将多余成品羽毛放入分解，可返还对应档位 80% 的灵气；消耗火精、灵气、修为与银两可为羽翼进行羽翼追加；在背包或装备栏点击羽翼「镶嵌」可管理六枚凹槽。",
+				"消耗对应档位精羽与材料可制作成品羽毛。",
+				"多余羽毛可在此分解回收灵气，羽翼追加与洗练亦可在此办理。",
 			},
 		},
 	},
@@ -890,7 +865,7 @@ var ChanganNPCDefinitions = []Definition{
 			Speed:   110,
 		},
 		Dialogue: &DialogueConfig{
-			Prompt: "天工铸造师：少侠可将装备交予老夫，提升品质（凡品→良品→上品→精品→仙品）、升阶/降级打造、开启凹槽（最多6个）、镶嵌灵石或进行装备追加（不含羽翼）！",
+			Prompt: "天工铸造师：少侠可将装备交予老夫，办理提品、升级、降级、开孔、镶嵌与追加。",
 			DialogLines: []string{
 				"凡品筑基，五阶提品，千锤百炼方成仙品神兵。",
 				"若装备升阶后超过自身境界等级，可先降级或待突破等级后再穿戴。",

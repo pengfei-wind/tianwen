@@ -122,7 +122,7 @@ func explanationContent(s SessionBridge, subView int) (title string, body string
 		lines := []string{
 			"*9【十三星宿部位与品阶】",
 			"*0武魂每提升 1 级，对应栏位已穿戴装备的属性将额外获得提升。",
-			"*0随着等级提升，武魂将依次显现 *0凡品(白)_*3良品(绿)_*4上品(蓝)_*7精品(紫)_*5仙品(橙) *0五重品阶。",
+			"*0随着等级提升，武魂将依次显现 *0凡品_*3良品_*4上品_*7精品_*5仙品 *0五重品阶。",
 			"*9当前穿戴装备武魂增幅：*3" + FormatStatPairs(bonus),
 		}
 		return "武魂说明", strings.Join(lines, "_")
@@ -228,7 +228,7 @@ func openSlotDetailSubPage(s SessionBridge, st *PanelState, slotIdx int) {
 	var statusLine string
 	if level < MaxLevel {
 		cost := UpgradeCostSilver(level)
-		statusLine = fmt.Sprintf("*9升级消耗：*6%d（优先扣储备金）", cost)
+		statusLine = fmt.Sprintf("*9升级消耗：*6%d", cost)
 	} else {
 		statusLine = "*9状态：*5已臻化境"
 	}

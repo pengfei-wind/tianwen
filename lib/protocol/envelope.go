@@ -140,6 +140,19 @@ func NewLoginFailurePacket() *Packet {
 	return p
 }
 
+// NewFloatingNoticePacket 构造屏幕飘字提示封包（OpChat 频道 2023），在登录界面与游戏内均可弹出提示
+func NewFloatingNoticePacket(message string) *Packet {
+	return NewPacket(OpChat).
+		AddInt(0).
+		AddShort(2023).
+		AddShort(0).
+		AddInt(0).
+		AddString("").
+		AddString("").
+		AddString(message).
+		AddByte(0)
+}
+
 // NewServerListPacket 构造服务器列表封包
 func NewServerListPacket() *Packet {
 	p := NewPacket(OpServerList)

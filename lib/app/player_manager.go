@@ -573,3 +573,46 @@ func (pm *PlayerManager) KickAllWithReason(reason string) int {
 	}
 	return kicked
 }
+
+// ClearAllOnlineTowerEntry 清空当前所有在线角色的当日副本进入记录并立即落盘
+func (pm *PlayerManager) ClearAllOnlineTowerEntry() int {
+	if pm == nil {
+		return 0
+	}
+	cleared := 0
+	for _, sess := range pm.snapshotUniqueSessions() {
+		if sess == nil || sess.closed.Load() {
+			continue
+		}
+		sess.mu.Lock()
+		p := sess.player
+		if p != nil && p.TowerLastEntryAt > 0 {
+			p.ResetTowerEntry()
+			_ = sess.SavePlayer()
+			cleared++
+		}
+		sess.mu.Unlock()
+	}
+	return cleared
+}
+
+// ResetOnlinePlayerTowerEntry 清空指定在线角色的当日副本进入记录并立即落盘
+func (pm *PlayerManager) ResetOnlinePlayerTowerEntry(charID int32) bool {
+	if pm == nil || charID <= 0 {
+		return false
+	}
+	for _, sess := range pm.snapshotUniqueSessions() {
+		if sess == nil || sess.closed.Load() {
+			continue
+		}
+		sess.mu.Lock()
+		if sess.player != nil && sess.player.CharID == charID {
+			sess.player.ResetTowerEntry()
+			_ = sess.SavePlayer()
+			sess.mu.Unlock()
+			return true
+		}
+		sess.mu.Unlock()
+	}
+	return false
+}

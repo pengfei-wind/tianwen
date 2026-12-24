@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"tw_wind/config"
+	"tw_wind/lib/fabao"
 	"tw_wind/lib/fuben"
 	tw_map "tw_wind/lib/map"
 	"tw_wind/lib/npc"
@@ -685,9 +686,11 @@ func BuildNPCDef(floor int32, ent *Entity, avgLevel ...int16) *npc.Definition {
 	isBoss := ent.Kind == MonsterAttackBoss || ent.Kind == MonsterDefenseBoss
 	winExp := int64(800) + int64(floor-1)*250
 	winSilver := int64(2000) + int64(floor-1)*600
+	winCult := int32(100) + int32(floor-1)*40
 	if isBoss {
 		winExp *= 3
 		winSilver *= 3
+		winCult *= 3
 	}
 	return &npc.Definition{
 		ID:       ent.ID,
@@ -701,12 +704,67 @@ func BuildNPCDef(floor int32, ent *Entity, avgLevel ...int16) *npc.Definition {
 			MaxHP: stats.BossHP,
 		},
 		Battle: &npc.BattleConfig{
-			BattleType:    FloorMapName(floor),
-			WinExp:        winExp,
-			WinSilver:     winSilver,
-			DefeatMessage: fmt.Sprintf("成功击败【%s】！", ent.Name),
+			BattleType:     FloorMapName(floor),
+			WinExp:         winExp,
+			WinSilver:      winSilver,
+			WinCultivation: winCult,
+			DefeatMessage:  fmt.Sprintf("成功击败【%s】！", ent.Name),
 		},
 	}
+}
+
+var (
+	bossPolishRollMu sync.RWMutex
+	bossPolishRollFn = func(floor int32) int32 {
+		if floor <= 1 {
+			return 1
+		}
+		return 1 + int32(rand.Intn(int(floor)))
+	}
+)
+
+// SetBossPolishRollForTest 替换妖塔 Boss 法宝打磨石掉落随机源并返回恢复函数（测试用）
+func SetBossPolishRollForTest(fn func(floor int32) int32) func() {
+	bossPolishRollMu.Lock()
+	prev := bossPolishRollFn
+	if fn != nil {
+		bossPolishRollFn = fn
+	} else {
+		bossPolishRollFn = func(floor int32) int32 {
+			if floor <= 1 {
+				return 1
+			}
+			return 1 + int32(rand.Intn(int(floor)))
+		}
+	}
+	bossPolishRollMu.Unlock()
+	return func() {
+		bossPolishRollMu.Lock()
+		bossPolishRollFn = prev
+		bossPolishRollMu.Unlock()
+	}
+}
+
+// RollFloorDrop 返回玲珑妖塔指定层与怪物类型的绑定道具产出
+// 小怪固定产出与层数相等的绑定法宝追加石，Boss 随机产出 1..floor 个绑定法宝打磨石
+func RollFloorDrop(floor int32, kind MonsterKind) (templateID int32, name string, count int32) {
+	if floor < 1 {
+		floor = 1
+	}
+	if kind == MonsterMinion {
+		return fabao.AppendStoneID, "法宝追加石", floor
+	}
+	bossPolishRollMu.RLock()
+	fn := bossPolishRollFn
+	bossPolishRollMu.RUnlock()
+	cnt := fn(floor)
+	if cnt < 1 {
+		cnt = 1
+	}
+	if cnt > floor {
+		cnt = floor
+	}
+	return fabao.PolishStoneID, "法宝打磨石", cnt
 }
 
 func makeMinionSpec(stats FloorStats, unitID int32, npcID int32, pos int16) fuben.EnemySpec {

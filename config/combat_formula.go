@@ -36,6 +36,7 @@ type BattleStats struct {
 	CritResist           float64 // 免爆几率（0.0~1.0）
 	DodgeRate            float64 // 闪避几率（0.0~1.0）
 	DamageBonus          float64 // 附加伤害加成比例
+	IncomingDamageBonus  float64 // 攻方针对当前目标门派的附加增伤比例（如法宝祭宝后门派增伤特效）
 	DefenseBonus         float64 // 附加减伤比例
 	CritDamageBonus      float64 // 暴击伤害倍率加成
 	CritDamageResist     float64 // 暴击伤害回避比例
@@ -46,6 +47,7 @@ type BattleStats struct {
 	ElementAttack        int32   // 对应技能元素的属性攻击力
 	ElementDefense       int32   // 对应技能元素的属性抗性值
 	Penetrate            float64 // 物理或法术穿透比例（0.0~0.8）
+	DefEnhance           float64 // 防御强化或法防强化比例（战斗结算时与攻方穿透加减抵消后作用于防御）
 	MustHit              bool    // 必中：无视目标闪避必定命中
 	MagicCritDamageBonus float64 // 法怒：法术暴击时附加暴击伤害加成比例
 	LowHPDamageReduce    float64 // 逆转：生命值低于 30% 时受到伤害降低比例
@@ -97,6 +99,8 @@ const (
 	MinDamageMultiplier = 0.10
 	// MaxPenetrateRate 防御穿透比例上限
 	MaxPenetrateRate = 0.80
+	// MaxDefEnhanceRate 防御强化与法防强化比例上限（与防御穿透对称封顶）
+	MaxDefEnhanceRate = 0.80
 )
 
 // HitSpec 描述一次统一伤害或治疗结算的参数规格
@@ -400,7 +404,18 @@ func ResolveDamageHit(caster, target BattleStats, spec HitSpec) SkillHitResult {
 		} else if pen > MaxPenetrateRate {
 			pen = MaxPenetrateRate
 		}
-		effDef := def * DefaultDefenseRate * (1.0 - pen)
+		defEnh := target.DefEnhance
+		if defEnh < 0 {
+			defEnh = 0
+		} else if defEnh > MaxDefEnhanceRate {
+			defEnh = MaxDefEnhanceRate
+		}
+		defFactor := 1.0 + defEnh - pen
+		minDefFactor := 1.0 - MaxPenetrateRate
+		if defFactor < minDefFactor {
+			defFactor = minDefFactor
+		}
+		effDef := def * DefaultDefenseRate * defFactor
 		diff := atk - effDef
 		if diff < 0 {
 			diff = 0
@@ -433,8 +448,9 @@ func ResolveDamageHit(caster, target BattleStats, spec HitSpec) SkillHitResult {
 		raw *= EffectiveCritMultiplier(critDmgBonus, target.CritDamageResist)
 	}
 
-	if caster.DamageBonus != 0 {
-		mult := 1.0 + caster.DamageBonus
+	totalDmgBonus := caster.DamageBonus + target.IncomingDamageBonus
+	if totalDmgBonus != 0 {
+		mult := 1.0 + totalDmgBonus
 		if mult < MinDamageMultiplier {
 			mult = MinDamageMultiplier
 		}

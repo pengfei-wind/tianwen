@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"tw_wind/config"
+	"tw_wind/lib/fabao"
 	"tw_wind/lib/pet"
 )
 
@@ -110,9 +111,29 @@ func NormalizeStackTemplateID(templateID int32) int32 {
 	return normalizeStackTemplateID(templateID)
 }
 
-// ApplyFabaoSectModifiers 按门派倾向调整法宝基础属性
-func ApplyFabaoSectModifiers(attacker *config.BattleStats, atkPlayer *Player, defender *config.BattleStats, defPlayer *Player) {
-	applyFabaoSectModifiers(attacker, atkPlayer, defender, defPlayer)
+// ApplyFabaoSectModifiers 在双方已祭出法宝技能的前提下附加法宝洗炼门派增伤与免伤特效
+func ApplyFabaoSectModifiers(attacker *config.BattleStats, atkPlayer *Player, atkFabaoActive bool, defender *config.BattleStats, defPlayer *Player, defFabaoActive bool) {
+	applyFabaoSectModifiers(attacker, atkPlayer, atkFabaoActive, defender, defPlayer, defFabaoActive)
+}
+
+// ApplyFabaoAttackPetModifiers 在攻方已祭出法宝技能的前提下附加对宠物增伤特效
+func ApplyFabaoAttackPetModifiers(defender *config.BattleStats, atkPlayer *Player, atkFabaoActive bool) {
+	applyFabaoAttackPetModifiers(defender, atkPlayer, atkFabaoActive)
+}
+
+// ApplyFabaoDefendPetModifiers 在守方已祭出法宝技能的前提下附加受宠物免伤特效
+func ApplyFabaoDefendPetModifiers(defender *config.BattleStats, defPlayer *Player, defFabaoActive bool) {
+	applyFabaoDefendPetModifiers(defender, defPlayer, defFabaoActive)
+}
+
+// ApplyFabaoRandomAttackModifiers 附加攻方法宝随机特效增伤（对人物/前排/后排）
+func ApplyFabaoRandomAttackModifiers(defender *config.BattleStats, atkPlayer *Player, isMagical, targetIsPlayer, targetIsBackRow bool) {
+	applyFabaoRandomAttackModifiers(defender, atkPlayer, isMagical, targetIsPlayer, targetIsBackRow)
+}
+
+// ApplyFabaoRandomDefendModifiers 附加守方法宝随机特效免伤（受人物/前排/后排攻击）
+func ApplyFabaoRandomDefendModifiers(defender *config.BattleStats, defPlayer *Player, isMagical, attackerIsPlayer, attackerIsBackRow bool) {
+	applyFabaoRandomDefendModifiers(defender, defPlayer, isMagical, attackerIsPlayer, attackerIsBackRow)
 }
 
 // ActivePetLocked 在已持锁上下文中获取当前出战宠物
@@ -224,6 +245,9 @@ func formatItemFallbackForViewer(item *Item, viewerSect int8) string {
 		}
 		if config.IsWingWutongCrystalID(item.TemplateID) {
 			return config.FormatWingWutongCrystalDetailDescription(item.Count)
+		}
+		if fabaoMat, ok := fabao.GetMaterialSpec(item.TemplateID); ok && fabaoMat != nil {
+			return fabao.FormatMaterialDetailDescription(fabaoMat, item.Count)
 		}
 		if craftedSpec, ok := config.GetCraftedFeatherSpec(item.TemplateID); ok && craftedSpec != nil {
 			tier := item.FeatherTier

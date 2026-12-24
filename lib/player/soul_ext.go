@@ -183,7 +183,11 @@ func ApplyWuhunSetBonus(stats *CombatStats, setTier int16) {
 	}
 	v := toWuhunStatVector(*stats)
 	wuhun.ApplySetBonus(&v, setTier)
-	*stats = fromWuhunStatVector(v)
+	stats.PhysAtk = v.PhysAtk
+	stats.MagAtk = v.MagAtk
+	stats.MaxHP = v.MaxHP
+	stats.PhysDef = v.PhysDef
+	stats.MagDef = v.MagDef
 }
 
 // WuhunUpgradeCostSilver 返回武魂升到下一级的银两消耗

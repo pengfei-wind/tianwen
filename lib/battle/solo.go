@@ -991,8 +991,12 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 				} else {
 					primaryTargetID = b.playerUnitID
 					candidates = append(candidates, caster)
-					if logic.Scope == config.SkillScopeAlly && (logic.SelectLowestHPPercent || logic.TargetMode == config.SkillTargetAll) && b.pet != nil && b.pet.HP > 0 {
+					includeAllyPets := logic.Scope == config.SkillScopeAlly && (logic.SelectLowestHPPercent || logic.TargetMode == config.SkillTargetAll || logic.IsDispel)
+					if includeAllyPets && b.pet != nil && b.pet.HP > 0 {
 						candidates = append(candidates, buildPetConfigBattleStats(b.pet, isMagical))
+						if logic.IsDispel && cmd.TargetID == b.pet.ID {
+							primaryTargetID = b.pet.ID
+						}
 					}
 				}
 			} else {
@@ -1004,7 +1008,9 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 					if e.HP <= 0 {
 						continue
 					}
-					candidates = append(candidates, buildEnemyConfigBattleStats(e, isMagical))
+					es := buildEnemyConfigBattleStats(e, isMagical)
+					player.ApplyFabaoRandomAttackModifiers(&es, p, isMagical, false, isBackRowBattlePos(e.Position))
+					candidates = append(candidates, es)
 				}
 			}
 
@@ -1020,6 +1026,7 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 					}
 					hitsExecuted++
 					targetStats := buildEnemyConfigBattleStats(*enemy, isMagical)
+					player.ApplyFabaoRandomAttackModifiers(&targetStats, p, isMagical, false, isBackRowBattlePos(enemy.Position))
 					hit, stepTargetEffect := calcMultiHitStepDamage(logic, hitIdx, caster, targetStats, int32(skillLevel))
 					var stepEffects []BattleEffect
 					if hit.IsDodged {
@@ -1063,7 +1070,15 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 
 			for _, hit := range plan.Hits {
 				if hit.IsHeal {
-					if logic.IsRevive {
+					if logic.Formula.EffectType == config.EffectTypeHealMP {
+						if b.pet != nil && hit.TargetID == b.pet.ID {
+							actual := applyBattleHealToHP(&b.pet.MP, b.pet.MaxMP, hit.Amount)
+							effects = append(effects, manaRestoreBattleEffect(b.pet.ID, actual))
+						} else {
+							actual := applyBattleHealToHP(&p.MP, p.TotalStats.MaxMP, hit.Amount)
+							effects = append(effects, manaRestoreBattleEffect(b.playerUnitID, actual))
+						}
+					} else if logic.IsRevive {
 						if b.pet != nil && hit.TargetID == b.pet.ID {
 							revEff, revived := applySkillReviveOrHealEffects(b.pet.ID, &b.pet.HP, b.pet.MaxHP, &b.pet.Buffs, hit.Amount)
 							effects = append(effects, revEff...)
@@ -1200,6 +1215,7 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 			}
 			applySkillCooldown(&b.cooldowns, logic)
 			recordFabaoSkillCast(&b.fabaoCastCounts, logic)
+			appendFabaoCastGrayEffect(&effects, b.playerUnitID, logic)
 
 			actionTarget := primaryTargetID
 			if len(plan.Hits) > 0 {
@@ -1235,6 +1251,7 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 		isMagical := config.IsMagicSect(p.SectCode)
 		buffed := buildConfigBattleStats(snap, b.playerBuffs, isMagical)
 		enemyStats := buildEnemyConfigBattleStats(*enemy, isMagical)
+		player.ApplyFabaoRandomAttackModifiers(&enemyStats, p, isMagical, false, isBackRowBattlePos(enemy.Position))
 		hit := config.ResolveDamageHit(buffed, enemyStats, config.NormalAttackSpecFor(isMagical))
 		var dmgEff BattleEffect
 		if hit.IsDodged {
@@ -2918,17 +2935,17 @@ func (e *Env) finishBattle(s Session, outcome int8) []*spectateSession {
 	}
 	s.SetSuppressNextBattleMapReload(true)
 
+	var rewardRes pveVictoryRewardResult
+	if outcome == BattleOutcomeVictory && s.Player() != nil {
+		rewardRes = applyPvEVictoryRewards(s.Player(), npcDef, towerHook, 0, false, true)
+		e.sendPvEVictoryRewardBanner(s, rewardRes)
+	}
+
 	_ = s.SendPacket(newBattleFinishPacket(playerUnitID))
 	e.broadcastCombatFlag(playerUnitID, false)
 
-	if outcome == BattleOutcomeVictory && npcDef != nil && npcDef.Battle != nil && s.Player() != nil {
-		if npcDef.Battle.WinExp > 0 {
-			s.Player().AddExp(npcDef.Battle.WinExp)
-		}
-		if npcDef.Battle.WinSilver > 0 {
-			s.Player().AddSilver(npcDef.Battle.WinSilver)
-		}
-		e.grantTrialFireEssenceDrop(s, npcDef)
+	if outcome == BattleOutcomeVictory {
+		e.sendPvEVictoryDropSyncs(s, rewardRes)
 	}
 	var autoRestore player.PostBattleAutoRestoreResult
 	if s.Player() != nil {

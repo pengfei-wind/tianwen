@@ -271,6 +271,38 @@ func (m *AccountManager) IssueTicket(accountID int64, username string) (int32, e
 	return 0, errors.New("生成登录票据碰撞异常")
 }
 
+var (
+	maintenanceCheckerMu sync.RWMutex
+	maintenanceChecker   func() (enabled bool, message string)
+)
+
+// SetMaintenanceChecker 注册登录维护状态检查回调（由 app 层注入）
+func SetMaintenanceChecker(fn func() (enabled bool, message string)) {
+	maintenanceCheckerMu.Lock()
+	maintenanceChecker = fn
+	maintenanceCheckerMu.Unlock()
+}
+
+func checkMaintenance() (bool, string) {
+	maintenanceCheckerMu.RLock()
+	fn := maintenanceChecker
+	maintenanceCheckerMu.RUnlock()
+	if fn == nil {
+		return false, ""
+	}
+	return fn()
+}
+
+// ClearTickets 清除当前所有待消费的登录票据（开启维护时调用）
+func (m *AccountManager) ClearTickets() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	clear(m.tickets)
+	m.mu.Unlock()
+}
+
 // VerifyTicket 校验并消费一次性连接票据
 func (m *AccountManager) VerifyTicket(ticket int32) (*Account, bool) {
 	m.mu.Lock()
@@ -396,6 +428,15 @@ func HandleLogin(w http.ResponseWriter, r *http.Request) {
 
 	if request == nil || (request.OpCode != protocol.OpClientLogin && request.OpCode != protocol.OpQueryLogin) {
 		_ = protocol.WriteHTTPResponse(w, envelope.Session, envelope.Counter, protocol.NewServerListPacket())
+		return
+	}
+
+	if inMaint, maintMsg := checkMaintenance(); inMaint {
+		if strings.TrimSpace(maintMsg) == "" {
+			maintMsg = "服务器正在维护中，请稍后再试。"
+		}
+		log.Printf("[HTTP 5911] 维护模式拦截登录请求")
+		_ = protocol.WriteHTTPResponse(w, envelope.Session, envelope.Counter, protocol.NewFloatingNoticePacket(maintMsg), protocol.NewLoginFailurePacket())
 		return
 	}
 

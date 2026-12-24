@@ -360,10 +360,11 @@ type Player struct {
 	AutoHeal        AutoHealConfig
 	AutoBattle      bool
 	Config          ClientGameConfig
-	PK              PKSystem
-	Team            TeamInfo
-	Social          SocialInfo
-	VipPrivilege    VipPrivilegeState `json:"vip_privilege,omitempty"`
+	PK               PKSystem
+	Team             TeamInfo
+	Social           SocialInfo
+	VipPrivilege     VipPrivilegeState `json:"vip_privilege,omitempty"`
+	TowerLastEntryAt int64             `json:"tower_last_entry_at,omitempty"`
 
 	State BattleState `json:"-"`
 
@@ -746,11 +747,6 @@ func (p *Player) computeTotalStatsLocked() CombatStats {
 	if total.MaxMPPercent > 0 {
 		total.MaxMP += int32(math.Round(float64(total.MaxMP) * float64(total.MaxMPPercent) / 10000.0))
 	}
-	if total.DefenseEnhance > 0 {
-		rate := float64(total.DefenseEnhance) / 10000.0
-		total.PhysDef += int32(math.Round(float64(total.PhysDef) * rate))
-		total.MagDef += int32(math.Round(float64(total.MagDef) * rate))
-	}
 
 	if p.Equipment != nil {
 		total.Add(ComputeEquipmentSetBonus(p.Equipment))
@@ -793,24 +789,45 @@ func (p *Player) FormatAttributeTabStrings() []string {
 		fmt.Sprintf("命中：%d", stats.Hit),
 		fmt.Sprintf("闪躲：%d", stats.Dodge),
 	}
-	appendNonZeroPct := func(label string, val int16) {
-		if val <= 0 {
-			return
-		}
-		tab1Parts = append(tab1Parts, fmt.Sprintf("%s：%.1f%%", label, float64(val)/100.0))
-	}
-	appendNonZeroPct("物暴几率", stats.PhysCrit)
-	appendNonZeroPct("法暴几率", stats.MagCrit)
+
+	critDmgBonusBP := int16(0)
 	if stats.CritDamage > BaseCritDamageBP {
-		appendNonZeroPct("暴击加强", stats.CritDamage-BaseCritDamageBP)
+		critDmgBonusBP = stats.CritDamage - BaseCritDamageBP
 	}
-	appendNonZeroPct("暴伤回避", stats.CritDamageResist)
-	appendNonZeroPct("攻击强化", stats.PhysDamageBonus)
-	appendNonZeroPct("法攻强化", stats.MagDamageBonus)
-	appendNonZeroPct("防御强化", stats.PhysDamageReduce)
-	appendNonZeroPct("法防强化", stats.MagDamageReduce)
-	appendNonZeroPct("物暴回避", stats.PhysCritResist)
-	appendNonZeroPct("法暴回避", stats.MagCritResist)
+
+	// 攻防扩展与法宝属性按固定槽位顺序展示，存在（>0）则显示，否则隐藏
+	optionalPctSlots := []struct {
+		label string
+		valBP int32
+	}{
+		{label: "物暴几率", valBP: int32(stats.PhysCrit)},
+		{label: "法暴几率", valBP: int32(stats.MagCrit)},
+		{label: "物暴加强", valBP: int32(critDmgBonusBP)},
+		{label: "法暴加强", valBP: int32(critDmgBonusBP)},
+		{label: "物暴回避", valBP: int32(stats.PhysCritResist)},
+		{label: "法暴回避", valBP: int32(stats.MagCritResist)},
+		{label: "暴伤回避", valBP: int32(stats.CritDamageResist)},
+		{label: "攻击强化", valBP: int32(stats.PhysDamageBonus)},
+		{label: "法攻强化", valBP: int32(stats.MagDamageBonus)},
+		{label: "防御强化", valBP: int32(stats.DefenseEnhance)},
+		{label: "法防强化", valBP: int32(stats.MagDefEnhance)},
+		{label: "物理免伤", valBP: int32(stats.PhysDamageReduce)},
+		{label: "法术免伤", valBP: int32(stats.MagDamageReduce)},
+		{label: "防御忽视", valBP: int32(stats.PhysPenetrate)},
+		{label: "法防忽视", valBP: int32(stats.MagPenetrate)},
+	}
+	shownOptional := 0
+	for _, slot := range optionalPctSlots {
+		if slot.valBP <= 0 {
+			continue
+		}
+		// 闪躲后前 3 条紧挨展示，第 4 条起每条前插入一行空白行，与客户端布局一致
+		if shownOptional >= 3 {
+			tab1Parts = append(tab1Parts, " ")
+		}
+		tab1Parts = append(tab1Parts, fmt.Sprintf("%s：%.1f%%", slot.label, float64(slot.valBP)/100.0))
+		shownOptional++
+	}
 	tab1 := strings.Join(tab1Parts, "_")
 
 	tab2 := fmt.Sprintf("2*0雷暴几率：%d%%_风暴几率：%d%%_火暴几率：%d%%_水暴几率：%d%%_土暴几率：%d%%",
@@ -889,6 +906,18 @@ func (p *Player) AddSilver(amount int64) {
 		return
 	}
 	p.Wealth.SilverCoins = addInt64Saturated(p.Wealth.SilverCoins, amount)
+}
+
+// AddCultivation 增加角色修为值（带上限保护）
+func (p *Player) AddCultivation(amount int32) {
+	if p == nil || amount <= 0 {
+		return
+	}
+	if int64(p.Wealth.Cultivation)+int64(amount) > math.MaxInt32 {
+		p.Wealth.Cultivation = math.MaxInt32
+		return
+	}
+	p.Wealth.Cultivation += amount
 }
 
 func (p *Player) DeductSilver(amount int64) bool {

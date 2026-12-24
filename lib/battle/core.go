@@ -10,6 +10,8 @@ import (
 
 	"tw_wind/config"
 	"tw_wind/lib/fabao"
+	"tw_wind/lib/fuben"
+	"tw_wind/lib/fuben/tower"
 	"tw_wind/lib/npc"
 	"tw_wind/lib/pet"
 	"tw_wind/lib/player"
@@ -41,8 +43,9 @@ const (
 	battleEffectCurrentHP int32 = 22
 	battleEffectCurrentMP int32 = 31
 	battleEffectMaxMP     int32 = 32
-	battleEffectCurrentSP int32 = 33
-	battleEffectStatus    int32 = 50
+	battleEffectCurrentSP     int32 = 33
+	battleEffectSkillCooldown int32 = 37
+	battleEffectStatus        int32 = 50
 
 	battleSubCmdReset     int8 = 0
 	battleSubCmdEnterTurn int8 = 1
@@ -329,6 +332,11 @@ func resolvePlayerAndPetBattlePositions(p *player.Player, slot int16) (playerPos
 	return slot, slot + 5
 }
 
+// isBackRowBattlePos 判断战斗站位编号是否位于后排（1..5 为后排，6..10 为前排）
+func isBackRowBattlePos(pos int16) bool {
+	return pos > 0 && pos <= 5
+}
+
 // newBattlePetCombatantFromPlayer 从玩家当前出战宠物构造参战实体，无出战宠物返回 nil
 func newBattlePetCombatantFromPlayer(p *player.Player, camp, ownerSlot int16, fullHP bool) *battlePetCombatant {
 	if p == nil {
@@ -414,6 +422,8 @@ func buildPetConfigBattleStats(pet *battlePetCombatant, isMagical bool) config.B
 		MagFlatDamage:    pet.Stats.MagFlatDamage,
 		PhysPenetrate:    pet.Stats.PhysPenetrate,
 		MagPenetrate:     pet.Stats.MagPenetrate,
+		DefenseEnhance:   pet.Stats.DefenseEnhance,
+		MagDefEnhance:    pet.Stats.MagDefEnhance,
 		LightningCrit:    pet.Stats.LightningCrit,
 		WindCrit:         pet.Stats.WindCrit,
 		FireCrit:         pet.Stats.FireCrit,
@@ -637,6 +647,8 @@ type battleCombatantStats struct {
 	MagFlatDamage    int32
 	PhysPenetrate    int16
 	MagPenetrate     int16
+	DefenseEnhance   int16
+	MagDefEnhance    int16
 	LightningCrit    int8
 	WindCrit         int8
 	FireCrit         int8
@@ -687,6 +699,8 @@ func capturePlayerCombatantStats(p *player.Player, unitID int32) battleCombatant
 		MagFlatDamage:    p.TotalStats.MagFlatDamage,
 		PhysPenetrate:    p.TotalStats.PhysPenetrate,
 		MagPenetrate:     p.TotalStats.MagPenetrate,
+		DefenseEnhance:   p.TotalStats.DefenseEnhance,
+		MagDefEnhance:    p.TotalStats.MagDefEnhance,
 		LightningCrit:    p.TotalStats.LightningCrit,
 		WindCrit:         p.TotalStats.WindCrit,
 		FireCrit:         p.TotalStats.FireCrit,
@@ -783,12 +797,14 @@ func populateBattleEnhanceAndCritResist(dst *config.BattleStats, stats player.Co
 		dst.EnhanceBonus = float64(stats.MagDamageBonus+stats.DamageBonus) / 10000.0
 		dst.EnhanceReduction = float64(stats.MagDamageReduce+stats.DamageReduce) / 10000.0
 		dst.Penetrate = float64(stats.MagPenetrate) / 10000.0
+		dst.DefEnhance = float64(stats.MagDefEnhance) / 10000.0
 		return
 	}
 	dst.CritResist = float64(stats.PhysCritResist) / 10000.0
 	dst.EnhanceBonus = float64(stats.PhysDamageBonus+stats.DamageBonus) / 10000.0
 	dst.EnhanceReduction = float64(stats.PhysDamageReduce+stats.DamageReduce) / 10000.0
 	dst.Penetrate = float64(stats.PhysPenetrate) / 10000.0
+	dst.DefEnhance = float64(stats.DefenseEnhance) / 10000.0
 }
 
 // buildConfigBattleStats 合成单位数值与持续状态为 BattleStats
@@ -830,6 +846,8 @@ func buildConfigBattleStats(snap battleCombatantStats, buffs []ActiveBuff, isMag
 		MagDamageReduce:  snap.MagDamageReduce,
 		PhysPenetrate:    snap.PhysPenetrate,
 		MagPenetrate:     snap.MagPenetrate,
+		DefenseEnhance:   snap.DefenseEnhance,
+		MagDefEnhance:    snap.MagDefEnhance,
 	}, isMagical)
 	return applyBuffsToCombatStats(buffs, base, isMagical)
 }
@@ -1970,6 +1988,32 @@ func recordFabaoSkillCast(usedCounts *map[int32]int32, logic *config.SkillLogic)
 	fabao.RecordCast(usedCounts, logic.ClientID)
 }
 
+// appendFabaoCastGrayEffect 释放法宝特技后向客户端下发冷却置灰效果（EffectType 37），使该技能在本场战斗内灰掉不可再选
+func appendFabaoCastGrayEffect(effects *[]BattleEffect, casterID int32, logic *config.SkillLogic) {
+	if effects == nil || logic == nil || !fabao.IsSkillID(logic.ClientID) {
+		return
+	}
+	*effects = append(*effects, BattleEffect{
+		EntityID:   casterID,
+		Display:    0,
+		Code:       logic.ClientID * 1000,
+		EffectType: battleEffectSkillCooldown,
+		Delta:      99,
+		Text:       "",
+		Trailing:   0,
+	})
+}
+
+// hasCastFabaoSkill 判断战斗单位本场战斗是否已释放过法宝技能（释放后法宝门派增伤/免伤特效才生效）
+func hasCastFabaoSkill(usedCounts map[int32]int32) bool {
+	for _, cnt := range usedCounts {
+		if cnt > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func newSystemNoticePacket(msg string) *protocol.Packet {
 	return protocol.NewPacket(protocol.OpSystemNotice).
 		AddInt(0).
@@ -2165,6 +2209,33 @@ func newBattleFinishPacket(playerID int32) *protocol.Packet {
 		AddInt(0).
 		AddInt(0).
 		AddInt(0)
+}
+
+func clampBattleRewardInt32(v int64) int32 {
+	if v <= 0 {
+		return 0
+	}
+	if v > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	return int32(v)
+}
+
+// newBattleRewardPacket 构造客户端原版战后顶部奖励横幅封包（OpCode 1049，子命令 3）
+// 该封包须在 OpBattleFinish 之前下发，退出战斗后由客户端自动弹出顶部横幅
+func newBattleRewardPacket(exp, petExp, mountExp, silver, cultivation, popularity int32, dropText string) *protocol.Packet {
+	return protocol.NewPacket(protocol.OpBattleReward).
+		AddByte(3).
+		AddInt(exp).
+		AddInt(petExp).
+		AddInt(mountExp).
+		AddInt(silver).
+		AddInt(cultivation).
+		AddInt(popularity).
+		AddString(dropText).
+		AddByte(0).
+		AddString("").
+		AddString("")
 }
 
 func newBattleSpectateEnterPacket(spectatorID int32, campID int16) *protocol.Packet {
@@ -2566,23 +2637,152 @@ func (st battleAutoSkillState) applyConfiguredSkill(s Session, cmd *BattleComman
 	}
 }
 
-// sendPvEBattleOutcomeNotices 下发 PvE 战后胜负提示与经验银两通知
+// battleDropEntry 描述战后横幅展示的单项道具掉落
+type battleDropEntry struct {
+	name  string
+	count int32
+}
+
+// pveVictoryRewardResult 汇总单名参战者 PvE 胜利后的数值收益与道具掉落
+type pveVictoryRewardResult struct {
+	exp         int64
+	silver      int64
+	cultivation int32
+	drops       []battleDropEntry
+	itemSyncs   []player.ConsumableSlotSync
+	fullNotices []string
+}
+
+func formatBattleDropBannerText(drops []battleDropEntry) string {
+	if len(drops) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(drops))
+	for _, d := range drops {
+		if d.name == "" || d.count <= 0 {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s×%d", d.name, d.count))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "*4获得：" + strings.Join(parts, " ")
+}
+
+func (r pveVictoryRewardResult) hasBannerContent() bool {
+	return r.exp > 0 || r.silver > 0 || r.cultivation > 0 || len(r.drops) > 0
+}
+
+func applyPvEVictoryRewards(
+	p *player.Player,
+	npcDef *npc.Definition,
+	towerHook *fuben.BattleHook,
+	sharedFireTier int8,
+	hasSharedFireDrop bool,
+	rollFirePerPlayer bool,
+) pveVictoryRewardResult {
+	var out pveVictoryRewardResult
+	if p == nil {
+		return out
+	}
+	if npcDef != nil && npcDef.Battle != nil {
+		if npcDef.Battle.WinExp > 0 {
+			p.AddExp(npcDef.Battle.WinExp)
+			out.exp = npcDef.Battle.WinExp
+		}
+		if npcDef.Battle.WinSilver > 0 {
+			p.AddSilver(npcDef.Battle.WinSilver)
+			out.silver = npcDef.Battle.WinSilver
+		}
+		if npcDef.Battle.WinCultivation > 0 {
+			p.AddCultivation(npcDef.Battle.WinCultivation)
+			out.cultivation = npcDef.Battle.WinCultivation
+		}
+	}
+
+	if rollFirePerPlayer {
+		if res, ok := applyTrialFireEssenceDrop(p, npcDef); ok {
+			if res.full {
+				if res.notice != "" {
+					out.fullNotices = append(out.fullNotices, res.notice)
+				}
+			} else {
+				out.itemSyncs = append(out.itemSyncs, res.syncs...)
+				if res.itemName != "" {
+					out.drops = append(out.drops, battleDropEntry{name: res.itemName, count: 1})
+				}
+			}
+		}
+	} else if hasSharedFireDrop {
+		if res, ok := grantTrialFireEssenceTier(p, sharedFireTier); ok {
+			if res.full {
+				if res.notice != "" {
+					out.fullNotices = append(out.fullNotices, res.notice)
+				}
+			} else {
+				out.itemSyncs = append(out.itemSyncs, res.syncs...)
+				if res.itemName != "" {
+					out.drops = append(out.drops, battleDropEntry{name: res.itemName, count: 1})
+				}
+			}
+		}
+	}
+
+	if towerHook != nil && towerHook.FubenID == tower.FubenID {
+		tplID, itemName, count := tower.RollFloorDrop(towerHook.Floor, tower.MonsterKind(towerHook.Kind))
+		if tplID != 0 && count > 0 {
+			syncs, err := p.AddBagStackWithBind(tplID, itemName, count, true)
+			if err != nil {
+				out.fullNotices = append(out.fullNotices, fmt.Sprintf("随身背包已满，未能获得【%s】×%d，请及时清理。", itemName, count))
+			} else {
+				out.itemSyncs = append(out.itemSyncs, syncs...)
+				out.drops = append(out.drops, battleDropEntry{name: itemName, count: count})
+			}
+		}
+	}
+	return out
+}
+
+func (e *Env) sendPvEVictoryRewardBanner(s Session, res pveVictoryRewardResult) {
+	if s == nil || !res.hasBannerContent() {
+		return
+	}
+	pkt := newBattleRewardPacket(
+		clampBattleRewardInt32(res.exp),
+		0,
+		0,
+		clampBattleRewardInt32(res.silver),
+		res.cultivation,
+		0,
+		formatBattleDropBannerText(res.drops),
+	)
+	_ = s.SendPacket(pkt)
+}
+
+func (e *Env) sendPvEVictoryDropSyncs(s Session, res pveVictoryRewardResult) {
+	if s == nil {
+		return
+	}
+	for _, entry := range res.itemSyncs {
+		if entry.Item != nil {
+			s.SendItemSync(entry.Item, 0, entry.GridSlot)
+		}
+	}
+	for _, notice := range res.fullNotices {
+		if notice != "" {
+			s.SendSystemNotice(notice)
+			s.SendFloatingNotice(notice)
+		}
+	}
+}
+
+// sendPvEBattleOutcomeNotices 下发 PvE 战后经验银两同步与失利/撤退提示
 func (e *Env) sendPvEBattleOutcomeNotices(s Session, outcome int8, enemyName string, npcDef *npc.Definition) {
 	switch outcome {
 	case BattleOutcomeVictory:
-		if npcDef != nil && npcDef.Battle != nil {
-			battleCfg := npcDef.Battle
-			s.SyncExperience()
-			s.SyncWealth()
-			s.SendSystemNotice(fmt.Sprintf("试炼大捷！战胜【%s】，获得修为经验 %d 点，银两 %d 两！",
-				enemyName, battleCfg.WinExp, battleCfg.WinSilver))
-			if battleCfg.DefeatMessage != "" {
-				s.SendSystemNotice(battleCfg.DefeatMessage)
-			}
-		} else {
-			s.SyncWealth()
-			s.SendSystemNotice(fmt.Sprintf("战斗胜利：成功击败【%s】！", enemyName))
-		}
+		s.SyncExperience()
+		s.SyncWealth()
 	case BattleOutcomeDefeat:
 		s.SyncWealth()
 		s.SendSystemNotice(fmt.Sprintf("战斗失利：不敌【%s】，已为你保住一缕元气。", enemyName))
@@ -2646,9 +2846,10 @@ func rollTrialFireEssenceDrop() (int8, bool) {
 }
 
 type trialFireEssenceDropResult struct {
-	syncs  []player.ConsumableSlotSync
-	notice string
-	full   bool
+	syncs    []player.ConsumableSlotSync
+	itemName string
+	notice   string
+	full     bool
 }
 
 func grantTrialFireEssenceTier(p *player.Player, tier int8) (trialFireEssenceDropResult, bool) {
@@ -2662,13 +2863,15 @@ func grantTrialFireEssenceTier(p *player.Player, tier int8) (trialFireEssenceDro
 	syncs, err := p.AddMaterialStack(tpl.TemplateID, tpl.Name, 1, false)
 	if err != nil {
 		return trialFireEssenceDropResult{
-			notice: fmt.Sprintf("试炼掉落【%s】，但材料背包已满，请及时清理。", tpl.Name),
-			full:   true,
+			itemName: tpl.Name,
+			notice:   fmt.Sprintf("试炼掉落【%s】，但材料背包已满，请及时清理。", tpl.Name),
+			full:     true,
 		}, true
 	}
 	return trialFireEssenceDropResult{
-		syncs:  syncs,
-		notice: fmt.Sprintf("试炼掉落：获得【%s】x1（已存入材料背包）！", tpl.Name),
+		syncs:    syncs,
+		itemName: tpl.Name,
+		notice:   fmt.Sprintf("试炼掉落：获得【%s】x1（已存入材料背包）！", tpl.Name),
 	}, true
 }
 
@@ -2681,33 +2884,6 @@ func applyTrialFireEssenceDrop(p *player.Player, npcDef *npc.Definition) (trialF
 		return trialFireEssenceDropResult{}, false
 	}
 	return grantTrialFireEssenceTier(p, tier)
-}
-
-func (e *Env) sendTrialFireEssenceDropResult(s Session, res trialFireEssenceDropResult) {
-	if s == nil {
-		return
-	}
-	for _, entry := range res.syncs {
-		if entry.Item != nil {
-			s.SendItemSync(entry.Item, 0, entry.GridSlot)
-		}
-	}
-	if res.notice != "" {
-		s.SendSystemNotice(res.notice)
-		s.SendFloatingNotice(res.notice)
-	}
-}
-
-// grantTrialFireEssenceDrop 判定试炼火精掉落并下发材料同步与提示
-func (e *Env) grantTrialFireEssenceDrop(s Session, npcDef *npc.Definition) {
-	if s == nil || s.Player() == nil {
-		return
-	}
-	res, dropped := applyTrialFireEssenceDrop(s.Player(), npcDef)
-	if !dropped {
-		return
-	}
-	e.sendTrialFireEssenceDropResult(s, res)
 }
 
 var (

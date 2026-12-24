@@ -371,8 +371,24 @@ func FormatFabaoSummaryLine(item *Item) string {
 	return player.FormatFabaoSummaryLine(item)
 }
 
-func applyFabaoSectModifiers(attacker *config.BattleStats, atkPlayer *Player, defender *config.BattleStats, defPlayer *Player) {
-	player.ApplyFabaoSectModifiers(attacker, atkPlayer, defender, defPlayer)
+func applyFabaoSectModifiers(attacker *config.BattleStats, atkPlayer *Player, atkFabaoActive bool, defender *config.BattleStats, defPlayer *Player, defFabaoActive bool) {
+	player.ApplyFabaoSectModifiers(attacker, atkPlayer, atkFabaoActive, defender, defPlayer, defFabaoActive)
+}
+
+func ApplyFabaoAttackPetModifiers(defender *config.BattleStats, atkPlayer *Player, atkFabaoActive bool) {
+	player.ApplyFabaoAttackPetModifiers(defender, atkPlayer, atkFabaoActive)
+}
+
+func ApplyFabaoDefendPetModifiers(defender *config.BattleStats, defPlayer *Player, defFabaoActive bool) {
+	player.ApplyFabaoDefendPetModifiers(defender, defPlayer, defFabaoActive)
+}
+
+func ApplyFabaoRandomAttackModifiers(defender *config.BattleStats, atkPlayer *Player, isMagical, targetIsPlayer, targetIsBackRow bool) {
+	player.ApplyFabaoRandomAttackModifiers(defender, atkPlayer, isMagical, targetIsPlayer, targetIsBackRow)
+}
+
+func ApplyFabaoRandomDefendModifiers(defender *config.BattleStats, defPlayer *Player, isMagical, attackerIsPlayer, attackerIsBackRow bool) {
+	player.ApplyFabaoRandomDefendModifiers(defender, defPlayer, isMagical, attackerIsPlayer, attackerIsBackRow)
 }
 
 func EquipSlotName(slot EquipSlot) string {

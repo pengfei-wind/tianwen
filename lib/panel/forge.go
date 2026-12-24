@@ -445,6 +445,12 @@ func (e *Env[S]) handleForgeBagCellClick(s S, pkt *protocol.Packet, extra int32)
 
 	s.ClearSilverFallbackConfirm()
 	if selected.Type == player.ItemTypeEquip || selected.Slot != player.EquipSlotNone {
+		selected.SyncMetaFromTemplate()
+		if selected.IsFabao() {
+			s.SendNotice("法宝请前往法宝大师处进行升级与升品")
+			e.refreshForgeStateInPlace(s)
+			return
+		}
 		s.PanelState().ForgeUI.targetID = selected.InstanceID
 		e.refreshForgeStateInPlace(s)
 		return
@@ -561,6 +567,11 @@ func (e *Env[S]) forgeUpgradeQuality(s S, instanceID int64) {
 	}
 
 	item.SyncMetaFromTemplate()
+	if item.IsFabao() {
+		s.SendNotice("法宝无法在此提品，请前往法宝大师处进行法宝升品")
+		e.refreshForgeStateInPlace(s)
+		return
+	}
 	if item.HasSpecialEffect(config.EquipEffectWuJiBie) {
 		s.SendNotice("无级别装备不可提升品质")
 		e.refreshForgeStateInPlace(s)
@@ -615,6 +626,11 @@ func (e *Env[S]) forgeUpgradeLevelTier(s S, instanceID int64) {
 	}
 
 	item.SyncMetaFromTemplate()
+	if item.IsFabao() {
+		s.SendNotice("法宝无法在此升级，请前往法宝大师处进行法宝升级")
+		e.refreshForgeStateInPlace(s)
+		return
+	}
 	if item.HasSpecialEffect(config.EquipEffectWuJiBie) {
 		s.SendNotice("无级别装备不可升级")
 		e.refreshForgeStateInPlace(s)
@@ -729,6 +745,11 @@ func (e *Env[S]) forgeDowngradeLevelTier(s S, instanceID int64) {
 	}
 
 	item.SyncMetaFromTemplate()
+	if item.IsFabao() {
+		s.SendNotice("法宝不支持装备降级")
+		e.refreshForgeStateInPlace(s)
+		return
+	}
 	if item.HasSpecialEffect(config.EquipEffectWuJiBie) {
 		s.SendNotice("无级别装备不可降级")
 		e.refreshForgeStateInPlace(s)
@@ -905,6 +926,11 @@ func (e *Env[S]) forgeOpenSocket(s S, instanceID int64) {
 	}
 
 	item.SyncMetaFromTemplate()
+	if item.IsFabao() {
+		s.SendNotice("法宝开孔请前往法宝大师处操作")
+		e.refreshForgeStateInPlace(s)
+		return
+	}
 	if item.IsWing() {
 		s.SendNotice(fmt.Sprintf("羽翼默认自带 %d 个羽毛凹槽，无需开孔", config.MaxEquipmentSockets))
 		e.refreshForgeStateInPlace(s)
@@ -1210,7 +1236,7 @@ func (e *Env[S]) handleForgeFuseBagCellClick(s S, pkt *protocol.Packet, extra in
 		e.refreshForgeFuseInPlace(s)
 		return
 	}
-	if selected.IsWing() || selected.Slot == player.EquipSlotTalisman {
+	if selected.IsWing() || selected.IsFabao() || selected.Slot == player.EquipSlotTalisman {
 		s.SendNotice("羽翼与法宝暂不支持装备融合")
 		e.refreshForgeFuseInPlace(s)
 		return
@@ -1326,7 +1352,7 @@ func (e *Env[S]) forgeFuseEquipment(s S, mainID, sacID int64) {
 		e.refreshForgeFuseInPlace(s)
 		return
 	}
-	if mainItem.IsWing() || mainItem.Slot == player.EquipSlotTalisman || sacItem.IsWing() || sacItem.Slot == player.EquipSlotTalisman {
+	if mainItem.IsWing() || mainItem.IsFabao() || mainItem.Slot == player.EquipSlotTalisman || sacItem.IsWing() || sacItem.IsFabao() || sacItem.Slot == player.EquipSlotTalisman {
 		s.SendNotice("羽翼与法宝暂不支持装备融合")
 		e.refreshForgeFuseInPlace(s)
 		return

@@ -98,6 +98,7 @@ type SessionBridge interface {
 	UnlockSession()
 	IsClosed() bool
 	IsInWorld() bool
+	InBattle() bool
 	Player() *player.Player
 	NPCSession() npc.SessionBridge
 	EffectiveVipLevel() int8
@@ -120,6 +121,7 @@ type SessionBridge interface {
 	BuildItemSyncPacket(subCmd int8, item *player.Item, slotTag int8, gridSlot int16, priceOverride int32, useReserve *bool) *protocol.Packet
 	SendInventoryRemove(instanceID int64)
 	SyncCurrencyOnly()
+	SyncWealth()
 	SavePlayer() error
 }
 

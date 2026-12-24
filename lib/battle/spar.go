@@ -1693,6 +1693,12 @@ func (sb *SparBattle) normalizeFighterCommandLocked(actor *sparFighter, sub *bat
 			}
 			return
 		} else {
+			if sub.logic.IsDispel && sub.cmd.TargetID > 0 {
+				if pOwner, tPet := sb.findPetByUnitIDLocked(sub.cmd.TargetID); pOwner != nil && pOwner.camp == actor.camp && tPet != nil && tPet.HP > 0 {
+					sub.cmd.TargetID = tPet.ID
+					return
+				}
+			}
 			ally := sb.firstLivingAllyOrSelfLocked(actor, sub.cmd.TargetID)
 			sub.cmd.TargetID = ally.unitID
 			return
@@ -2827,6 +2833,8 @@ func (sb *SparBattle) executeSparPetNormalAttackLocked(out *[]battleOutboundPack
 	attacker := buildPetConfigBattleStats(pet, false)
 	if target != nil {
 		defender := target.toCombatStats(false)
+		player.ApplyFabaoDefendPetModifiers(&defender, target.player, hasCastFabaoSkill(target.fabaoCastCounts))
+		player.ApplyFabaoRandomDefendModifiers(&defender, target.player, false, false, isBackRowBattlePos(pet.Position))
 		hit := config.ResolveDamageHit(attacker, defender, config.NormalAttackSpec())
 		var effects []BattleEffect
 		actType, attEff := battleActionNormal, int32(0)
@@ -3022,9 +3030,14 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 				primaryPet = nil
 				primaryID = primaryTarget.unitID
 				candidates = append(candidates, caster)
-				includeAllyPets := logic.SelectLowestHPPercent || logic.TargetMode == config.SkillTargetAll
+				includeAllyPets := logic.SelectLowestHPPercent || logic.TargetMode == config.SkillTargetAll || logic.IsDispel
 				if includeAllyPets && sb.canActPet(actor) {
 					candidates = append(candidates, buildPetConfigBattleStats(actor.pet, isMagical))
+					if logic.IsDispel && sub.cmd.TargetID == actor.pet.ID {
+						primaryTarget = nil
+						primaryPet = actor.pet
+						primaryID = actor.pet.ID
+					}
 				}
 				for _, f := range sb.fighters {
 					if f != nil && f.camp == actor.camp && f.unitID != actor.unitID && sb.canActFighter(f) {
@@ -3032,6 +3045,11 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 					}
 					if includeAllyPets && f != nil && f.camp == actor.camp && f.unitID != actor.unitID && sb.canActPet(f) {
 						candidates = append(candidates, buildPetConfigBattleStats(f.pet, isMagical))
+						if logic.IsDispel && sub.cmd.TargetID == f.pet.ID {
+							primaryTarget = nil
+							primaryPet = f.pet
+							primaryID = f.pet.ID
+						}
 					}
 				}
 			}
@@ -3049,11 +3067,19 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 				if f != nil && f.camp != actor.camp && sb.canActFighter(f) {
 					cs := f.toCombatStats(isMagical)
 					applySkillElementResistToTarget(&cs, f.baseStats, logic.Element)
+					player.ApplyFabaoSectModifiers(
+						&caster, actor.player, hasCastFabaoSkill(actor.fabaoCastCounts),
+						&cs, f.player, hasCastFabaoSkill(f.fabaoCastCounts),
+					)
+					player.ApplyFabaoRandomAttackModifiers(&cs, actor.player, isMagical, true, isBackRowBattlePos(f.position))
+					player.ApplyFabaoRandomDefendModifiers(&cs, f.player, isMagical, true, isBackRowBattlePos(actor.position))
 					candidates = append(candidates, cs)
 				}
 				if f != nil && f.camp != actor.camp && sb.canActPet(f) {
 					ps := buildPetConfigBattleStats(f.pet, isMagical)
 					applySkillElementResistToTarget(&ps, petCombatantStatsSnap(f.pet), logic.Element)
+					player.ApplyFabaoAttackPetModifiers(&ps, actor.player, hasCastFabaoSkill(actor.fabaoCastCounts))
+					player.ApplyFabaoRandomAttackModifiers(&ps, actor.player, isMagical, false, isBackRowBattlePos(f.pet.Position))
 					candidates = append(candidates, ps)
 				}
 			}
@@ -3080,6 +3106,12 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 				curDefending = primaryTarget.defending
 				curCamp = primaryTarget.camp
 				defender = primaryTarget.toCombatStats(isMagical)
+				player.ApplyFabaoSectModifiers(
+					&caster, actor.player, hasCastFabaoSkill(actor.fabaoCastCounts),
+					&defender, primaryTarget.player, hasCastFabaoSkill(primaryTarget.fabaoCastCounts),
+				)
+				player.ApplyFabaoRandomAttackModifiers(&defender, actor.player, isMagical, true, isBackRowBattlePos(primaryTarget.position))
+				player.ApplyFabaoRandomDefendModifiers(&defender, primaryTarget.player, isMagical, true, isBackRowBattlePos(actor.position))
 			} else if primaryPet != nil {
 				if primaryPet.HP <= 0 {
 					break
@@ -3088,6 +3120,8 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 				curDefending = primaryPet.defending
 				curCamp = primaryPet.Camp
 				defender = buildPetConfigBattleStats(primaryPet, isMagical)
+				player.ApplyFabaoAttackPetModifiers(&defender, actor.player, hasCastFabaoSkill(actor.fabaoCastCounts))
+				player.ApplyFabaoRandomAttackModifiers(&defender, actor.player, isMagical, false, isBackRowBattlePos(primaryPet.Position))
 			} else {
 				break
 			}
@@ -3214,7 +3248,10 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 		if ht != nil {
 			recordTarget(ht)
 			if hit.IsHeal {
-				if logic.IsRevive {
+				if logic.Formula.EffectType == config.EffectTypeHealMP {
+					actual := applyBattleHealToHP(&ht.mp, ht.maxMP, hit.Amount)
+					effects = append(effects, manaRestoreBattleEffect(ht.unitID, actual))
+				} else if logic.IsRevive {
 					revEff, revived := applySkillReviveOrHealEffects(ht.unitID, &ht.hp, ht.maxHP, &ht.buffs, hit.Amount)
 					effects = append(effects, revEff...)
 					if revived {
@@ -3252,7 +3289,10 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 		if hpPet != nil {
 			recordPet(hpPet)
 			if hit.IsHeal {
-				if logic.IsRevive {
+				if logic.Formula.EffectType == config.EffectTypeHealMP {
+					actual := applyBattleHealToHP(&hpPet.MP, hpPet.MaxMP, hit.Amount)
+					effects = append(effects, manaRestoreBattleEffect(hpPet.ID, actual))
+				} else if logic.IsRevive {
 					revEff, revived := applySkillReviveOrHealEffects(hpPet.ID, &hpPet.HP, hpPet.MaxHP, &hpPet.Buffs, hit.Amount)
 					effects = append(effects, revEff...)
 					if revived {
@@ -3434,6 +3474,7 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 	}
 	applySkillCooldown(&actor.cooldowns, logic)
 	recordFabaoSkillCast(&actor.fabaoCastCounts, logic)
+	appendFabaoCastGrayEffect(&effects, actor.unitID, logic)
 
 	for _, pair := range guardBlocks {
 		sb.queueGuardInterceptLocked(out, pair.guardID, pair.targetID)
@@ -3495,6 +3536,12 @@ func (sb *SparBattle) maybeTriggerSparCounterLocked(out *[]battleOutboundPacket,
 	}
 	defStats := defender.toCombatStats(false)
 	atkStats := attacker.toCombatStats(false)
+	player.ApplyFabaoSectModifiers(
+		&defStats, defender.player, hasCastFabaoSkill(defender.fabaoCastCounts),
+		&atkStats, attacker.player, hasCastFabaoSkill(attacker.fabaoCastCounts),
+	)
+	player.ApplyFabaoRandomAttackModifiers(&atkStats, defender.player, false, true, isBackRowBattlePos(attacker.position))
+	player.ApplyFabaoRandomDefendModifiers(&atkStats, attacker.player, false, true, isBackRowBattlePos(defender.position))
 	cHit := config.ResolveDamageHit(defStats, atkStats, config.CounterAttackSpec(atkRate, flatBonus, int32(cLvl)))
 	var cEffects []BattleEffect
 	if cHit.IsDodged {
@@ -3533,7 +3580,12 @@ func (sb *SparBattle) executeSparNormalAttackLocked(out *[]battleOutboundPacket,
 
 	if target != nil {
 		defender := target.toCombatStats(isMagical)
-		player.ApplyFabaoSectModifiers(&attacker, actor.player, &defender, target.player)
+		player.ApplyFabaoSectModifiers(
+			&attacker, actor.player, hasCastFabaoSkill(actor.fabaoCastCounts),
+			&defender, target.player, hasCastFabaoSkill(target.fabaoCastCounts),
+		)
+		player.ApplyFabaoRandomAttackModifiers(&defender, actor.player, isMagical, true, isBackRowBattlePos(target.position))
+		player.ApplyFabaoRandomDefendModifiers(&defender, target.player, isMagical, true, isBackRowBattlePos(actor.position))
 		hit := config.ResolveDamageHit(attacker, defender, spec)
 		var effects []BattleEffect
 		var guardFighter *sparFighter
@@ -3575,6 +3627,8 @@ func (sb *SparBattle) executeSparNormalAttackLocked(out *[]battleOutboundPacket,
 	}
 	if targetPet != nil {
 		defender := buildPetConfigBattleStats(targetPet, isMagical)
+		player.ApplyFabaoAttackPetModifiers(&defender, actor.player, hasCastFabaoSkill(actor.fabaoCastCounts))
+		player.ApplyFabaoRandomAttackModifiers(&defender, actor.player, isMagical, false, isBackRowBattlePos(targetPet.Position))
 		hit := config.ResolveDamageHit(attacker, defender, spec)
 		var effects []BattleEffect
 		var guardFighter *sparFighter
@@ -3640,6 +3694,7 @@ func (sb *SparBattle) executeCharmedSparPetAttackLocked(out *[]battleOutboundPac
 	target := allies[idx]
 	attacker := buildPetConfigBattleStats(pet, false)
 	defender := target.toCombatStats(false)
+	player.ApplyFabaoDefendPetModifiers(&defender, target.player, hasCastFabaoSkill(target.fabaoCastCounts))
 	hit := config.ResolveDamageHit(attacker, defender, config.NormalAttackSpec())
 	var effects []BattleEffect
 	actType, attEff := battleActionNormal, int32(0)

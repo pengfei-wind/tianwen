@@ -938,7 +938,7 @@ func (h *FabaoMasterActionHandler) OnClick(ctx *ActionContext) error {
 		bridge.OpenFabaoMasterMenu(ctx.NPC.ID)
 		return nil
 	}
-	prompt := "法宝大师：少侠可在此办理法宝改良（开启凹槽与镶嵌/摘除灵石）、法宝追加与法宝洗炼（切换祭宝特效）。"
+	prompt := "法宝大师：灵宝通玄，少侠可在此办理法宝升级、法宝追加、法宝洗炼与法宝制造。"
 	if ctx.NPC != nil && ctx.NPC.Dialogue != nil && ctx.NPC.Dialogue.Prompt != "" {
 		prompt = ctx.NPC.Dialogue.Prompt
 	}

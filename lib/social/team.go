@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"tw_wind/lib/player"
 	"tw_wind/lib/protocol"
@@ -51,6 +52,8 @@ const (
 
 	maxTeamMembers      = 5
 	maxTeamApplications = 6
+
+	defaultTeamReconnectGrace = 10 * time.Minute
 )
 
 var (
@@ -66,6 +69,13 @@ var (
 	errLeaderCannotAway = errors.New("leader cannot go away")
 )
 
+// teamReconnectRecord 记录组队掉线成员的原队伍归属，用于在保留期内重连自动归队
+type teamReconnectRecord struct {
+	teamID    int32
+	wasLeader bool
+	expiresAt time.Time
+}
+
 // TeamParty 在线队伍状态
 type TeamParty struct {
 	id         int32
@@ -75,25 +85,29 @@ type TeamParty struct {
 	away       map[int32]bool
 }
 
-// TeamHub 管理在线队伍、邀请与入队申请
+// TeamHub 管理在线队伍、邀请、入队申请与掉线重连归队保留
 type TeamHub struct {
-	mu      sync.Mutex
-	nextID  int32
-	teams   map[int32]*TeamParty
-	byChar  map[int32]int32
-	invites map[int32]int32
-	apps    map[int32]map[int32]struct{}
+	mu             sync.Mutex
+	nextID         int32
+	teams          map[int32]*TeamParty
+	byChar         map[int32]int32
+	invites        map[int32]int32
+	apps           map[int32]map[int32]struct{}
+	reconnects     map[int32]teamReconnectRecord
+	reconnectGrace time.Duration
 }
 
 // e.Team 全局组队管理器
 
 func NewTeamHub() *TeamHub {
 	return &TeamHub{
-		nextID:  1,
-		teams:   make(map[int32]*TeamParty),
-		byChar:  make(map[int32]int32),
-		invites: make(map[int32]int32),
-		apps:    make(map[int32]map[int32]struct{}),
+		nextID:         1,
+		teams:          make(map[int32]*TeamParty),
+		byChar:         make(map[int32]int32),
+		invites:        make(map[int32]int32),
+		apps:           make(map[int32]map[int32]struct{}),
+		reconnects:     make(map[int32]teamReconnectRecord),
+		reconnectGrace: defaultTeamReconnectGrace,
 	}
 }
 
@@ -108,6 +122,24 @@ func (h *TeamHub) Reset() {
 	h.byChar = make(map[int32]int32)
 	h.invites = make(map[int32]int32)
 	h.apps = make(map[int32]map[int32]struct{})
+	h.reconnects = make(map[int32]teamReconnectRecord)
+	h.reconnectGrace = defaultTeamReconnectGrace
+}
+
+// SetReconnectGraceForTest 设置掉线自动归队保留时长并返回恢复函数（测试用）
+func (h *TeamHub) SetReconnectGraceForTest(d time.Duration) func() {
+	if h == nil {
+		return func() {}
+	}
+	h.mu.Lock()
+	prev := h.reconnectGrace
+	h.reconnectGrace = d
+	h.mu.Unlock()
+	return func() {
+		h.mu.Lock()
+		h.reconnectGrace = prev
+		h.mu.Unlock()
+	}
 }
 
 func (h *TeamHub) teamOfLocked(charID int32) *TeamParty {
@@ -246,6 +278,7 @@ func (h *TeamHub) createLocked(leaderID int32) (*TeamParty, []int32) {
 	}
 	h.teams[id] = team
 	h.byChar[leaderID] = id
+	delete(h.reconnects, leaderID)
 	return team, []int32{leaderID}
 }
 
@@ -339,6 +372,7 @@ func (h *TeamHub) AcceptInvite(invitee, inviter int32) (teamJoinResult, error) {
 	host.members = append(host.members, invitee)
 	h.byChar[invitee] = host.id
 	delete(h.apps, invitee)
+	delete(h.reconnects, invitee)
 	result.teamID = host.id
 	result.leaderID = host.leaderID
 	result.joined = append([]int32(nil), host.members...)
@@ -426,6 +460,7 @@ func (h *TeamHub) AcceptApply(hostID, applicant int32) (teamJoinResult, error) {
 	h.byChar[applicant] = host.id
 	delete(h.invites, applicant)
 	delete(h.apps, applicant)
+	delete(h.reconnects, applicant)
 	result.teamID = host.id
 	result.leaderID = host.leaderID
 	result.joined = append([]int32(nil), host.members...)
@@ -597,8 +632,20 @@ type teamLeaveResult struct {
 	remaining []int32
 }
 
-// Leave 处理主动离队或下线离队，队长离开且有余员时自动顺延队长
+// Leave 处理主动离队，清空掉线归队记录；队长离开且有余员时自动顺延队长
 func (h *TeamHub) Leave(charID int32) teamLeaveResult {
+	return h.leaveInternal(charID, false, time.Time{})
+}
+
+// Disconnect 处理角色掉线离队；若原队伍仍有其他在线成员，则保留其原队伍归属供重连自动归队
+func (h *TeamHub) Disconnect(charID int32, now time.Time) teamLeaveResult {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	return h.leaveInternal(charID, true, now)
+}
+
+func (h *TeamHub) leaveInternal(charID int32, saveReconnect bool, now time.Time) teamLeaveResult {
 	var result teamLeaveResult
 	if h == nil || charID <= 0 {
 		return result
@@ -615,11 +662,15 @@ func (h *TeamHub) Leave(charID int32) teamLeaveResult {
 			delete(h.apps, host)
 		}
 	}
+	if !saveReconnect {
+		delete(h.reconnects, charID)
+	}
 
 	team := h.teamOfLocked(charID)
 	if team == nil {
 		return result
 	}
+	teamID := team.id
 	result.left = true
 	result.leaver = charID
 	result.wasLeader = team.leaderID == charID
@@ -634,7 +685,86 @@ func (h *TeamHub) Leave(charID int32) teamLeaveResult {
 		delete(team.away, team.leaderID)
 	}
 	result.remaining = append([]int32(nil), team.members...)
+	if saveReconnect {
+		grace := h.reconnectGrace
+		if grace <= 0 {
+			grace = defaultTeamReconnectGrace
+		}
+		if h.reconnects == nil {
+			h.reconnects = make(map[int32]teamReconnectRecord)
+		}
+		h.reconnects[charID] = teamReconnectRecord{
+			teamID:    teamID,
+			wasLeader: result.wasLeader,
+			expiresAt: now.Add(grace),
+		}
+	}
 	return result
+}
+
+// PeekReconnectTarget 查询掉线角色是否仍有可自动归队的原队伍及当前队长 ID
+func (h *TeamHub) PeekReconnectTarget(charID int32, now time.Time) (teamID int32, leaderID int32, ok bool) {
+	if h == nil || charID <= 0 {
+		return 0, 0, false
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	rec, exists := h.reconnects[charID]
+	if !exists {
+		return 0, 0, false
+	}
+	if h.teamOfLocked(charID) != nil || now.After(rec.expiresAt) {
+		delete(h.reconnects, charID)
+		return 0, 0, false
+	}
+	team, teamExists := h.teams[rec.teamID]
+	if !teamExists || team == nil || len(team.members) == 0 || len(team.members) >= maxTeamMembers {
+		delete(h.reconnects, charID)
+		return 0, 0, false
+	}
+	return team.id, team.leaderID, true
+}
+
+// ConsumeReconnect 消费掉线归队记录并将角色重新编入原队伍（自动进入跟随状态）
+func (h *TeamHub) ConsumeReconnect(charID int32, now time.Time) (teamJoinResult, bool) {
+	var result teamJoinResult
+	if h == nil || charID <= 0 {
+		return result, false
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	rec, exists := h.reconnects[charID]
+	if !exists {
+		return result, false
+	}
+	delete(h.reconnects, charID)
+
+	if h.teamOfLocked(charID) != nil || now.After(rec.expiresAt) {
+		return result, false
+	}
+	team, teamExists := h.teams[rec.teamID]
+	if !teamExists || team == nil || len(team.members) == 0 || len(team.members) >= maxTeamMembers {
+		return result, false
+	}
+
+	result.existing = append([]int32(nil), team.members...)
+	team.members = append(team.members, charID)
+	h.byChar[charID] = team.id
+	delete(team.away, charID)
+	delete(h.invites, charID)
+	delete(h.apps, charID)
+	result.teamID = team.id
+	result.leaderID = team.leaderID
+	result.joined = append([]int32(nil), team.members...)
+	return result, true
 }
 
 func (h *TeamHub) removeMemberLocked(team *TeamParty, charID int32) bool {
@@ -652,6 +782,7 @@ func (h *TeamHub) removeMemberLocked(team *TeamParty, charID int32) bool {
 	delete(h.byChar, charID)
 	delete(team.away, charID)
 	delete(h.invites, charID)
+	delete(h.reconnects, charID)
 	h.clearInvitesFromLocked(charID)
 	if team.leaderID == charID && len(team.members) > 0 {
 		team.leaderID = team.members[0]
@@ -666,6 +797,11 @@ func (h *TeamHub) deleteTeamLocked(team *TeamParty) {
 		delete(h.invites, id)
 		h.clearInvitesFromLocked(id)
 		delete(h.apps, id)
+	}
+	for cid, rec := range h.reconnects {
+		if rec.teamID == team.id {
+			delete(h.reconnects, cid)
+		}
 	}
 	delete(h.teams, team.id)
 	delete(h.apps, team.leaderID)
@@ -1057,7 +1193,14 @@ func (e *Env[S]) handleTeamRecruit(s S, selfID, mapID int32) {
 }
 
 func (e *Env[S]) broadcastTeamLeave(s S, charID int32, charName string) {
-	result := e.Team.Leave(charID)
+	e.finishTeamDeparture(e.Team.Leave(charID), charID, charName, false)
+}
+
+func (e *Env[S]) handleTeamDisconnect(s S, charID int32, charName string) {
+	e.finishTeamDeparture(e.Team.Disconnect(charID, time.Now()), charID, charName, true)
+}
+
+func (e *Env[S]) finishTeamDeparture(result teamLeaveResult, charID int32, charName string, isDisconnect bool) {
 	if !result.left {
 		return
 	}
@@ -1086,8 +1229,57 @@ func (e *Env[S]) broadcastTeamLeave(s S, charID int32, charName string) {
 			_ = dst.SendPacket(leavePkt)
 		}
 	}
+	if isDisconnect && !result.disbanded && len(result.remaining) > 0 && charName != "" {
+		notice := fmt.Sprintf("队员【%s】已掉线，10分钟内重新上线将自动归队。", charName)
+		if result.wasLeader {
+			notice = fmt.Sprintf("原队长【%s】已掉线，队长已自动移交，10分钟内重新上线将自动归队。", charName)
+		}
+		for _, id := range result.remaining {
+			if dst, ok := e.Scene.GetSession(id); ok && !dst.IsClosed() {
+				dst.SendSystemNotice(notice)
+			}
+		}
+	}
 	e.refreshTeamAppearances(affected)
 	e.notifyTeamMembershipChanged([]int32{charID}, result.remaining, result.disbanded)
+}
+
+// tryReconnectTeam 尝试在角色重新上线后自动恢复原队伍并开启跟随
+func (e *Env[S]) tryReconnectTeam(s S, charID int32, charName string) bool {
+	result, ok := e.Team.ConsumeReconnect(charID, time.Now())
+	if !ok {
+		return false
+	}
+	e.pushTeamJoin(result, charID)
+	if !s.IsNil() && !s.IsClosed() {
+		e.SendFloatingNotice(s, "已自动归队，继续跟随队长行动。")
+		s.SendSystemNotice("已自动归队，继续跟随队长行动。")
+	}
+	if charName != "" {
+		rejoinMsg := fmt.Sprintf("队员【%s】已重新上线并自动归队。", charName)
+		for _, id := range result.existing {
+			if id == charID {
+				continue
+			}
+			if dst, found := e.Scene.GetSession(id); found && !dst.IsClosed() {
+				dst.SendSystemNotice(rejoinMsg)
+			}
+		}
+	}
+	return true
+}
+
+// resyncTeamState 在客户端地图加载完成后补发完整队伍名单与跟随标记
+func (e *Env[S]) resyncTeamState(charID int32) {
+	if charID <= 0 {
+		return
+	}
+	members := e.Team.Members(charID)
+	if len(members) == 0 {
+		return
+	}
+	e.sendTeamRoster(charID, members)
+	e.enableTeamFollow(charID)
 }
 
 func (e *Env[S]) rejectIfTeamBlocked(s S, selfID int32, targetSess S, targetID int32) bool {

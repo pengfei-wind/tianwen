@@ -89,9 +89,10 @@ type BattleConfig struct {
 	BattleType    string      `json:"battle_type"`
 	EnemyStats    CombatStats `json:"enemy_stats"`
 	Prompt        string      `json:"prompt"`
-	WinExp        int64       `json:"win_exp"`
-	WinSilver     int64       `json:"win_silver"`
-	IntroMessage  string      `json:"intro"`
+	WinExp         int64  `json:"win_exp"`
+	WinSilver      int64  `json:"win_silver"`
+	WinCultivation int32  `json:"win_cultivation"`
+	IntroMessage   string `json:"intro"`
 	DefeatMessage string      `json:"defeat"`
 }
 

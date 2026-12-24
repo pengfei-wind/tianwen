@@ -35,10 +35,11 @@ func (st *PanelState) Close() {
 
 // FabaoSkillEntry 已佩戴法宝提供的祭宝特技展示摘要
 type FabaoSkillEntry struct {
-	SkillID int32
-	Name    string
-	IconID  int32
-	CostMP  int32
+	SkillID     int32
+	Name        string
+	Description string
+	IconID      int32
+	CostMP      int32
 }
 
 // SessionBridge 技能面板与协议分发依赖的会话接口
@@ -117,22 +118,53 @@ func SendCharacterSkillList(s SessionBridge) {
 	SendPetSkillList(s)
 }
 
+func pageCountFor(s SessionBridge, tab int) int {
+	if tab == TabFabao {
+		n := len(s.CollectFabaoSkills())
+		if n <= 0 {
+			return 1
+		}
+		return (n + RowsPerPage - 1) / RowsPerPage
+	}
+	return PageCount(s.NormalizedSectCode(), tab)
+}
+
 func displayRows(s SessionBridge, st *PanelState) []ui.SkillDisplayRow {
+	if st.ListTab == TabFabao {
+		fabaoSkills := s.CollectFabaoSkills()
+		start := st.ListPage * RowsPerPage
+		if start >= len(fabaoSkills) {
+			return nil
+		}
+		end := start + RowsPerPage
+		if end > len(fabaoSkills) {
+			end = len(fabaoSkills)
+		}
+		rows := make([]ui.SkillDisplayRow, 0, end-start)
+		for _, fb := range fabaoSkills[start:end] {
+			rows = append(rows, ui.SkillDisplayRow{
+				Name:        fb.Name,
+				DisplayName: fb.Name,
+				Level:       1,
+				MaxLevel:    1,
+				IconID:      fb.IconID,
+			})
+		}
+		return rows
+	}
 	sect := s.NormalizedSectCode()
 	return BuildDisplayRows(sect, st.ListTab, st.ListPage, s.ResolveActiveToggleSkillName(), s.LookupDisplaySkill)
 }
 
 func sendListUI(s SessionBridge, st *PanelState) {
-	sect := s.NormalizedSectCode()
-	pageCount := PageCount(sect, st.ListTab)
+	pageCount := pageCountFor(s, st.ListTab)
 	rows := displayRows(s, st)
 	uiBytes := ui.BuildSkillListUI(rows, st.ListPage, st.ListTab, pageCount)
 	_ = s.SendPacket(ui.FormAssetPacket("187.ui", uiBytes))
 }
 
 func sendListChrome(s SessionBridge, st *PanelState) {
-	sect := s.NormalizedSectCode()
-	pageCount := PageCount(sect, st.ListTab)
+	pageCount := pageCountFor(s, st.ListTab)
 	rows := displayRows(s, st)
 
 	_ = s.SendPacket(ui.SkillChromePacket(ui.SkillListChromeText(st.ListPage, pageCount)))
@@ -196,8 +228,19 @@ func openDetail(s SessionBridge, st *PanelState, row int) {
 	reqSect := SectName(int8(sect))
 	if st.ListTab == TabTongXiu || st.ListTab == TabLife {
 		reqSect = "通用"
+	} else if st.ListTab == TabFabao {
+		reqSect = "法宝"
 	}
 	reqLevel, silverCost, cultCost := UpgradeRequirement(curRow.Level)
+	desc := Description(curRow.Name, st.ListTab, logic, curRow.CanToggle)
+	if st.ListTab == TabFabao {
+		for _, fb := range s.CollectFabaoSkills() {
+			if fb.Name == curRow.Name && fb.Description != "" {
+				desc = fb.Description
+				break
+			}
+		}
+	}
 
 	view := ui.SkillDetailView{
 		Name:        curRow.ShownName(),
@@ -208,7 +251,7 @@ func openDetail(s SessionBridge, st *PanelState, row int) {
 		ReqSect:     reqSect,
 		ReqSilver:   fmt.Sprintf("%d", silverCost),
 		ReqCult:     fmt.Sprintf("%d", cultCost),
-		Description: Description(curRow.Name, st.ListTab, logic, curRow.CanToggle),
+		Description: desc,
 		CanToggle:   curRow.CanToggle,
 		IsToggled:   curRow.IsToggled,
 	}
@@ -243,9 +286,17 @@ func handleDetailClick(s SessionBridge, st *PanelState, resourceID int32) {
 			openDetail(s, st, st.DetailRow)
 		}
 	case ui.SkillDetailUpgrade:
+		if st.ListTab == TabFabao {
+			s.SendSystemNotice("祭宝特技随佩戴法宝自动激活，无需升级")
+			return
+		}
 		upgradeSkill(s, row.Name, 1, row.MaxLevel, false)
 		openDetail(s, st, st.DetailRow)
 	case ui.SkillDetailUpgradeMax:
+		if st.ListTab == TabFabao {
+			s.SendSystemNotice("祭宝特技随佩戴法宝自动激活，无需升级")
+			return
+		}
 		upgradeSkill(s, row.Name, 0, row.MaxLevel, true)
 		openDetail(s, st, st.DetailRow)
 	}
@@ -258,7 +309,7 @@ func toggleSkillSwitch(s SessionBridge, st *PanelState, skillName string) {
 		s.SendSystemNotice(fmt.Sprintf("已关闭【%s】", skillName))
 	} else {
 		st.ActiveToggleSkill = skillName
-		s.SendSystemNotice(fmt.Sprintf("已开启【%s】（进入战斗自动生效，不占回合）", skillName))
+		s.SendSystemNotice(fmt.Sprintf("已开启【%s】", skillName))
 	}
 
 	s.UpdateToggleAutoCast(st.ActiveToggleSkill)
@@ -286,10 +337,9 @@ func upgradeSkill(s SessionBridge, skillName string, addLevel, maxLevel int16, t
 }
 
 func applyPageClick(s SessionBridge, st *PanelState, resourceID int32) bool {
-	sect := s.NormalizedSectCode()
 	nextTab := st.ListTab
 	nextPage := st.ListPage
-	pageCount := PageCount(sect, st.ListTab)
+	pageCount := pageCountFor(s, st.ListTab)
 
 	switch resourceID {
 	case ui.SkillTabMenJi:
@@ -300,6 +350,8 @@ func applyPageClick(s SessionBridge, st *PanelState, resourceID int32) bool {
 		nextTab, nextPage = TabTongXiu, 0
 	case ui.SkillTabLife:
 		nextTab, nextPage = TabLife, 0
+	case ui.SkillTabFabao:
+		nextTab, nextPage = TabFabao, 0
 	case ui.SkillPagePrev:
 		if nextPage > 0 {
 			nextPage--
@@ -313,7 +365,7 @@ func applyPageClick(s SessionBridge, st *PanelState, resourceID int32) bool {
 	}
 
 	if nextTab != st.ListTab {
-		newPageCount := PageCount(sect, nextTab)
+		newPageCount := pageCountFor(s, nextTab)
 		if nextPage >= newPageCount {
 			nextPage = 0
 		}

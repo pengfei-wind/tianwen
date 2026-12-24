@@ -209,7 +209,8 @@ type CombatStats struct {
 	GodBlessRate      int16 // 神佑复活几率，万分比
 	PhysPenetrate     int16 // 物理穿透，万分比
 	MagPenetrate      int16 // 法术穿透，万分比
-	DefenseEnhance    int16 // 防御强化，万分比（按比例同时强化物防与法防）
+	DefenseEnhance    int16 // 防御强化，万分比（战斗伤害结算时与攻方防御忽视抵消后作用于物防）
+	MagDefEnhance     int16 // 法防强化，万分比（战斗伤害结算时与攻方法防忽视抵消后作用于法防）
 }
 
 func (s *CombatStats) Add(other CombatStats) {
@@ -270,6 +271,7 @@ func (s *CombatStats) Add(other CombatStats) {
 	s.PhysPenetrate += other.PhysPenetrate
 	s.MagPenetrate += other.MagPenetrate
 	s.DefenseEnhance += other.DefenseEnhance
+	s.MagDefEnhance += other.MagDefEnhance
 }
 
 // DefaultCurseResist 默认诅咒抗性（1000 = 10%）

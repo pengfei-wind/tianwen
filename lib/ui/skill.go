@@ -19,6 +19,7 @@ const (
 	SkillListTable     int32 = 187005
 	SkillTabTongXiu    int32 = 187006
 	SkillTabLife       int32 = 187007
+	SkillTabFabao      int32 = 187017
 	SkillPageLabel     int32 = 187008
 	SkillTitleWidget   int32 = 187010
 	SkillColName       int32 = 187011
@@ -42,7 +43,7 @@ const (
 	SkillFormWidth         int16 = FormWidth
 	SkillFormHeight        int16 = FormHeight
 	SkillThemedCmd         int16 = ThemedCmd
-	SkillWidgetCount       byte  = 12
+	SkillWidgetCount       byte  = 13
 	SkillRowWidgetCount    byte  = 4
 	SkillDetailWidgetCount byte  = 7
 	SkillTableRowToken           = 20
@@ -137,6 +138,8 @@ func skillListFocus(tab int) int8 {
 		return skillRel(SkillTabTongXiu)
 	case 3:
 		return skillRel(SkillTabLife)
+	case 4:
+		return skillRel(SkillTabFabao)
 	default:
 		return skillRel(SkillTabMenJi)
 	}
@@ -171,10 +174,11 @@ func BuildSkillListUI(rows []SkillDisplayRow, page, tab, pageCount int) []byte {
 	buf := new(bytes.Buffer)
 
 	WriteFormHeader(buf, SkillListFormBase, 1, SkillFormWidth, SkillFormHeight, focus, 12, 13, SkillThemedCmd, skillListWidgetCount(n))
-	WriteLabel(buf, SkillTabMenJi, NoNeighbor, skillRel(SkillPagePrev), NoNeighbor, skillRel(SkillTabMenXiu), 8, 32, 54, 26, FlagButton, "门技")
-	WriteLabel(buf, SkillTabMenXiu, NoNeighbor, skillRel(SkillPagePrev), skillRel(SkillTabMenJi), skillRel(SkillTabTongXiu), 66, 32, 54, 26, FlagButton, "门修")
-	WriteLabel(buf, SkillTabTongXiu, NoNeighbor, skillRel(SkillPageNext), skillRel(SkillTabMenXiu), skillRel(SkillTabLife), 124, 32, 54, 26, FlagButton, "通修")
-	WriteLabel(buf, SkillTabLife, NoNeighbor, skillRel(SkillPageNext), skillRel(SkillTabTongXiu), NoNeighbor, 182, 32, 54, 26, FlagButton, "生活")
+	WriteLabel(buf, SkillTabMenJi, NoNeighbor, skillRel(SkillPagePrev), NoNeighbor, skillRel(SkillTabMenXiu), 6, 32, 44, 26, FlagButton, "门技")
+	WriteLabel(buf, SkillTabMenXiu, NoNeighbor, skillRel(SkillPagePrev), skillRel(SkillTabMenJi), skillRel(SkillTabTongXiu), 52, 32, 44, 26, FlagButton, "门修")
+	WriteLabel(buf, SkillTabTongXiu, NoNeighbor, skillRel(SkillPageNext), skillRel(SkillTabMenXiu), skillRel(SkillTabLife), 98, 32, 44, 26, FlagButton, "通修")
+	WriteLabel(buf, SkillTabLife, NoNeighbor, skillRel(SkillPageNext), skillRel(SkillTabTongXiu), skillRel(SkillTabFabao), 144, 32, 44, 26, FlagButton, "生活")
+	WriteLabel(buf, SkillTabFabao, NoNeighbor, skillRel(SkillPageNext), skillRel(SkillTabLife), NoNeighbor, 190, 32, 44, 26, FlagButton, "法宝")
 	WriteLabel(buf, SkillPagePrev, skillRel(SkillTabMenJi), rowDown, NoNeighbor, skillRel(SkillPageNext), 16, 66, 80, 26, FlagButton, "*上一页")
 	WriteLabel(buf, SkillPageLabel, NoNeighbor, NoNeighbor, goldLeft, NoNeighbor, 104, 68, 32, 22, FlagVisible, fmt.Sprintf("%d/%d", page+1, pageCount))
 	WriteLabel(buf, SkillPageNext, skillRel(SkillTabLife), rowDown, skillRel(SkillPagePrev), NoNeighbor, 144, 66, 80, 26, FlagButton, "#下一页")

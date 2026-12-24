@@ -251,7 +251,7 @@ func refreshAvatarAndEquip(s SessionBridge, ms *System, tab int, readOnly bool, 
 			petModelID = pet.DefaultModelID
 		}
 		s.SendUIText(ui.MohunAvatarWidget, fmt.Sprintf("^%d@0@0@0", petModelID))
-	} else if readOnly {
+	} else if readOnly && equipPhotoPkt != nil {
 		if spriteID <= 0 {
 			spriteID = 100411
 		}

@@ -1091,7 +1091,7 @@ func (e *Env[S]) handleEquipAppendBagClick(s S, pkt *protocol.Packet, extra int3
 		}
 	} else {
 		if selected.Type != player.ItemTypeEquip && selected.Slot == player.EquipSlotNone {
-			s.SendNotice("只能放入可追加的装备（不含羽翼）")
+			s.SendNotice("只能放入可追加的装备")
 			e.refreshEquipAppendInPlace(s)
 			return
 		}
@@ -1100,8 +1100,13 @@ func (e *Env[S]) handleEquipAppendBagClick(s S, pkt *protocol.Packet, extra int3
 			e.refreshEquipAppendInPlace(s)
 			return
 		}
+		if selected.IsFabao() {
+			s.SendNotice("法宝无法进行装备追加，请前往法宝大师处进行法宝追加")
+			e.refreshEquipAppendInPlace(s)
+			return
+		}
 		if !selected.CanAppend() {
-			s.SendNotice("只能放入可追加的装备（不含羽翼）")
+			s.SendNotice("只能放入可追加的装备")
 			e.refreshEquipAppendInPlace(s)
 			return
 		}

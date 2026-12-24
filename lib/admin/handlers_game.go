@@ -248,6 +248,11 @@ func (s *Server) registerGameRoutes(mux *http.ServeMux) {
 	mux.Handle("DELETE /api/system/announcements/{id}", s.guard.Protect(RoleOperator, s.handleDeleteAnnouncementTask))
 	mux.Handle("POST /api/online/kick", s.guard.Protect(RoleOperator, s.handleKickOnlinePlayer))
 	mux.Handle("POST /api/online/kick-all", s.guard.Protect(RoleSuperAdmin, s.handleKickAllOnlinePlayers))
+	mux.Handle("GET /api/system/maintenance", s.guard.Protect(RoleReadOnly, s.handleGetMaintenance))
+	mux.Handle("PUT /api/system/maintenance", s.guard.Protect(RoleOperator, s.handleUpdateMaintenance))
+	mux.Handle("GET /api/system/fuben-reset", s.guard.Protect(RoleReadOnly, s.handleGetFubenReset))
+	mux.Handle("POST /api/system/fuben-reset", s.guard.Protect(RoleOperator, s.handleFubenReset))
+	mux.Handle("POST /api/system/items/purge", s.guard.Protect(RoleSuperAdmin, s.handleGlobalItemPurge))
 
 	mux.Handle("GET /api/transfers", s.guard.Protect(RoleReadOnly, s.handleListTransfers))
 }

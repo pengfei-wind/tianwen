@@ -235,7 +235,14 @@ func (s *GameSession) handleCameraAnchor(pkt *protocol.Packet) {
 		if shouldBroadcastLogin {
 			s.loginNoticeSent = true
 		}
+		shouldResyncTeam := s.pendingTeamReconnectSync
+		if shouldResyncTeam {
+			s.pendingTeamReconnectSync = false
+		}
 		s.mu.Unlock()
+		if shouldResyncTeam {
+			s.resyncTeamState(charID)
+		}
 		if shouldSyncFriends && playerName != "" {
 			notifyFriendsOnlineStatus(charID, playerName, true)
 		}

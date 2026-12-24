@@ -181,6 +181,39 @@
             </div>
           </div>
 
+          <div id="dashboard-ops-card" class="card">
+            <div class="card-header">
+              <h3 class="card-title">运维控制</h3>
+              <div class="toolbar-actions">
+                <span id="dashboard-maintenance-badge" class="badge badge-success">运行中</span>
+                <span id="dashboard-fuben-reset-badge" class="badge badge-neutral mono">副本重置: -</span>
+              </div>
+            </div>
+            <div class="form-stack">
+              <div id="ops-maintenance-row" class="filter-bar hidden">
+                <input id="ops-maintenance-message" type="text" class="input" maxlength="200" placeholder="维护提示文案（如：服务器正在维护中，请稍后再试。）">
+                <button id="btn-toggle-maintenance" type="button" class="btn btn-danger">开启维护</button>
+              </div>
+
+              <div id="ops-fuben-row" class="filter-bar hidden">
+                <input id="ops-fuben-char-id" type="number" class="input mono" min="1" placeholder="留空重置全服，或输入角色 ID 单独重置">
+                <button id="btn-fuben-reset-now" type="button" class="btn btn-primary">重置副本进入次数</button>
+              </div>
+
+              <div id="ops-purge-row" class="filter-bar hidden">
+                <select id="ops-purge-mode" class="select">
+                  <option value="all_fabao">清空全服所有法宝</option>
+                  <option value="name">按物品名称删除</option>
+                  <option value="template_id">按物品模板 ID 删除</option>
+                </select>
+                <input id="ops-purge-value" type="text" class="input" placeholder="输入物品名称（如：昊天塔）或模板 ID">
+                <button id="btn-purge-preview" type="button" class="btn btn-secondary">预览影响</button>
+                <button id="btn-purge-execute" type="button" class="btn btn-danger">全服彻底删除</button>
+              </div>
+              <div id="ops-purge-result" class="backup-result hidden"></div>
+            </div>
+          </div>
+
           <div id="dashboard-broadcast-card" class="card">
             <div class="card-header">
               <h3 class="card-title">千里传音</h3>

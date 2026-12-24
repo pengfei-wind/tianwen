@@ -946,6 +946,81 @@ func (s *SQLiteStore) CreateMailsBatch(records []*MailRecord) (int, int64, error
 	return inserted, firstID, nil
 }
 
+// ListAllCharacterRecords 读取全服所有角色的完整存档记录（按角色 ID 升序），供全服物品清理使用
+func (s *SQLiteStore) ListAllCharacterRecords() ([]*CharacterRecord, error) {
+	if s == nil || s.readDB == nil {
+		return nil, ErrNotFound
+	}
+	query := `
+	SELECT char_id, account_id, slot_index, name, sect_id, sect_code, race_code, gender,
+	       level, sprite_id, map_id, x, y, hp, mp, sp, silver_coins, reserve_coins,
+	       immortal_crystals, reincarnation, status, revision, data, created_at, updated_at
+	FROM characters
+	ORDER BY char_id ASC
+	`
+	rows, err := s.readDB.Query(query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	list := make([]*CharacterRecord, 0)
+	for rows.Next() {
+		var r CharacterRecord
+		if err := rows.Scan(
+			&r.CharID, &r.AccountID, &r.SlotIndex, &r.Name, &r.SectID, &r.SectCode, &r.RaceCode, &r.Gender,
+			&r.Level, &r.SpriteID, &r.MapID, &r.X, &r.Y, &r.HP, &r.MP, &r.SP, &r.SilverCoins, &r.ReserveCoins,
+			&r.ImmortalCrystals, &r.Reincarnation, &r.Status, &r.Revision, &r.Data, &r.CreatedAt, &r.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		list = append(list, &r)
+	}
+	return list, rows.Err()
+}
+
+// ListUnclaimedItemMails 查询全服尚未领取且携带物品附件的邮件记录
+func (s *SQLiteStore) ListUnclaimedItemMails() ([]*MailRecord, error) {
+	if s == nil || s.readDB == nil {
+		return nil, ErrNotFound
+	}
+	query := `SELECT ` + mailSelectColumns + ` FROM mails WHERE is_claimed = 0 AND attachment_type != 0 ORDER BY mail_id ASC`
+	rows, err := s.readDB.Query(query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	list := make([]*MailRecord, 0)
+	for rows.Next() {
+		m, err := scanMailRecord(rows)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, m)
+	}
+	return list, rows.Err()
+}
+
+// ClearMailItemAttachment 清除指定邮件中的物品附件，若无银两附件则同步置为已领取
+func (s *SQLiteStore) ClearMailItemAttachment(mailID int64) error {
+	if s == nil || s.writeDB == nil {
+		return ErrNotFound
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.writeDB.Exec(`
+	UPDATE mails
+	SET attachment_type = 0,
+	    attachment_data = NULL,
+	    attachment_name = '',
+	    attachment_count = 0,
+	    is_claimed = CASE WHEN silver_coins > 0 THEN 0 ELSE 1 END
+	WHERE mail_id = ?
+	`, mailID)
+	return err
+}
+
 // BackupToFile 执行 VACUUM INTO 生成单文件备份
 func (s *SQLiteStore) BackupToFile(destPath string) error {
 	if s == nil || s.writeDB == nil {

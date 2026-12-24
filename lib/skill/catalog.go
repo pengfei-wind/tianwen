@@ -15,6 +15,7 @@ const (
 	TabMenXiu  = 1 // 门派修真心法
 	TabTongXiu = 2 // 江湖通用修习
 	TabLife    = 3 // 生活辅助技艺
+	TabFabao   = 4 // 已佩戴法宝祭宝特技
 
 	MaxPages    = 32
 	RowsPerPage = 5

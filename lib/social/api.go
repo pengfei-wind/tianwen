@@ -78,6 +78,18 @@ func (e *Env[S]) BroadcastTeamLeave(s S, charID int32, charName string) {
 	e.broadcastTeamLeave(s, charID, charName)
 }
 
+func (e *Env[S]) HandleTeamDisconnect(s S, charID int32, charName string) {
+	e.handleTeamDisconnect(s, charID, charName)
+}
+
+func (e *Env[S]) TryReconnectTeam(s S, charID int32, charName string) bool {
+	return e.tryReconnectTeam(s, charID, charName)
+}
+
+func (e *Env[S]) ResyncTeamState(charID int32) {
+	e.resyncTeamState(charID)
+}
+
 func (e *Env[S]) BroadcastTeamVitals(s S, charID int32, pkt *protocol.Packet) {
 	e.broadcastTeamVitals(s, charID, pkt)
 }

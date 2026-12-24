@@ -2243,17 +2243,23 @@ func (tb *TeamBattle) executeFighterCommandLocked(out *[]battleOutboundPacket, f
 						}
 					}
 				} else {
-					includeAllyPets := logic.Scope == config.SkillScopeAlly && (logic.SelectLowestHPPercent || logic.TargetMode == config.SkillTargetAll)
+					includeAllyPets := logic.Scope == config.SkillScopeAlly && (logic.SelectLowestHPPercent || logic.TargetMode == config.SkillTargetAll || logic.IsDispel)
+					targetValid := false
 					if includeAllyPets && f.pet != nil && f.pet.HP > 0 {
 						candidates = append(candidates, buildPetConfigBattleStats(f.pet, isMagical))
+						if logic.IsDispel && f.pet.ID == primaryTargetID {
+							targetValid = true
+						}
 					}
-					targetValid := false
 					for _, ally := range tb.activeFightersLocked() {
 						if ally.hp > 0 && ally.charID != f.charID {
 							candidates = append(candidates, ally.toCombatStats(isMagical))
 						}
 						if includeAllyPets && ally.charID != f.charID && ally.pet != nil && ally.pet.HP > 0 {
 							candidates = append(candidates, buildPetConfigBattleStats(ally.pet, isMagical))
+							if logic.IsDispel && ally.pet.ID == primaryTargetID {
+								targetValid = true
+							}
 						}
 						if ally.hp > 0 && ally.charID == primaryTargetID {
 							targetValid = true
@@ -2272,7 +2278,9 @@ func (tb *TeamBattle) executeFighterCommandLocked(out *[]battleOutboundPacket, f
 					if e.HP <= 0 {
 						continue
 					}
-					candidates = append(candidates, buildEnemyConfigBattleStats(e, isMagical))
+					es := buildEnemyConfigBattleStats(e, isMagical)
+					player.ApplyFabaoRandomAttackModifiers(&es, f.player, isMagical, false, isBackRowBattlePos(e.Position))
+					candidates = append(candidates, es)
 				}
 			}
 
@@ -2288,6 +2296,7 @@ func (tb *TeamBattle) executeFighterCommandLocked(out *[]battleOutboundPacket, f
 					}
 					hitsExecuted++
 					targetStats := buildEnemyConfigBattleStats(*enemy, isMagical)
+					player.ApplyFabaoRandomAttackModifiers(&targetStats, f.player, isMagical, false, isBackRowBattlePos(enemy.Position))
 					hit, stepTargetEffect := calcMultiHitStepDamage(logic, hitIdx, caster, targetStats, int32(sub.skillLvl))
 					var stepEffects []BattleEffect
 					if hit.IsDodged {
@@ -2321,7 +2330,9 @@ func (tb *TeamBattle) executeFighterCommandLocked(out *[]battleOutboundPacket, f
 
 			for _, hit := range plan.Hits {
 				if hit.IsHeal {
-					if logic.IsRevive {
+					if logic.Formula.EffectType == config.EffectTypeHealMP {
+						tb.applyAllyManaHealLocked(&effects, hit.TargetID, hit.Amount)
+					} else if logic.IsRevive {
 						tb.applyAllyReviveOrHealLocked(&effects, hit.TargetID, hit.Amount)
 					} else {
 						tb.applyAllyHealLocked(&effects, hit.TargetID, hit.Amount)
@@ -2468,6 +2479,7 @@ func (tb *TeamBattle) executeFighterCommandLocked(out *[]battleOutboundPacket, f
 			}
 			applySkillCooldown(&f.cooldowns, logic)
 			recordFabaoSkillCast(&f.fabaoCastCounts, logic)
+			appendFabaoCastGrayEffect(&effects, f.charID, logic)
 			actionTarget := primaryTargetID
 			if len(plan.Hits) > 0 {
 				actionTarget = plan.Hits[0].TargetID
@@ -2495,6 +2507,7 @@ func (tb *TeamBattle) executeFighterCommandLocked(out *[]battleOutboundPacket, f
 		isMagical := config.IsMagicSect(sectCode)
 		buffed := f.toCombatStats(isMagical)
 		enemyStats := buildEnemyConfigBattleStats(*enemy, isMagical)
+		player.ApplyFabaoRandomAttackModifiers(&enemyStats, f.player, isMagical, false, isBackRowBattlePos(enemy.Position))
 		hit := config.ResolveDamageHit(buffed, enemyStats, config.NormalAttackSpecFor(isMagical))
 		var dmgEff BattleEffect
 		if hit.IsDodged {
@@ -2508,6 +2521,21 @@ func (tb *TeamBattle) executeFighterCommandLocked(out *[]battleOutboundPacket, f
 			out, f.charID, actType, attEff, enemy.ID, tgtEff, trialNormalAttackName,
 			dmgEff,
 		)
+	}
+}
+
+func (tb *TeamBattle) applyAllyManaHealLocked(effects *[]BattleEffect, targetID, amount int32) {
+	for _, ally := range tb.fighters {
+		if ally.charID == targetID {
+			actual := applyBattleHealToHP(&ally.mp, ally.maxMP, amount)
+			*effects = append(*effects, manaRestoreBattleEffect(targetID, actual))
+			return
+		}
+		if ally.pet != nil && ally.pet.ID == targetID && ally.pet.HP > 0 {
+			actual := applyBattleHealToHP(&ally.pet.MP, ally.pet.MaxMP, amount)
+			*effects = append(*effects, manaRestoreBattleEffect(targetID, actual))
+			return
+		}
 	}
 }
 
@@ -2976,9 +3004,6 @@ func (tb *TeamBattle) finishLocked(out *[]battleOutboundPacket, outcome int8) []
 		f.needTurnReopen = false
 		if !f.fled {
 			participants = append(participants, f)
-			if !f.disconnected && f.session != nil && !f.session.IsClosed() {
-				*out = append(*out, battleOutboundPacket{dst: f.session, pkt: newBattleFinishPacket(f.charID)})
-			}
 		}
 	}
 	return participants
@@ -3038,6 +3063,8 @@ func (tb *TeamBattle) releaseSingleFighterSession(f *teamFighter) {
 func (tb *TeamBattle) postFinishRewardAndCleanup(outcome int8, participants []*teamFighter) {
 	tb.mu.Lock()
 	drainedSpectators := drainBattleSpectators(&tb.spectators)
+	towerHook := tb.towerHook
+	tb.towerHook = nil
 	tb.mu.Unlock()
 
 	enemyName := "敌方目标"
@@ -3064,8 +3091,7 @@ func (tb *TeamBattle) postFinishRewardAndCleanup(outcome int8, participants []*t
 		tb.mu.Unlock()
 
 		sess := f.session
-		var fireDrop trialFireEssenceDropResult
-		var hasFireDrop bool
+		var rewardRes pveVictoryRewardResult
 		var autoRestore player.PostBattleAutoRestoreResult
 		sess.SessionLock()
 		if sess.BattleState().Battle != nil && sess.BattleState().Battle.team == tb {
@@ -3084,24 +3110,20 @@ func (tb *TeamBattle) postFinishRewardAndCleanup(outcome int8, participants []*t
 			if f.pet != nil {
 				sess.Player().RestoreActivePetVitalsAfterBattle(f.pet.HP, f.pet.MP, false)
 			}
-			if outcome == BattleOutcomeVictory && tb.npcDef != nil && tb.npcDef.Battle != nil {
-				if tb.npcDef.Battle.WinExp > 0 {
-					sess.Player().AddExp(tb.npcDef.Battle.WinExp)
-				}
-				if tb.npcDef.Battle.WinSilver > 0 {
-					sess.Player().AddSilver(tb.npcDef.Battle.WinSilver)
-				}
-				if hasSharedFireDrop && !f.disconnected && !sess.IsClosed() {
-					fireDrop, hasFireDrop = grantTrialFireEssenceTier(sess.Player(), sharedFireTier)
-				}
+			if outcome == BattleOutcomeVictory {
+				rewardRes = applyPvEVictoryRewards(sess.Player(), tb.npcDef, towerHook, sharedFireTier, hasSharedFireDrop && !f.disconnected && !sess.IsClosed(), false)
 			}
 			autoRestore = sess.Player().ApplyPostBattleAutoRestore()
 		}
 		sess.SetSuppressNextBattleMapReload(true)
 		closed := sess.IsClosed()
 		if !closed && !f.disconnected {
-			if hasFireDrop {
-				tb.env.sendTrialFireEssenceDropResult(sess, fireDrop)
+			if outcome == BattleOutcomeVictory {
+				tb.env.sendPvEVictoryRewardBanner(sess, rewardRes)
+			}
+			_ = sess.SendPacket(newBattleFinishPacket(f.charID))
+			if outcome == BattleOutcomeVictory {
+				tb.env.sendPvEVictoryDropSyncs(sess, rewardRes)
 			}
 			tb.env.sendPvEBattleOutcomeNotices(sess, outcome, enemyName, tb.npcDef)
 			sess.SendPostBattleAutoRestoreNotice(autoRestore)
@@ -3121,10 +3143,6 @@ func (tb *TeamBattle) postFinishRewardAndCleanup(outcome int8, participants []*t
 		finishSpectators(drainedSpectators, "观战的战斗已结束。")
 	}
 
-	tb.mu.Lock()
-	towerHook := tb.towerHook
-	tb.towerHook = nil
-	tb.mu.Unlock()
 	if towerHook != nil {
 		leaderSess, _ := tb.env.getSceneSession(tb.leaderID)
 		tb.env.notifyTowerBattleFinished(towerHook, outcome, leaderSess)

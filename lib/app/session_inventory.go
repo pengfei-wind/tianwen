@@ -154,7 +154,7 @@ func (s *GameSession) sendPlayerEquips() {
 	if s.player.Equipment != nil {
 		s.player.Equipment.RLock()
 		for _, item := range s.player.Equipment.Slots {
-			if item != nil {
+			if item != nil && !item.IsFabao() {
 				s.sendItemSyncPacket(item, int8(item.Slot), 0)
 			}
 		}
@@ -240,6 +240,9 @@ func resolveItemDetail(viewer *Player, itemID int32) (int32, string) {
 	if fabaoTpl, ok := fabao.GetTemplate(itemID); ok && fabaoTpl != nil {
 		return fabao.ClientProtoID(fabaoTpl.KindIndex, fabaoTpl.Quality, fabaoTpl.IconFrame),
 			fabao.FormatDetailDescription(fabaoTpl, fabaoTpl.RequiredLevel, fabaoTpl.Quality, 0, nil, 0, fabaoTpl.DefaultSkillID, fabaoTpl.DefaultEffects)
+	}
+	if fabaoMat, ok := fabao.GetMaterialSpec(itemID); ok && fabaoMat != nil {
+		return fabaoMat.TemplateID, fabao.FormatMaterialDetailDescription(fabaoMat, 0)
 	}
 	if tpl, ok := config.GetEquipmentTemplate(itemID); ok {
 		qTier := config.ParseQualityTier(tpl.Quality)
@@ -510,7 +513,11 @@ func (s *GameSession) handleOpenInlayPanel(equipInstanceID int64) {
 	equip.SyncMetaFromTemplate()
 	normalizeItemLegacyGems(equip)
 	if !equip.IsWing() && equip.SocketCount <= 0 {
-		s.SendNotice(fmt.Sprintf("【%s】尚未开启凹槽，请先前往长安天工铸造师处开启凹槽", equip.Name))
+		if equip.IsFabao() {
+			s.SendNotice(fmt.Sprintf("【%s】尚未开启凹槽，请先前往长安法宝大师处开启凹槽", equip.Name))
+		} else {
+			s.SendNotice(fmt.Sprintf("【%s】尚未开启凹槽，请先前往长安天工铸造师处开启凹槽", equip.Name))
+		}
 		return
 	}
 
@@ -553,6 +560,9 @@ func (s *GameSession) sendInlayPanelData(equip *Item) {
 		qTier = config.QualityCommon
 	}
 	clientProto := config.ClientPrototypeID(equip.TemplateID, qTier)
+	if equip.IsFabao() {
+		clientProto = equip.FabaoProtoID()
+	}
 	entries := equip.BuildSocketEntries()
 
 	iconPkt := protocol.NewPacket(protocol.OpUITextInjector)
@@ -649,7 +659,10 @@ func (s *GameSession) handleNativeInlayGem(equipID, gemID int64, slotIdx int8) {
 	}
 
 	if isEq {
-		s.sendItemSyncPacket(equip, int8(equip.Slot), 0)
+		if !equip.IsFabao() {
+			s.sendItemSyncPacket(equip, int8(equip.Slot), 0)
+		}
+		s.syncSceneRealmBadge()
 	} else if _, eqSlot, ok := s.player.FindBagItem(equip.InstanceID); ok && eqSlot > 0 {
 		s.sendItemSyncPacket(equip, 0, eqSlot-1)
 	}
@@ -682,7 +695,10 @@ func (s *GameSession) handleNativeExtractGem(equipID int64, slotIdx int8) {
 		}
 	}
 	if isEq {
-		s.sendItemSyncPacket(equip, int8(equip.Slot), 0)
+		if !equip.IsFabao() {
+			s.sendItemSyncPacket(equip, int8(equip.Slot), 0)
+		}
+		s.syncSceneRealmBadge()
 	} else if _, eqSlot, ok := s.player.FindBagItem(equip.InstanceID); ok && eqSlot > 0 {
 		s.sendItemSyncPacket(equip, 0, eqSlot-1)
 	}
@@ -778,8 +794,41 @@ func (s *GameSession) handleNativeWingFeatherAction(wingID, featherID int64, slo
 	}
 }
 
-// handleEquipItem 穿戴背包装备
+// handleEquipItem 穿戴背包装备；若目标为法宝则直接佩戴至人物法宝空栏位，禁止装入普通装备栏
 func (s *GameSession) handleEquipItem(instanceID int64) {
+	if bagItem, _, ok := s.player.FindBagItem(instanceID); ok && bagItem != nil {
+		bagItem.SyncMetaFromTemplate()
+		if bagItem.IsFabao() {
+			fb := s.player.EnsureFabao()
+			targetSlot := -1
+			for i := 0; i < FabaoEquipSlotCount; i++ {
+				if fb.Slots[i] == nil {
+					targetSlot = i
+					break
+				}
+			}
+			if targetSlot < 0 {
+				s.SendNotice("人物法宝栏位已满，请前往人物法宝界面更换佩戴")
+				return
+			}
+			equipped, _, _, err := s.player.EquipFabaoToSlot(instanceID, targetSlot)
+			if err != nil {
+				s.SendNotice(err.Error())
+				return
+			}
+			_ = s.SendPacket(protocol.NewPacket(protocol.OpInventoryAction).AddShort(3).AddInt(int32(equipped.InstanceID)))
+			s.syncSceneRealmBadge()
+			s.SyncVitals()
+			s.sendCharacterSkillList()
+			if int(s.player.EnsureFabao().DisplaySlot) == targetSlot {
+				s.BroadcastFabaoAppearance()
+			}
+			_ = s.SavePlayer()
+			s.SendNotice(fmt.Sprintf("已将【%s】佩戴至人物法宝第%d栏", equipped.Name, targetSlot+1))
+			return
+		}
+	}
+
 	beforeSets := EvaluateEquipmentSets(s.player.Equipment)
 	equippedItem, oldItem, err := s.player.EquipItemFromBag(instanceID)
 	if err != nil {

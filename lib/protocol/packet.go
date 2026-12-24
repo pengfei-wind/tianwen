@@ -55,7 +55,9 @@ const (
 	OpBulletinBoard         = 1533 // 登录公告弹窗与系统公告面板（Form 87）
 	OpHeartbeat             = 1074 // 心跳保活
 	OpSystemNotice          = 1044 // 系统公告通知
+	OpBattleReward          = 1049 // 战后经验银两修为与掉落横幅通知
 	OpUIForm                = 1608 // 动态 UI 窗体交互
+	OpSpecialShop           = 1601 // 特殊货币商店（通宝/积分/声望/功德商店，Form 7）
 	OpSectDescription       = 1602 // 门派说明与加点推荐查询
 	OpAppearance            = 1603 // 角色装备、武器及羽翼外观下发
 	OpFabaoAppearance       = 1180 // 法宝地图环绕外观显示与隐藏

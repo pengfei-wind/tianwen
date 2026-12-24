@@ -1168,6 +1168,11 @@ func (p *Player) EquipItemFromBag(instanceID int64) (*Item, *Item, error) {
 
 	targetItem.SyncMetaFromTemplate()
 
+	if targetItem.IsFabao() {
+		p.Bag.mu.Unlock()
+		return nil, nil, fmt.Errorf("法宝请前往人物法宝界面佩戴")
+	}
+
 	if targetItem.Slot <= 0 || targetItem.Slot > 17 {
 		p.Bag.mu.Unlock()
 		return nil, nil, fmt.Errorf("该物品不可作为装备穿戴")

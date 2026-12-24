@@ -1230,6 +1230,11 @@ func (e *Env[S]) giftMaterialToTarget(s S, selected *player.Item) {
 	if s.Player() == nil || selected == nil {
 		return
 	}
+	if selected.IsBind {
+		s.SendNotice("绑定物品无法赠送")
+		e.refreshGiftPanelInPlace(s)
+		return
+	}
 	targetID := s.PanelState().GiftUI.targetID
 	if targetID <= 0 || targetID == s.Player().CharID {
 		s.SendNotice("赠送目标无效")
@@ -1269,6 +1274,14 @@ func (e *Env[S]) giftMaterialToTarget(s S, selected *player.Item) {
 		unlockSessionsInOrderSlice(locked)
 		s.SessionLock()
 		s.SendNotice(err.Error())
+		e.refreshGiftPanelInPlace(s)
+		return
+	}
+	if removedItem.IsBind {
+		e.rollbackGiftMaterialItem(s, removedItem, origSlot, removedItem.InstanceID)
+		unlockSessionsInOrderSlice(locked)
+		s.SessionLock()
+		s.SendNotice("绑定物品无法赠送")
 		e.refreshGiftPanelInPlace(s)
 		return
 	}
@@ -1335,6 +1348,11 @@ func (e *Env[S]) giftItemToTarget(s S, selected *player.Item) {
 	if s.Player() == nil || selected == nil {
 		return
 	}
+	if selected.IsBind {
+		s.SendNotice("绑定物品无法赠送")
+		e.refreshGiftPanelInPlace(s)
+		return
+	}
 	targetID := s.PanelState().GiftUI.targetID
 	if targetID <= 0 || targetID == s.Player().CharID {
 		s.SendNotice("赠送目标无效")
@@ -1374,6 +1392,14 @@ func (e *Env[S]) giftItemToTarget(s S, selected *player.Item) {
 		unlockSessionsInOrderSlice(locked)
 		s.SessionLock()
 		s.SendNotice(err.Error())
+		e.refreshGiftPanelInPlace(s)
+		return
+	}
+	if removedItem.IsBind {
+		e.rollbackGiftItem(s, removedItem, origSlot, removedItem.InstanceID)
+		unlockSessionsInOrderSlice(locked)
+		s.SessionLock()
+		s.SendNotice("绑定物品无法赠送")
 		e.refreshGiftPanelInPlace(s)
 		return
 	}
