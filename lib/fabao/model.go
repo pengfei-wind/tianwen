@@ -776,6 +776,13 @@ var allRandomEffectKinds = []string{
 	RandomEffectVsBackReduce,
 }
 
+// AllRandomEffectKinds 返回全部法宝随机特效类型副本
+func AllRandomEffectKinds() []string {
+	out := make([]string, len(allRandomEffectKinds))
+	copy(out, allRandomEffectKinds)
+	return out
+}
+
 // RollRandomEffects 随机生成 1 至 2 条法宝随机特效（对人物/前排/后排增减伤）
 func RollRandomEffects() []RandomEffectEntry {
 	count := 1

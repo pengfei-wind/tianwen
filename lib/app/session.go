@@ -463,6 +463,9 @@ func (s *GameSession) Dispatch(pkt *protocol.Packet) {
 	case protocol.OpUIForm:
 		s.handleUIForm(pkt)
 
+	case protocol.OpDynamicMenu:
+		s.handleDynamicMenu(pkt)
+
 	case protocol.OpCameraAnchor:
 		s.handleCameraAnchor(pkt)
 

@@ -40,6 +40,10 @@ const (
 	MobMapModelID int32 = 310001
 	// MobBattleModelID 巡逻小鬼火战斗模型编号
 	MobBattleModelID int32 = 310001
+	// MobWanderInteractionType 客户端原生巡逻怪交互类型（200/201 启用客户端自主巡逻与点击开战）
+	MobWanderInteractionType int16 = 201
+	// MobWanderRadius 客户端原生巡逻怪围绕出生点的巡逻半径
+	MobWanderRadius int32 = 3
 	// MobEncounterRange 触发遭遇战的切比雪夫距离阈值
 	MobEncounterRange int16 = 2
 
@@ -58,10 +62,8 @@ const (
 	npcEntityIDStart    int32   = 180000
 	npcEntityIDStride   int32   = 10
 	npcEntityIDWrap     int32   = 10000
-	mobEntityIDStart    int32   = 88000000
-	mobEntityIDStride   int32   = 10
 	bossIDOffset        int32   = 1
-	mobIDOffset         int32   = 11
+	mobIDOffset         int32   = 5
 	bossSkillCastChance float64 = 0.50
 )
 
@@ -164,13 +166,9 @@ func EntityIDBase(mapID int32) int32 {
 	return npcEntityIDStart + slot*npcEntityIDStride
 }
 
-// MobEntityIDBase 按副本实例地图编号计算该层巡逻随从编号起始值（88000000 起，符合客户端移动实体消隐区间）
+// MobEntityIDBase 按副本实例地图编号计算该层巡逻随从编号起始值（紧随土地公与妖王之后，落在客户端 NPC 消隐区间 [1,299999] 内）
 func MobEntityIDBase(mapID int32) int32 {
-	offset := mapID - fuben.InstanceMapIDBase
-	if offset < 1 {
-		offset = 1
-	}
-	return mobEntityIDStart + (offset-1)*mobEntityIDStride
+	return EntityIDBase(mapID) + mobIDOffset
 }
 
 func init() {
@@ -202,7 +200,8 @@ type FloorStats struct {
 	BossHP      int32
 	MinionHP    int32
 	HighAtk     int32 // 偏攻型妖王攻击
-	LowAtk      int32 // 偏防型妖王与随从攻击
+	LowAtk      int32 // 偏防型妖王攻击
+	MinionAtk   int32 // 随从攻击
 	HighDef     int32 // 偏防型妖王防御
 	LowDef      int32 // 偏攻型妖王与随从防御
 	BossSpeed   int16
@@ -523,12 +522,13 @@ func CalcFloorStats(floor int32, avgLevel ...int16) FloorStats {
 	avg := normalizeAvgLevel(avgLevel...)
 	step := int64(floor - 1)
 
-	baseFloorAtk := int64(1000) + step*500
+	baseFloorAtk := int64(1000) + step*600
 	levelMult := 1.0 + float64(avg-1)*0.005
 	lowAtk := clampStatInt32(int64(math.Round(float64(baseFloorAtk) * levelMult)))
 	highAtk := clampStatInt32(int64(math.Round(float64(lowAtk) * 1.8)))
+	minionAtk := clampStatInt32(int64(math.Round(float64(highAtk) * 0.60)))
 
-	bossHP64 := (int64(15000) + int64(avg)*450) + step*(int64(4500)+int64(avg)*120)
+	bossHP64 := (int64(10000) + int64(avg)*300) + step*(int64(3000)+int64(avg)*80)
 	if bossHP64 > math.MaxInt32 {
 		bossHP64 = math.MaxInt32
 	}
@@ -548,6 +548,7 @@ func CalcFloorStats(floor int32, avgLevel ...int16) FloorStats {
 		MinionHP:    int32(minionHP64),
 		HighAtk:     highAtk,
 		LowAtk:      lowAtk,
+		MinionAtk:   minionAtk,
 		HighDef:     clampStatInt32(highDef64),
 		LowDef:      clampStatInt32(lowDef64),
 		BossSpeed:   clampStatInt16(int64(80)+int64(avg)*2+step*6, 5000),
@@ -781,8 +782,8 @@ func makeMinionSpec(stats FloorStats, unitID int32, npcID int32, pos int16) fube
 		MaxHP:    stats.MinionHP,
 		MP:       500,
 		MaxMP:    500,
-		PhysAtk:  stats.LowAtk,
-		MagAtk:   stats.LowAtk,
+		PhysAtk:  stats.MinionAtk,
+		MagAtk:   stats.MinionAtk,
 		PhysDef:  stats.LowDef,
 		MagDef:   stats.LowDef,
 		Speed:    stats.MinionSpeed,

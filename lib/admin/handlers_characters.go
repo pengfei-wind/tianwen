@@ -189,7 +189,9 @@ func exportInventoryDTOs(inv *app.Inventory) []inventoryItemDTO {
 			EnhanceLevel: it.EnhanceLevel,
 			IsBind:       it.IsBind,
 		}
-		if it.Type == app.ItemTypeEquip || it.Slot != app.EquipSlotNone {
+		if it.IsFabao() {
+			populateFabaoItemDTO(it, &dto)
+		} else if it.Type == app.ItemTypeEquip || it.Slot != app.EquipSlotNone {
 			dto.RequiredLevel = it.RequiredLevel
 			dto.Quality = it.Quality
 			dto.IsWing = it.IsWing()
@@ -250,6 +252,10 @@ func buildCharacterExtendedDTO(p *app.Player) characterExtendedDTO {
 	if activeSP != nil {
 		unassigned = activeSP.UnassignedPoints
 	}
+	fabaoDisplay := int8(-1)
+	if p.Fabao != nil && p.Fabao.DisplaySlot >= -1 && int(p.Fabao.DisplaySlot) < app.FabaoEquipSlotCount {
+		fabaoDisplay = p.Fabao.DisplaySlot
+	}
 	dto := characterExtendedDTO{
 		Exp:               p.Exp,
 		NextLevelExp:      p.NextLevelExp,
@@ -279,6 +285,8 @@ func buildCharacterExtendedDTO(p *app.Player) characterExtendedDTO {
 		BagItems:          exportInventoryDTOs(p.Bag),
 		MaterialItems:     exportInventoryDTOs(p.MaterialBag),
 		EquipItems:        exportInventoryDTOs(p.Equipment),
+		FabaoItems:        exportFabaoSlotDTOs(p.Fabao),
+		FabaoDisplaySlot:  fabaoDisplay,
 		StorageItems:      exportInventoryDTOs(p.Storage),
 		PetCount:          len(p.Pets),
 		SkillCount:        len(p.Skills.Skills),
@@ -882,6 +890,8 @@ type characterItemsRequest struct {
 	Slot        *int16             `json:"slot"`
 	EquipSpec   *EquipCustomSpec   `json:"equip_spec,omitempty"`
 	FeatherSpec *FeatherCustomSpec `json:"feather_spec,omitempty"`
+	FabaoSpec   *FabaoCustomSpec   `json:"fabao_spec,omitempty"`
+	DisplaySlot *int8              `json:"display_slot,omitempty"`
 }
 
 func lookupJSONFieldFold(fields map[string]json.RawMessage, target string) (json.RawMessage, bool) {

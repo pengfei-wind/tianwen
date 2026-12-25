@@ -12,10 +12,11 @@ import (
 const (
 	sceneDespawnCoord    int16 = 999
 	sceneAOIRange        int16 = 18
-	playerFlagInBattle   int32 = 0x10   // 角色战斗中头顶双剑闪烁状态位
-	playerFlagTeamLeader int32 = 0x40   // 角色为队长时头顶队旗状态位
-	playerFlagSpectating int32 = 0x1000 // 角色观战中头顶眼睛状态位
-	playerAttrStatusFlag int32 = 33     // OpPlayerWealth 同步角色状态位掩码的属性编号
+	playerFlagInBattle   int32 = 0x10     // 角色战斗中头顶双剑闪烁状态位
+	playerFlagTeamLeader int32 = 0x40     // 角色为队长时头顶队旗状态位
+	playerFlagSpectating int32 = 0x1000   // 角色观战中头顶眼睛状态位
+	playerFlagInTeam     int32 = 0x200000 // 角色处于队伍中状态位
+	playerAttrStatusFlag int32 = 33       // OpPlayerWealth 同步角色状态位掩码的属性编号
 )
 
 func absInt16(v int16) int16 {
@@ -495,9 +496,12 @@ func (e *Env[S]) snapshotFromPlayer(s S) (ScenePlayerSnapshot, bool) {
 	}, true
 }
 
-// computeScenePlayerFlags 汇总玩家当前在场景中的头顶状态位掩码（队长、战斗、观战等）
+// computeScenePlayerFlags 汇总玩家当前在场景中的状态位掩码（组队、队长、战斗、观战等）
 func (e *Env[S]) computeScenePlayerFlags(charID int32, inBattle, spectating bool) int32 {
 	var flags int32
+	if e.Team.InTeam(charID) {
+		flags |= playerFlagInTeam
+	}
 	if e.Team.Leader(charID) == charID {
 		flags |= playerFlagTeamLeader
 	}
@@ -819,6 +823,18 @@ func newPlayerStatusFlagsPacket(charID, flags int32) *protocol.Packet {
 		AddInt(1).
 		AddInt(playerAttrStatusFlag).
 		AddInt(flags)
+}
+
+// syncSelfStatusFlags 向玩家自身同步组队与队长状态位掩码，不写入战斗/观战位以免客户端残留双剑并锁死移动
+func (e *Env[S]) syncSelfStatusFlags(charID int32) {
+	if charID <= 0 {
+		return
+	}
+	sess, ok := e.Scene.GetSession(charID)
+	if !ok || sess.IsNil() || sess.IsClosed() {
+		return
+	}
+	_ = sess.SendPacket(newPlayerStatusFlagsPacket(charID, e.computeScenePlayerFlags(charID, false, false)))
 }
 
 func (e *Env[S]) broadcastSceneStatusFlags(charID, mapID int32, inBattle, spectating bool) {

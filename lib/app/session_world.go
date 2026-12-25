@@ -19,7 +19,7 @@ func newMapNPCDataPacket(n tw_map.MapNPC) *protocol.Packet {
 	pkt.AddShort(n.InteractionType)
 	pkt.AddShort(n.WeaponClass)
 	pkt.AddString(n.Name)
-	pkt.AddInt(0)
+	pkt.AddInt(n.WanderRadius)
 	pkt.AddInt(0)
 	pkt.AddInt(0)
 	pkt.AddByte(0)
@@ -250,7 +250,8 @@ func (s *GameSession) handleCameraAnchor(pkt *protocol.Packet) {
 			s.sendActiveSetActivationNotice()
 		}
 		if shouldBroadcastLogin && playerName != "" {
-			broadcastGeneralSystemNotice(FormatLoginBroadcastMessage(playerName), s)
+			rank := LookupPlayerPowerRank(charID)
+			broadcastGeneralSystemNotice(FormatLoginBroadcastMessage(playerName, rank), s)
 		}
 		if shouldBroadcastLogin {
 			s.deliverLoginAutoAnnouncement()

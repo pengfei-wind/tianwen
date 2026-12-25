@@ -84,9 +84,11 @@ type Env[S Session] struct {
 	FindSceneSessionByID   func(charID int32) (S, bool)
 	FindScenePlayerByName  func(name string) (*player.Player, bool)
 	ListOnlineSessions     func() []S
+	ListOnlinePlayers      func() []*player.Player
 	RemoveOfflineFriend    func(targetID, selfID int32)
 	BroadcastPlayerTrumpet func(sender string, vipLevel int8, msg string) int
 	ResolveItemDetail      func(p *player.Player, itemID int32) (int32, string)
+	rankCache              powerRankCache
 }
 
 func lockSessionsInOrderSlice[S Session](sessions []S) []S {
@@ -139,6 +141,7 @@ type State struct {
 	EquipAppendUI equipAppendPanelState
 	GiftUI        giftPanelState
 	AdvancedUI    advancedPanelState
+	PowerRankUI   powerRankPanelState
 	SeePlayerUI   seePlayerPanelState
 	PetMountUI    petMountSessionState
 	VipUI         vipPanelState
@@ -157,6 +160,7 @@ func (st *State) Reset() {
 	st.EquipAppendUI.reset()
 	st.GiftUI.reset()
 	st.AdvancedUI.reset()
+	st.PowerRankUI.reset()
 	st.SeePlayerUI.reset()
 	st.PetMountUI.reset()
 	st.VipUI.reset()
@@ -267,6 +271,9 @@ func (st *State) IsGiftPageOpen() bool { return st != nil && st.GiftUI.pageOpen 
 
 // IsAdvancedPageOpen 判断人物高级属性面板是否开启
 func (st *State) IsAdvancedPageOpen() bool { return st != nil && st.AdvancedUI.pageOpen }
+
+// IsPowerRankPageOpen 判断实力排行榜面板是否开启
+func (st *State) IsPowerRankPageOpen() bool { return st != nil && st.PowerRankUI.pageOpen }
 
 // IsSeePlayerPageOpen 判断查看他人面板是否开启
 func (st *State) IsSeePlayerPageOpen() bool { return st != nil && st.SeePlayerUI.pageOpen }
@@ -403,17 +410,23 @@ type advancedPanelState struct {
 func (st *advancedPanelState) reset() { *st = advancedPanelState{} }
 
 type seePlayerPanelState struct {
-	pageOpen   bool
-	tab        int
-	subView    int
-	targetID   int32
-	targetName string
+	pageOpen            bool
+	tab                 int
+	subView             int
+	targetID            int32
+	targetName          string
+	returnToPowerRank   bool
+	returnPowerRankTab  int
+	returnPowerRankPage int
 }
 
 func (st *seePlayerPanelState) reset() { *st = seePlayerPanelState{} }
 func (st *seePlayerPanelState) close() {
 	st.pageOpen = false
 	st.subView = ui.SeePlayerSubViewMain
+	st.returnToPowerRank = false
+	st.returnPowerRankTab = 0
+	st.returnPowerRankPage = 0
 }
 
 type bulkAllocPanelState struct {

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"tw_wind/config"
 	"tw_wind/lib/app"
+	"tw_wind/lib/fabao"
 	"tw_wind/lib/storage"
 )
 
@@ -129,6 +130,16 @@ type inventoryItemDTO struct {
 	Quality            int8                        `json:"quality,omitempty"`
 	IsWing             bool                        `json:"is_wing,omitempty"`
 	WingLayer          int8                        `json:"wing_layer,omitempty"`
+	IsFabao            bool                        `json:"is_fabao,omitempty"`
+	FabaoTier          int                         `json:"fabao_tier,omitempty"`
+	FabaoAppendLevel   int16                       `json:"fabao_append_level,omitempty"`
+	FabaoSkillID       int32                       `json:"fabao_skill_id,omitempty"`
+	FabaoSkillName     string                      `json:"fabao_skill_name,omitempty"`
+	FabaoEffects       []fabao.EffectEntry         `json:"fabao_effects,omitempty"`
+	FabaoEffectTexts   []string                    `json:"fabao_effect_texts,omitempty"`
+	FabaoRandomEffects []fabao.RandomEffectEntry   `json:"fabao_random_effects,omitempty"`
+	FabaoRandomTexts   []string                    `json:"fabao_random_texts,omitempty"`
+	FabaoStats         *FabaoStatsDTO              `json:"fabao_stats,omitempty"`
 	IsFeather          bool                        `json:"is_feather,omitempty"`
 	FeatherTier        int8                        `json:"feather_tier,omitempty"`
 	FeatherStats       *CraftedFeatherStatsDTO     `json:"feather_stats,omitempty"`
@@ -175,6 +186,8 @@ type characterExtendedDTO struct {
 	BagItems          []inventoryItemDTO `json:"bag_items"`
 	MaterialItems     []inventoryItemDTO `json:"material_items"`
 	EquipItems        []inventoryItemDTO `json:"equip_items"`
+	FabaoItems        []inventoryItemDTO `json:"fabao_items"`
+	FabaoDisplaySlot  int8               `json:"fabao_display_slot"`
 	StorageItems      []inventoryItemDTO `json:"storage_items"`
 	PetCount          int                `json:"pet_count"`
 	SkillCount        int                `json:"skill_count"`

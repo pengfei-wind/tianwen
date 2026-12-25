@@ -2369,7 +2369,7 @@ func (h *TowerHub) DestroyInstance(mapID int32) {
 }
 
 func (h *TowerHub) StepWanderOnce(mapID int32) bool {
-	moves, aggroLeaderID, aggroMobID, active := h.mgr.StepWander(mapID, func(leaderID int32) (bool, int16, int16) {
+	_, aggroLeaderID, aggroMobID, active := h.mgr.StepWander(mapID, func(leaderID int32) (bool, int16, int16) {
 		leaderSnap, hasLeader := GlobalSceneHub.GetSnapshot(leaderID)
 		if !hasLeader || leaderSnap.MapID != mapID || leaderSnap.InBattle || leaderSnap.Spectating {
 			return false, 0, 0
@@ -2378,18 +2378,6 @@ func (h *TowerHub) StepWanderOnce(mapID int32) bool {
 	})
 	if !active {
 		return false
-	}
-
-	if len(moves) > 0 {
-		sessions := GlobalSceneHub.ListOtherSessions(mapID, 0)
-		for _, mv := range moves {
-			movePkt := newPlayerPlacementPacket(mv.EntityID, mv.X, mv.Y, mapID, 0)
-			for _, sess := range sessions {
-				if sess != nil && !sess.isClosed() {
-					_ = sess.SendPacket(movePkt)
-				}
-			}
-		}
 	}
 
 	if aggroLeaderID > 0 && aggroMobID > 0 {
@@ -2482,19 +2470,11 @@ func (h *TowerHub) HandleBattleFinished(hook *towerBattleHook, outcome int8, lea
 	if outcome == BattleOutcomeVictory {
 		sessions := GlobalSceneHub.ListOtherSessions(hook.MapID, 0)
 		leavePkt := newPlayerLeavePacket(hook.EntityID)
-		isMinion := TowerMonsterKind(hook.Kind) == TowerMonsterMinion
-		var despawnPkt *protocol.Packet
-		if isMinion {
-			despawnPkt = newPlayerPlacementPacket(hook.EntityID, sceneDespawnCoord, sceneDespawnCoord, hook.MapID, 3)
-		}
 		for _, sess := range sessions {
 			if sess == nil || sess.isClosed() {
 				continue
 			}
 			_ = sess.SendPacket(leavePkt)
-			if despawnPkt != nil {
-				_ = sess.SendPacket(despawnPkt)
-			}
 			if res.ClearedAll {
 				sess.SendNotice(fmt.Sprintf("已击败本层全部妖魔（最后击败：%s），可前往北端传送阵进入下一层！", res.DefeatedName))
 			} else {
@@ -2509,37 +2489,12 @@ func (h *TowerHub) HandleBattleFinished(hook *towerBattleHook, outcome int8, lea
 	}
 }
 
-func sendTowerWanderingMobToSession(s *GameSession, ent TowerEntity, mapID int32, level int16) {
-	_ = s.SendPacket(tower.MobAppearancePacket(ent, level, SectShushan))
-	_ = s.SendPacket(newPlayerPlacementPacket(ent.ID, ent.X, ent.Y, mapID, 3))
-}
-
 func (s *GameSession) sendTowerWanderingMobs() {
-	if s == nil || s.scene == nil || !fuben.IsFubenMapID(s.scene.MapID) {
-		return
-	}
-	mapID := s.scene.MapID
-	mobs, floor := GlobalTowerHub.mgr.ListAliveWanderingMobs(mapID)
-	if len(mobs) == 0 {
-		return
-	}
-	level := tower.CalcFloorStats(floor, GlobalTowerHub.mgr.GetInstanceAvgLevel(mapID)).Level
-	for _, ent := range mobs {
-		sendTowerWanderingMobToSession(s, ent, mapID, level)
-	}
+	// 巡逻随从已统一走 OpNPCData (2030) 原生巡逻 NPC 通道，由 sendMapNPCs 下发
 }
 
 func (s *GameSession) sendTowerWanderingMobByID(mapID, entityID int32) bool {
-	if s == nil || !fuben.IsFubenMapID(mapID) {
-		return false
-	}
-	ent, floor, ok := GlobalTowerHub.GetEntitySnapshot(mapID, entityID)
-	if !ok || ent.Kind != TowerMonsterMinion {
-		return false
-	}
-	level := tower.CalcFloorStats(floor, GlobalTowerHub.mgr.GetInstanceAvgLevel(mapID)).Level
-	sendTowerWanderingMobToSession(s, ent, mapID, level)
-	return true
+	return false
 }
 
 func (h *TowerHub) repositionPartyToEntrance(mapID int32, leader *GameSession) {
@@ -3316,8 +3271,13 @@ func NewTeamHub() *TeamHub {
 	return social.NewTeamHub()
 }
 
-func FormatLoginBroadcastMessage(playerName string) string {
-	return social.FormatLoginBroadcastMessage(playerName)
+func FormatLoginBroadcastMessage(playerName string, rank int) string {
+	return social.FormatLoginBroadcastMessage(playerName, rank)
+}
+
+// LookupPlayerPowerRank 查询角色当前在实力排行榜中的名次（从 1 开始，未上榜返回 0）
+func LookupPlayerPowerRank(charID int32) int {
+	return panelEnv.LookupPlayerPowerRank(charID)
 }
 
 func OnlineSceneSessionCount(mapID int32) int {
@@ -3328,6 +3288,7 @@ func ResetMultiplayerStateForTest() {
 	GlobalSceneHub.Reset()
 	GlobalTeamHub.Reset()
 	GlobalSparHub.Reset()
+	panelEnv.InvalidatePowerRankCache()
 }
 
 func parseChatChannelToggle(pkt *protocol.Packet) (channel int16, enabled bool, ok bool) {
@@ -3587,6 +3548,12 @@ func init() {
 		}
 		return out
 	}
+	panelEnv.ListOnlinePlayers = func() []*Player {
+		if OnlinePlayers == nil {
+			return nil
+		}
+		return OnlinePlayers.ListOnlinePlayers()
+	}
 	panelEnv.RemoveOfflineFriend = removeFriendFromOfflineRecord
 	panelEnv.BroadcastPlayerTrumpet = func(sender string, vipLevel int8, msg string) int {
 		if OnlinePlayers == nil {
@@ -3728,6 +3695,11 @@ func (s *GameSession) useStatRespecPill(instanceID int64) {
 
 func (s *GameSession) OpenVipPanel() {
 	panelEnv.OpenVipPanel(s)
+}
+
+// OpenPowerRankPanel 打开实力排行榜窗体（Form 246）
+func (s *GameSession) OpenPowerRankPanel() bool {
+	return panelEnv.OpenPowerRankPanel(s)
 }
 
 func (s *GameSession) OpenForgeWorkshop(npcDef *npc.Definition) bool {
@@ -4002,6 +3974,10 @@ func SetBattleFleeRandFloat(fn func() float64) func() {
 
 func SetBattleEnemySkillRandFloat(fn func() float64) func() {
 	return battle.SetBattleEnemySkillRandFloat(fn)
+}
+
+func SetBattleEnemyTargetRandIntn(fn func(n int) int) func() {
+	return battle.SetBattleEnemyTargetRandIntn(fn)
 }
 
 func SetTrialFireEssenceRollForTest(fn func() (dropRoll float64, tierRoll int)) func() {

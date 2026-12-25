@@ -434,6 +434,41 @@ func (s *SQLiteStore) GetCharacter(charID int32) (*CharacterRecord, error) {
 	return &r, nil
 }
 
+// ListAllActiveCharacters 查询全部未冻结且所属账号未封禁的角色记录
+func (s *SQLiteStore) ListAllActiveCharacters() ([]*CharacterRecord, error) {
+	if s == nil || s.readDB == nil {
+		return nil, ErrNotFound
+	}
+	query := `
+	SELECT c.char_id, c.account_id, c.slot_index, c.name, c.sect_id, c.sect_code, c.race_code, c.gender,
+	       c.level, c.sprite_id, c.map_id, c.x, c.y, c.hp, c.mp, c.sp, c.silver_coins, c.reserve_coins,
+	       c.immortal_crystals, c.reincarnation, c.status, c.revision, c.data, c.created_at, c.updated_at
+	FROM characters c
+	INNER JOIN accounts a ON a.account_id = c.account_id
+	WHERE c.status = 0 AND a.status != 2
+	ORDER BY c.char_id ASC
+	`
+	rows, err := s.readDB.Query(query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	list := make([]*CharacterRecord, 0)
+	for rows.Next() {
+		var r CharacterRecord
+		if err := rows.Scan(
+			&r.CharID, &r.AccountID, &r.SlotIndex, &r.Name, &r.SectID, &r.SectCode, &r.RaceCode, &r.Gender,
+			&r.Level, &r.SpriteID, &r.MapID, &r.X, &r.Y, &r.HP, &r.MP, &r.SP, &r.SilverCoins, &r.ReserveCoins,
+			&r.ImmortalCrystals, &r.Reincarnation, &r.Status, &r.Revision, &r.Data, &r.CreatedAt, &r.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		list = append(list, &r)
+	}
+	return list, rows.Err()
+}
+
 func (s *SQLiteStore) GetCharacterByName(name string) (*CharacterRecord, error) {
 	query := `
 	SELECT char_id, account_id, slot_index, name, sect_id, sect_code, race_code, gender,

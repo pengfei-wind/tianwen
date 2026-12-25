@@ -22,6 +22,7 @@ func (st *State) CloseAll() {
 	st.VipUI.close()
 	st.VipUI.pendingDialog = vipDialogNone
 	st.AdvancedUI.pageOpen = false
+	st.PowerRankUI.close()
 	st.PetMountUI.reset()
 	st.BulkAllocUI.close()
 }
@@ -39,6 +40,7 @@ func (st *State) CloseTransient() {
 	st.GiftUI.pageOpen = false
 	st.VipUI.close()
 	st.VipUI.pendingDialog = vipDialogNone
+	st.PowerRankUI.close()
 }
 
 // IsVipTrumpetOpen 判断 VIP 免费传音输入子视图是否处于打开状态
@@ -91,6 +93,9 @@ func (e *Env[S]) HandleFormClose(s S, resourceID int32) (handled bool, clearSilv
 	case ui.AdvancedFormID, ui.AdvancedFormBase:
 		st.AdvancedUI.pageOpen = false
 		return true, false, false
+	case ui.PowerRankFormID, ui.PowerRankFormBase:
+		st.PowerRankUI.close()
+		return true, false, false
 	case ui.PetMountFormID, ui.PetMountFormBase:
 		e.clearPetMountOwnState(s)
 		return true, false, false
@@ -114,6 +119,36 @@ func (e *Env[S]) HandleAdvancedUIForm(s S, subCmd, resourceID int32) {
 
 func (e *Env[S]) RefreshAdvancedPanelInPlace(s S) {
 	e.refreshAdvancedPanelInPlace(s)
+}
+
+// OpenPowerRankPanel 打开排行榜分类选择界面（Form 246）
+func (e *Env[S]) OpenPowerRankPanel(s S) bool {
+	return e.openPowerRankMenu(s)
+}
+
+// OpenPowerRankPanelAt 按指定榜单类型与页码打开排行榜列表界面（Form 246）
+func (e *Env[S]) OpenPowerRankPanelAt(s S, kind, page int, forceRefresh bool) bool {
+	return e.openPowerRankListAt(s, kind, page, forceRefresh)
+}
+
+// HandlePowerRankUIForm 处理实力排行榜窗体（Form 246）交互事件
+func (e *Env[S]) HandlePowerRankUIForm(s S, pkt *protocol.Packet, subCmd, resourceID, extra int32) {
+	e.handlePowerRankUIForm(s, pkt, subCmd, resourceID, extra)
+}
+
+// LookupPlayerPowerRank 查询角色当前在实力排行榜中的名次（从 1 开始，未上榜返回 0）
+func (e *Env[S]) LookupPlayerPowerRank(charID int32) int {
+	if e == nil {
+		return 0
+	}
+	return e.lookupPlayerPowerRank(charID)
+}
+
+// InvalidatePowerRankCache 清空实力排行榜缓存
+func (e *Env[S]) InvalidatePowerRankCache() {
+	if e != nil {
+		e.rankCache.invalidate()
+	}
 }
 
 func (e *Env[S]) HandleBulkAllocTextBatch(s S, pkt *protocol.Packet) {

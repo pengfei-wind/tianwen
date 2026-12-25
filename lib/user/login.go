@@ -442,14 +442,18 @@ func HandleLogin(w http.ResponseWriter, r *http.Request) {
 
 	username, password, ok := extractCredentials(request)
 	if !ok {
-		_ = protocol.WriteHTTPResponse(w, envelope.Session, envelope.Counter, protocol.NewLoginFailurePacket())
+		_ = protocol.WriteHTTPResponse(w, envelope.Session, envelope.Counter, protocol.NewFloatingNoticePacket("账号或密码错误"), protocol.NewLoginFailurePacket())
 		return
 	}
 
 	account, err := DefaultAccounts.AuthenticateOrRegister(username, password)
 	if err != nil {
 		log.Printf("[HTTP 5911] 账号 %s 认证失败: %v", username, err)
-		_ = protocol.WriteHTTPResponse(w, envelope.Session, envelope.Counter, protocol.NewLoginFailurePacket())
+		noticeMsg := "账号或密码错误"
+		if strings.Contains(err.Error(), "封禁") {
+			noticeMsg = "账号已被封禁"
+		}
+		_ = protocol.WriteHTTPResponse(w, envelope.Session, envelope.Counter, protocol.NewFloatingNoticePacket(noticeMsg), protocol.NewLoginFailurePacket())
 		return
 	}
 

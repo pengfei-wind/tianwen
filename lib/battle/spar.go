@@ -912,6 +912,48 @@ func (sb *SparBattle) firstLivingAllyOrSelfLocked(actor *sparFighter, targetID i
 	return actor
 }
 
+// pickSparPetAutoReviveTargetLocked 宠物自动复活优先拉起倒地主人，其次其他倒地队友与宠物，全员存活时治疗主人
+func (sb *SparBattle) pickSparPetAutoReviveTargetLocked(owner *sparFighter) int32 {
+	if owner == nil {
+		return 0
+	}
+	if sb.isActiveFighter(owner) && owner.hp <= 0 {
+		return owner.unitID
+	}
+	for _, f := range sb.fighters {
+		if f != nil && f.camp == owner.camp && sb.isActiveFighter(f) && f.unitID != owner.unitID && f.hp <= 0 {
+			return f.unitID
+		}
+	}
+	for _, f := range sb.fighters {
+		if f != nil && f.camp == owner.camp && sb.isActiveFighter(f) && f.pet != nil && f.pet.HP <= 0 {
+			return f.pet.ID
+		}
+	}
+	return owner.unitID
+}
+
+// pickSparPlayerAutoReviveTargetLocked 角色自动复活优先拉起倒地队友，其次倒地宠物，全员存活时治疗自身
+func (sb *SparBattle) pickSparPlayerAutoReviveTargetLocked(actor *sparFighter) (*sparFighter, *battlePetCombatant) {
+	if actor == nil {
+		return nil, nil
+	}
+	for _, f := range sb.fighters {
+		if f != nil && f.camp == actor.camp && sb.isActiveFighter(f) && f.hp <= 0 {
+			return f, nil
+		}
+	}
+	if actor.pet != nil && actor.pet.HP <= 0 {
+		return nil, actor.pet
+	}
+	for _, f := range sb.fighters {
+		if f != nil && f.camp == actor.camp && sb.isActiveFighter(f) && f.pet != nil && f.pet.HP <= 0 {
+			return nil, f.pet
+		}
+	}
+	return actor, nil
+}
+
 // resolveAllyReviveTargetLocked 查找复活技能目标，优先匹配指定的同阵营角色或宠物（无论存活或倒地），未命中时优先选取倒地友方
 func (sb *SparBattle) resolveAllyReviveTargetLocked(actor *sparFighter, requestedID int32) (*sparFighter, *battlePetCombatant) {
 	if requestedID > 0 {
@@ -935,15 +977,29 @@ func (sb *SparBattle) resolveAllyReviveTargetLocked(actor *sparFighter, requeste
 	return actor, nil
 }
 
+func (sb *SparBattle) isBattlePetUnitForSession(s Session, actorID int32) bool {
+	if sb == nil || s == nil || actorID <= 0 {
+		return false
+	}
+	sb.mu.Lock()
+	defer sb.mu.Unlock()
+	idx := sb.fighterIndexLocked(s)
+	if idx < 0 {
+		return false
+	}
+	f := sb.fighters[idx]
+	return sb.isActiveFighter(f) && f.pet != nil && f.pet.ID == actorID
+}
+
 func (sb *SparBattle) allLivingReadyLocked() bool {
 	for _, f := range sb.fighters {
 		if !sb.isActiveFighter(f) {
 			continue
 		}
-		if f.pet != nil && f.pendingPetCmd == nil {
+		if f.hp > 0 && f.pendingCmd == nil {
 			return false
 		}
-		if f.pendingCmd == nil && (f.hp > 0 || f.pet == nil) {
+		if f.pet != nil && f.pet.HP > 0 && f.pendingPetCmd == nil {
 			return false
 		}
 	}
@@ -1185,8 +1241,8 @@ func (sb *SparBattle) handleManualTurnTimeout(expectedRound int32) {
 		if !sb.isActiveFighter(f) || f.session.IsClosed() {
 			continue
 		}
-		needPlayer := f.pendingCmd == nil
-		needPet := f.pet != nil && f.pendingPetCmd == nil
+		needPlayer := f.hp > 0 && f.pendingCmd == nil
+		needPet := f.pet != nil && f.pet.HP > 0 && f.pendingPetCmd == nil
 		if !needPlayer && !needPet {
 			continue
 		}
@@ -1284,10 +1340,7 @@ func (sb *SparBattle) scheduleFighterAutoTurnLocked(idx int, expectedRound int32
 		return
 	}
 	f.stopAutoTimer()
-	delay := autoBattleTurnDelay
-	if delay <= 0 {
-		delay = 500 * time.Millisecond
-	}
+	delay := getAutoBattleTurnDelay()
 	f.autoTimer = time.AfterFunc(delay, func() {
 		sb.executeScheduledAutoTurn(idx, expectedRound)
 	})
@@ -1313,8 +1366,8 @@ func (sb *SparBattle) executeScheduledAutoTurn(idx int, expectedRound int32) {
 		oppID = oppPet.ID
 		oppPos = oppPet.Position
 	}
-	needPlayer := f.pendingCmd == nil
-	needPet := f.pet != nil && f.pendingPetCmd == nil
+	needPlayer := f.hp > 0 && f.pendingCmd == nil
+	needPet := f.pet != nil && f.pet.HP > 0 && f.pendingPetCmd == nil
 	if !sb.isActiveFighter(f) || (!needPlayer && !needPet) || oppID == 0 || !f.autoBattle {
 		sb.mu.Unlock()
 		return
@@ -1685,7 +1738,13 @@ func (sb *SparBattle) normalizeFighterCommandLocked(actor *sparFighter, sub *bat
 			sub.cmd.TargetID = actor.unitID
 			return
 		} else if sub.logic.IsRevive {
-			rt, rp := sb.resolveAllyReviveTargetLocked(actor, sub.cmd.TargetID)
+			var rt *sparFighter
+			var rp *battlePetCombatant
+			if sub.isAuto || !sub.cmd.Manual {
+				rt, rp = sb.pickSparPlayerAutoReviveTargetLocked(actor)
+			} else {
+				rt, rp = sb.resolveAllyReviveTargetLocked(actor, sub.cmd.TargetID)
+			}
 			if rt != nil {
 				sub.cmd.TargetID = rt.unitID
 			} else if rp != nil {
@@ -1742,29 +1801,10 @@ func (sb *SparBattle) normalizePetCommandLocked(actor *sparFighter, sub *battleS
 			pOwner, tPet := sb.findPetByUnitIDLocked(sub.cmd.TargetID)
 			validAllyFighter := tf != nil && tf.camp == actor.camp && sb.isActiveFighter(tf) && (logic.IsRevive || tf.hp > 0)
 			validAllyPet := pOwner != nil && pOwner.camp == actor.camp && sb.isActiveFighter(pOwner) && tPet != nil && (logic.IsRevive || tPet.HP > 0)
-			if !validAllyFighter && !validAllyPet {
-				if logic.IsRevive {
-					if sb.isActiveFighter(actor) && actor.hp <= 0 {
-						sub.cmd.TargetID = actor.unitID
-					} else {
-						picked := int32(0)
-						for _, f := range sb.fighters {
-							if f != nil && f.camp == actor.camp && sb.isActiveFighter(f) && f.hp <= 0 {
-								picked = f.unitID
-								break
-							}
-							if f != nil && f.camp == actor.camp && sb.isActiveFighter(f) && f.pet != nil && f.pet.HP <= 0 {
-								picked = f.pet.ID
-								break
-							}
-						}
-						if picked != 0 {
-							sub.cmd.TargetID = picked
-						} else {
-							sub.cmd.TargetID = actor.unitID
-						}
-					}
-				} else if actor.hp > 0 {
+			if logic.IsRevive && (sub.isAuto || !sub.cmd.Manual || (!validAllyFighter && !validAllyPet)) {
+				sub.cmd.TargetID = sb.pickSparPetAutoReviveTargetLocked(actor)
+			} else if !validAllyFighter && !validAllyPet {
+				if actor.hp > 0 {
 					sub.cmd.TargetID = actor.unitID
 				} else {
 					sub.cmd.TargetID = actor.pet.ID
@@ -2669,7 +2709,6 @@ func (sb *SparBattle) executeSparPetActionLocked(out *[]battleOutboundPacket, ow
 			var candidates []config.BattleStats
 			primaryTargetID := owner.unitID
 			hasTarget := false
-			firstDeadID := int32(0)
 
 			if logic.IsRevive {
 				for _, ally := range sb.fighters {
@@ -2681,9 +2720,6 @@ func (sb *SparBattle) executeSparPetActionLocked(out *[]battleOutboundPacket, ow
 						primaryTargetID = ally.unitID
 						hasTarget = true
 					}
-					if firstDeadID == 0 && ally.hp <= 0 {
-						firstDeadID = ally.unitID
-					}
 				}
 				for _, ally := range sb.fighters {
 					if ally == nil || ally.camp != owner.camp || !sb.isActiveFighter(ally) || ally.pet == nil {
@@ -2694,16 +2730,9 @@ func (sb *SparBattle) executeSparPetActionLocked(out *[]battleOutboundPacket, ow
 						primaryTargetID = ally.pet.ID
 						hasTarget = true
 					}
-					if firstDeadID == 0 && ally.pet.HP <= 0 {
-						firstDeadID = ally.pet.ID
-					}
 				}
-				if !hasTarget {
-					if firstDeadID != 0 {
-						primaryTargetID = firstDeadID
-					} else {
-						primaryTargetID = owner.unitID
-					}
+				if sub.isAuto || !sub.cmd.Manual || !hasTarget {
+					primaryTargetID = sb.pickSparPetAutoReviveTargetLocked(owner)
 				}
 			} else {
 				for _, ally := range sb.fighters {
@@ -2760,7 +2789,7 @@ func (sb *SparBattle) executeSparPetActionLocked(out *[]battleOutboundPacket, ow
 				actionTarget = plan.Hits[0].TargetID
 			}
 			actType := battleActionSkill
-			if hasReviveBattleEffect(effects) {
+			if shouldUseClientInstantSkillAction(logic, pet.ID, owner.unitID, pet.ID, effects) {
 				actType = battleActionClientInstant
 			}
 			sb.queueActionWithEffectsLocked(
@@ -3007,7 +3036,11 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 			candidates = append(candidates, caster)
 		case config.SkillScopeAlly:
 			if logic.IsRevive {
-				primaryTarget, primaryPet = sb.resolveAllyReviveTargetLocked(actor, sub.cmd.TargetID)
+				if sub.isAuto || !sub.cmd.Manual {
+					primaryTarget, primaryPet = sb.pickSparPlayerAutoReviveTargetLocked(actor)
+				} else {
+					primaryTarget, primaryPet = sb.resolveAllyReviveTargetLocked(actor, sub.cmd.TargetID)
+				}
 				if primaryTarget != nil {
 					primaryID = primaryTarget.unitID
 				} else if primaryPet != nil {
@@ -3483,8 +3516,12 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 	if len(plan.Hits) > 0 {
 		actionTarget = plan.Hits[0].TargetID
 	}
+	var ownPetID int32
+	if actor.pet != nil {
+		ownPetID = actor.pet.ID
+	}
 	actType := battleActionSkill
-	if hasReviveBattleEffect(effects) {
+	if shouldUseClientInstantSkillAction(logic, actor.unitID, actor.unitID, ownPetID, effects) {
 		actType = battleActionClientInstant
 	}
 	sb.queueActionWithEffectsLocked(
@@ -3517,7 +3554,7 @@ func (sb *SparBattle) maybeTriggerSparMagicDamageHealLocked(out *[]battleOutboun
 	sb.queueActionWithEffectsLocked(
 		out,
 		defender.unitID,
-		battleActionSkill,
+		battleActionClientInstant,
 		0,
 		defender.unitID,
 		healVis,

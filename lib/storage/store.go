@@ -39,6 +39,8 @@ type Store interface {
 
 	// GetAccountCharacters 查询账号下最多 3 个槽位的角色摘要
 	GetAccountCharacters(accountID int64) ([]*CharacterSummary, error)
+	// ListAllActiveCharacters 查询全部未冻结且所属账号未封禁的角色记录
+	ListAllActiveCharacters() ([]*CharacterRecord, error)
 	GetCharacter(charID int32) (*CharacterRecord, error)
 	GetCharacterByName(name string) (*CharacterRecord, error)
 	// CreateCharacter 在指定槽位（0-2）创建角色

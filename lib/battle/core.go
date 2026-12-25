@@ -85,8 +85,10 @@ var (
 	battleGodBlessRand     = rand.Float64
 	battleFleeRandMu       sync.RWMutex
 	battleFleeRand         = rand.Float64
-	battleEnemySkillRandMu sync.RWMutex
-	battleEnemySkillRand   = rand.Float64
+	battleEnemySkillRandMu  sync.RWMutex
+	battleEnemySkillRand    = rand.Float64
+	battleEnemyTargetRandMu sync.RWMutex
+	battleEnemyTargetRand   = rand.Intn
 )
 
 // SetBattleGodBlessRandFloat 替换神佑免死概率随机源并返回恢复函数（测试用）
@@ -168,6 +170,43 @@ func rollBattleEnemySkillFloat() float64 {
 		return rand.Float64()
 	}
 	return fn()
+}
+
+// SetBattleEnemyTargetRandIntn 替换敌方随机目标选择随机源并返回恢复函数（测试用）
+func SetBattleEnemyTargetRandIntn(fn func(n int) int) (restore func()) {
+	battleEnemyTargetRandMu.Lock()
+	prev := battleEnemyTargetRand
+	if fn != nil {
+		battleEnemyTargetRand = fn
+	} else {
+		battleEnemyTargetRand = rand.Intn
+	}
+	battleEnemyTargetRandMu.Unlock()
+	return func() {
+		battleEnemyTargetRandMu.Lock()
+		battleEnemyTargetRand = prev
+		battleEnemyTargetRandMu.Unlock()
+	}
+}
+
+func rollBattleEnemyTargetIntn(n int) int {
+	if n <= 1 {
+		return 0
+	}
+	battleEnemyTargetRandMu.RLock()
+	fn := battleEnemyTargetRand
+	battleEnemyTargetRandMu.RUnlock()
+	if fn == nil {
+		fn = rand.Intn
+	}
+	idx := fn(n)
+	if idx < 0 {
+		return 0
+	}
+	if idx >= n {
+		return n - 1
+	}
+	return idx
 }
 
 // ActiveBuff 参战单位身上的持续状态效果
@@ -2140,11 +2179,61 @@ func appendBattleEffect(pkt *protocol.Packet, effect BattleEffect) {
 		AddInt(effect.Trailing)
 }
 
+// hitsSameOwnerPeerBattleEffect 判断本次效果列表是否命中了与施法者同归属的另一单位（避免客户端动作 99 跳过解锁而卡顿）
+func hitsSameOwnerPeerBattleEffect(actorID, ownerID, petID int32, effects []BattleEffect) bool {
+	if len(effects) == 0 || ownerID <= 0 || petID <= 0 {
+		return false
+	}
+	var peerID int32
+	switch actorID {
+	case ownerID:
+		peerID = petID
+	case petID:
+		peerID = ownerID
+	default:
+		return false
+	}
+	for _, eff := range effects {
+		if eff.EntityID == peerID {
+			return true
+		}
+	}
+	return false
+}
+
+// shouldUseClientInstantSkillAction 判断技能是否应下发瞬时动作码 4，规避客户端动作 99 对同归属单位或治疗目标的忙碌锁超时
+func shouldUseClientInstantSkillAction(logic *config.SkillLogic, actorID, ownerID, petID int32, effects []BattleEffect) bool {
+	if hasReviveBattleEffect(effects) {
+		return true
+	}
+	if logic != nil {
+		if logic.TargetOwnPet {
+			return true
+		}
+		if (logic.Scope == config.SkillScopeAlly || logic.Scope == config.SkillScopeSelf) &&
+			(logic.Formula.EffectType == config.EffectTypeHealHP || logic.Formula.EffectType == config.EffectTypeHealMP) {
+			return true
+		}
+	}
+	return hitsSameOwnerPeerBattleEffect(actorID, ownerID, petID, effects)
+}
+
 func newBattleEffectsPacket(effectKey int16, effects ...BattleEffect) *protocol.Packet {
 	pkt := protocol.NewPacket(protocol.OpBattleEffect).
 		AddShort(effectKey).
 		AddInt(int32(len(effects)))
+	var seenTrailing map[int32]bool
 	for _, effect := range effects {
+		if effect.Trailing == 1 {
+			if seenTrailing == nil {
+				seenTrailing = make(map[int32]bool, len(effects))
+			}
+			if seenTrailing[effect.EntityID] {
+				effect.Trailing = 0
+			} else {
+				seenTrailing[effect.EntityID] = true
+			}
+		}
 		appendBattleEffect(pkt, effect)
 	}
 	return pkt

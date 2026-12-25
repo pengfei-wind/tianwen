@@ -2,6 +2,7 @@ package app
 
 import (
 	"log"
+	"strings"
 
 	"tw_wind/lib/economy"
 	"tw_wind/lib/fabao"
@@ -89,6 +90,28 @@ func (s *GameSession) sendUIFormClose(formID int32) {
 // sendUIText 向指定窗体或控件注入展示文本
 func (s *GameSession) sendUIText(widgetID int32, text string) {
 	_ = s.SendPacket(ui.TextPacket(widgetID, text))
+}
+
+// handleDynamicMenu 处理动态主菜单点击请求（OpCode 1612）
+func (s *GameSession) handleDynamicMenu(pkt *protocol.Packet) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.stage != StageInWorld || s.player == nil || pkt == nil || len(pkt.Elements) < 2 {
+		return
+	}
+	subCmd, ok := pkt.GetInteger(0)
+	if !ok || subCmd != 2 {
+		return
+	}
+	menuName, ok := pkt.GetString(1)
+	if !ok {
+		return
+	}
+	switch strings.TrimSpace(menuName) {
+	case "排行榜", "实力排行":
+		s.OpenPowerRankPanel()
+	}
 }
 
 // handleUIForm 分发动态 UI 交互请求（OpCode 1608）
@@ -213,6 +236,17 @@ func (s *GameSession) handleUIFormMenuOpen(pkt *protocol.Packet, resourceID, ext
 		s.OpenFabaoPanel()
 	case ui.AdvancedMenuResource:
 		s.OpenAdvancedPanel()
+	case ui.PowerRankMenuResource:
+		s.sendUIFormClose(ui.AndroidSubMenuFormID)
+		s.sendUIFormClose(ui.AndroidMainMenuFormID)
+		s.OpenPowerRankPanel()
+	case ui.PowerRankFormID:
+		if s.panelUI.IsPowerRankPageOpen() {
+			return false
+		}
+		s.sendUIFormClose(ui.AndroidSubMenuFormID)
+		s.sendUIFormClose(ui.AndroidMainMenuFormID)
+		s.OpenPowerRankPanel()
 	case ui.PetMountMenuResource:
 		s.closeTransientMenuPanels()
 		tab := ui.PetMountTabPetIdx
@@ -302,6 +336,8 @@ func (s *GameSession) dispatchUIFormByResource(pkt *protocol.Packet, subCmd, res
 		panelEnv.HandlePetMountUIForm(s, pkt, subCmd, resourceID, extra)
 	case ui.IsAdvancedFormResource(resourceID):
 		panelEnv.HandleAdvancedUIForm(s, subCmd, resourceID)
+	case ui.IsPowerRankFormResource(resourceID):
+		panelEnv.HandlePowerRankUIForm(s, pkt, subCmd, resourceID, extra)
 	case ui.IsMohunFormResource(resourceID):
 		s.handleMohunUIForm(pkt, subCmd, resourceID, extra)
 	case fabao.IsFormResource(resourceID):
@@ -367,6 +403,8 @@ func (s *GameSession) dispatchUIFormByActivePanel(pkt *protocol.Packet, subCmd, 
 		panelEnv.HandlePetMountUIForm(s, pkt, subCmd, resourceID, extra)
 	case s.panelUI.IsAdvancedPageOpen():
 		panelEnv.HandleAdvancedUIForm(s, subCmd, resourceID)
+	case s.panelUI.IsPowerRankPageOpen():
+		panelEnv.HandlePowerRankUIForm(s, pkt, subCmd, resourceID, extra)
 	case s.mohunUI.PageOpen:
 		s.handleMohunUIForm(pkt, subCmd, resourceID, extra)
 	case s.fabaoUI.PageOpen:

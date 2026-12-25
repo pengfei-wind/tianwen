@@ -827,6 +827,7 @@ func (e *Env[S]) syncMembersTeamInfo(memberIDs ...int32) {
 			}
 		}
 		sess.SessionUnlock()
+		e.syncSelfStatusFlags(charID)
 	}
 }
 
@@ -1269,7 +1270,7 @@ func (e *Env[S]) tryReconnectTeam(s S, charID int32, charName string) bool {
 	return true
 }
 
-// resyncTeamState 在客户端地图加载完成后补发完整队伍名单与跟随标记
+// resyncTeamState 在客户端地图加载完成后同步自身组队状态位与跟随标记
 func (e *Env[S]) resyncTeamState(charID int32) {
 	if charID <= 0 {
 		return
@@ -1278,7 +1279,7 @@ func (e *Env[S]) resyncTeamState(charID int32) {
 	if len(members) == 0 {
 		return
 	}
-	e.sendTeamRoster(charID, members)
+	e.syncSelfStatusFlags(charID)
 	e.enableTeamFollow(charID)
 }
 

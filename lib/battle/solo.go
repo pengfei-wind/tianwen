@@ -979,7 +979,13 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 					if b.pet != nil {
 						candidates = append(candidates, buildPetConfigBattleStats(b.pet, isMagical))
 					}
-					if b.pet != nil && cmd.TargetID == b.pet.ID {
+					if b.autoBattle || !cmd.Manual {
+						if b.pet != nil && b.pet.HP <= 0 {
+							primaryTargetID = b.pet.ID
+						} else {
+							primaryTargetID = b.playerUnitID
+						}
+					} else if b.pet != nil && cmd.TargetID == b.pet.ID {
 						primaryTargetID = b.pet.ID
 					} else if cmd.TargetID == b.playerUnitID {
 						primaryTargetID = b.playerUnitID
@@ -1222,8 +1228,12 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 				actionTarget = plan.Hits[0].TargetID
 			}
 			b.syncPrimaryEnemy()
+			var ownPetID int32
+			if b.pet != nil {
+				ownPetID = b.pet.ID
+			}
 			actType := battleActionSkill
-			if hasReviveBattleEffect(effects) {
+			if shouldUseClientInstantSkillAction(logic, b.playerUnitID, b.playerUnitID, ownPetID, effects) {
 				actType = battleActionClientInstant
 			}
 			e.sendBattleActionWithEffects(s, 
@@ -1433,12 +1443,10 @@ func (e *Env) executePetBattleCommand(s Session, petCmd *BattleCommand) int8 {
 			if logic.IsRevive {
 				candidates = append(candidates, buildConfigBattleStats(capturePlayerCombatantStats(p, b.playerUnitID), b.playerBuffs, true))
 				candidates = append(candidates, caster)
-				if targetID == pet.ID {
+				if b.autoBattle || (petCmd != nil && !petCmd.Manual) || (targetID != pet.ID && targetID != b.playerUnitID) {
+					primaryTargetID = b.playerUnitID
+				} else if targetID == pet.ID {
 					primaryTargetID = pet.ID
-				} else if targetID == b.playerUnitID {
-					primaryTargetID = b.playerUnitID
-				} else if p.HP <= 0 {
-					primaryTargetID = b.playerUnitID
 				} else {
 					primaryTargetID = b.playerUnitID
 				}
@@ -1501,7 +1509,7 @@ func (e *Env) executePetBattleCommand(s Session, petCmd *BattleCommand) int8 {
 				actionTarget = plan.Hits[0].TargetID
 			}
 			actType := battleActionSkill
-			if hasReviveBattleEffect(effects) {
+			if shouldUseClientInstantSkillAction(logic, pet.ID, b.playerUnitID, pet.ID, effects) {
 				actType = battleActionClientInstant
 			}
 			e.sendBattleActionWithEffects(s, 
@@ -1678,7 +1686,7 @@ func (e *Env) executeEnemySkillInSoloBattle(s Session, enemy *BattleEnemyCombata
 		if healAmt, healName, healVis, triggered := tryTriggerMagicDamageHeal(p, nil, b.playerBuffs, &p.HP, p.TotalStats.MaxHP); triggered {
 			e.sendBattleActionWithEffects(s, 
 				b.playerUnitID,
-				battleActionSkill,
+				battleActionClientInstant,
 				0,
 				b.playerUnitID,
 				healVis,
@@ -2278,7 +2286,7 @@ func (e *Env) handleSoloManualTurnTimeout(s Session, targetBattle *BattleSession
 	b.autoPlayerCmd = &autoCopy
 
 	var autoPet *BattleCommand
-	if b.pet != nil {
+	if b.pet != nil && b.pet.HP > 0 {
 		if b.pendingPetCmd != nil {
 			cp := *b.pendingPetCmd
 			autoPet = &cp
@@ -2425,7 +2433,7 @@ func (e *Env) dispatchSparCommandLocked(s Session, pkt *protocol.Packet, b *Batt
 		return
 	}
 
-	isPetCmd := cmd.ActorPosition == 2 || cmd.ActorID == pet.DefaultUnitID(b.playerUnitID)
+	isPetCmd := cmd.ActorPosition == 2 || cmd.ActorID == pet.DefaultUnitID(b.playerUnitID) || spar.isBattlePetUnitForSession(s, cmd.ActorID)
 
 	if cmd.Action == battleActionFlee {
 		if cmd.Manual || cmd.Legacy || cmd.TargetID < 0 {
@@ -2661,6 +2669,10 @@ func (e *Env) handleBattleCommandPacket(s Session, pkt *protocol.Packet) {
 				pCmd = *b.pendingPlayerCmd
 			}
 			e.completeBattleRound(s, pCmd, b.pendingPetCmd)
+		} else {
+			readyPkt := newBattleReadyPacket(b.pet.ID)
+			_ = s.SendPacket(readyPkt)
+			b.deliverToSpectators(readyPkt)
 		}
 		return
 	}
@@ -2691,7 +2703,10 @@ func (e *Env) handleBattleCommandPacket(s Session, pkt *protocol.Packet) {
 	b.needTurnReopen = false
 	b.pendingPlayerCmd = &cmd
 
-	if b.pet != nil && b.pendingPetCmd == nil {
+	if b.pet != nil && b.pet.HP > 0 && b.pendingPetCmd == nil {
+		readyPkt := newBattleReadyPacket(b.playerUnitID)
+		_ = s.SendPacket(readyPkt)
+		b.deliverToSpectators(readyPkt)
 		// 重置自动计时器，避免人物与宠物两条 1041 更新包之间被 500ms 定时器打断拆成两回合
 		if b.autoBattle && !cmd.Manual && !cmd.Legacy {
 			e.scheduleAutoBattleTurnLocked(s, b.round)

@@ -8,14 +8,17 @@ import (
 
 	"tw_wind/config"
 	"tw_wind/lib/app"
+	"tw_wind/lib/fabao"
 	"tw_wind/lib/storage"
 )
 
 const (
-	CatalogCategoryEquip      = "equip"
-	CatalogCategoryFeather    = "feather"
-	CatalogCategoryConsumable = "consumable"
-	CatalogCategoryMaterial   = "material"
+	CatalogCategoryEquip         = "equip"
+	CatalogCategoryFabao         = "fabao"
+	CatalogCategoryFabaoMaterial = "fabao_material"
+	CatalogCategoryFeather       = "feather"
+	CatalogCategoryConsumable    = "consumable"
+	CatalogCategoryMaterial      = "material"
 )
 
 const (
@@ -55,6 +58,22 @@ func SearchCatalogItems(category, keyword string, limit int) []CatalogItem {
 		}
 		items = append(items, entry)
 		return len(items) >= limit
+	}
+
+	if cat == "all" || cat == CatalogCategoryFabao {
+		for _, entry := range listFabaoCatalog() {
+			if appendMatch(entry) {
+				return items
+			}
+		}
+	}
+
+	if cat == "all" || cat == CatalogCategoryFabaoMaterial {
+		for _, entry := range listFabaoMaterialCatalog() {
+			if appendMatch(entry) {
+				return items
+			}
+		}
 	}
 
 	if cat == "all" || cat == CatalogCategoryConsumable {
@@ -106,6 +125,46 @@ func matchCatalogKeyword(entry CatalogItem, kw string) bool {
 		return true
 	}
 	return false
+}
+
+func listFabaoCatalog() []CatalogItem {
+	tpls := fabao.AllTemplates()
+	out := make([]CatalogItem, 0, len(tpls))
+	for _, tpl := range tpls {
+		if tpl == nil {
+			continue
+		}
+		out = append(out, CatalogItem{
+			Category:   CatalogCategoryFabao,
+			TemplateID: tpl.TemplateID,
+			Name:       tpl.Name,
+			Detail:     fmt.Sprintf("成品法宝 | %d级 | %s", tpl.RequiredLevel, tpl.Description),
+			MaxStack:   1,
+		})
+	}
+	return out
+}
+
+func listFabaoMaterialCatalog() []CatalogItem {
+	specs := fabao.AllMaterialSpecs()
+	out := make([]CatalogItem, 0, len(specs))
+	for _, sp := range specs {
+		if sp == nil {
+			continue
+		}
+		detail := fmt.Sprintf("法宝材料 | 随身道具 | %s", sp.Description)
+		if sp.Tier > 0 {
+			detail = fmt.Sprintf("法宝材料 | 随身道具 | %d等 | %s", sp.Tier, sp.Description)
+		}
+		out = append(out, CatalogItem{
+			Category:   CatalogCategoryFabaoMaterial,
+			TemplateID: sp.TemplateID,
+			Name:       sp.Name,
+			Detail:     detail,
+			MaxStack:   catalogDefaultMaxStack,
+		})
+	}
+	return out
 }
 
 func listConsumableCatalog() []CatalogItem {
@@ -266,6 +325,53 @@ func BuildCatalogItem(category string, templateID int32, count int32, bind bool)
 	}
 
 	switch cat {
+	case CatalogCategoryFabao:
+		if count != 1 {
+			return nil, MailAttachNone, fmt.Errorf("单件法宝不可堆叠，数量必须为 1")
+		}
+		tpl, ok := fabao.GetTemplate(templateID)
+		if !ok || tpl == nil {
+			return nil, MailAttachNone, fmt.Errorf("未找到法宝模板 %d", templateID)
+		}
+		item := &app.Item{
+			InstanceID:    app.NextItemInstanceID(),
+			TemplateID:    fabao.ClientProtoID(tpl.KindIndex, tpl.Quality, tpl.IconFrame),
+			Name:          tpl.Name,
+			Type:          app.ItemTypeEquip,
+			Slot:          app.EquipSlotTalisman,
+			RequiredLevel: tpl.RequiredLevel,
+			Quality:       tpl.Quality,
+			Count:         1,
+			MaxStack:      1,
+			IsBind:        bind,
+			Durability:    200,
+			MaxDurability: 200,
+		}
+		item.SyncMetaFromTemplate()
+		item.CalculateScore()
+		return item, MailAttachBag, nil
+
+	case CatalogCategoryFabaoMaterial:
+		if count > catalogDefaultMaxStack {
+			return nil, MailAttachNone, fmt.Errorf("单组法宝材料数量不能超过 %d", catalogDefaultMaxStack)
+		}
+		sp, ok := fabao.GetMaterialSpec(templateID)
+		if !ok || sp == nil {
+			return nil, MailAttachNone, fmt.Errorf("未找到法宝材料模板 %d", templateID)
+		}
+		item := &app.Item{
+			InstanceID: app.NextItemInstanceID(),
+			TemplateID: sp.TemplateID,
+			Name:       sp.Name,
+			Type:       app.ItemTypeGeneral,
+			Slot:       app.EquipSlotNone,
+			Quality:    sp.Quality,
+			Count:      count,
+			MaxStack:   catalogDefaultMaxStack,
+			IsBind:     bind,
+		}
+		return item, MailAttachBag, nil
+
 	case CatalogCategoryEquip:
 		if count != 1 {
 			return nil, MailAttachNone, fmt.Errorf("单件装备不可堆叠，数量必须为 1")
@@ -344,6 +450,12 @@ func BuildCatalogItem(category string, templateID int32, count int32, bind bool)
 }
 
 func inferCatalogCategory(templateID int32) string {
+	if fabao.IsSupportedTemplateID(templateID) {
+		return CatalogCategoryFabao
+	}
+	if fabao.IsMaterialTemplateID(templateID) {
+		return CatalogCategoryFabaoMaterial
+	}
 	if config.IsCraftedFeatherTemplateID(templateID) {
 		return CatalogCategoryFeather
 	}

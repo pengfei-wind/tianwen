@@ -65,6 +65,7 @@ type sendMailAttachmentRequest struct {
 	Bind        bool               `json:"bind"`
 	EquipSpec   *EquipCustomSpec   `json:"equip_spec,omitempty"`
 	FeatherSpec *FeatherCustomSpec `json:"feather_spec,omitempty"`
+	FabaoSpec   *FabaoCustomSpec   `json:"fabao_spec,omitempty"`
 }
 
 type sendMailRequest struct {
@@ -163,6 +164,16 @@ func (s *Server) handleSendMail(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if specErr := ApplyFeatherCustomSpec(item, req.Attachment.FeatherSpec); specErr != nil {
+				WriteError(w, http.StatusBadRequest, "invalid_attachment", specErr.Error())
+				return
+			}
+		}
+		if req.Attachment.FabaoSpec != nil {
+			if !item.IsFabao() {
+				WriteError(w, http.StatusBadRequest, "invalid_attachment", "该附件不是法宝，不可设置 fabao_spec")
+				return
+			}
+			if specErr := ApplyFabaoCustomSpec(item, req.Attachment.FabaoSpec); specErr != nil {
 				WriteError(w, http.StatusBadRequest, "invalid_attachment", specErr.Error())
 				return
 			}

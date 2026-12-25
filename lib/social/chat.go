@@ -395,8 +395,11 @@ func (e *Env[S]) SendPrivateSystemNotice(s S, targetName string, msg string) {
 }
 
 // FormatLoginBroadcastMessage 生成玩家登录全服播报文案（*2 高亮玩家名）
-func FormatLoginBroadcastMessage(playerName string) string {
-	return fmt.Sprintf("*0忽见遥远东方一阵金光闪现，定睛一看，原来是当今99大霸主之一的*2%s*0乘风而至!", playerName)
+func FormatLoginBroadcastMessage(playerName string, rank int) string {
+	if rank <= 0 {
+		rank = 1
+	}
+	return fmt.Sprintf("*0忽见遥远东方一阵金光闪现，定睛一看，原来是当今第%d大霸主*2%s*0乘风而至!", rank, playerName)
 }
 
 // BroadcastGeneralSystemNotice 向在线玩家综合频道（2000）广播系统消息

@@ -100,11 +100,14 @@ func (m *Manager) CreateFloorInstance(teamID, leaderID, floor int32, onTick func
 	mobBase := MobEntityIDBase(mapID)
 	scene := NewFloorMap(mapID, floor)
 	entities, order := BuildFloorEntities(floor, npcBase, mobBase)
-	// 仅把土地公与站桩大怪写入 scene.NPCs；巡逻小鬼火专走 1014+1005 平滑行走通道
+	// 将土地公、妖王与巡逻小鬼火统一注册进 scene.NPCs（土地公位于首项，避免客户端巡逻循环跳过 index 0）
 	for _, id := range order {
 		ent := entities[id]
+		interactionType := int16(3)
+		wanderRadius := int32(0)
 		if ent.Kind == MonsterMinion {
-			continue
+			interactionType = MobWanderInteractionType
+			wanderRadius = MobWanderRadius
 		}
 		scene.AddNPC(tw_map.MapNPC{
 			ID:              ent.ID,
@@ -112,7 +115,8 @@ func (m *Manager) CreateFloorInstance(teamID, leaderID, floor int32, onTick func
 			ModelID:         ent.MapModelID,
 			X:               ent.X,
 			Y:               ent.Y,
-			InteractionType: 3,
+			InteractionType: interactionType,
+			WanderRadius:    wanderRadius,
 		})
 	}
 
@@ -445,9 +449,7 @@ func (m *Manager) FinishBattleState(mapID, entityID int32, victory bool) fuben.B
 	if victory {
 		ent.Defeated = true
 		res.DefeatedName = ent.Name
-		if ent.Kind != MonsterMinion {
-			inst.Scene.RemoveNPC(ent.ID)
-		}
+		inst.Scene.RemoveNPC(ent.ID)
 		res.RemainingMobs, res.RemainingBosses = remainingCountsLocked(inst)
 		res.ClearedAll = res.RemainingMobs == 0 && res.RemainingBosses == 0
 	}

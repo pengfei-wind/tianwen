@@ -61,6 +61,8 @@ const (
 	OpSectDescription       = 1602 // 门派说明与加点推荐查询
 	OpAppearance            = 1603 // 角色装备、武器及羽翼外观下发
 	OpFabaoAppearance       = 1180 // 法宝地图环绕外观显示与隐藏
+	OpDynamicMenu           = 1612 // 动态主菜单注入与点击交互
+	OpLineSync              = 1702 // 当前分线编号同步
 	OpSceneResource         = 1617 // 场景通行边界与跳点查询
 	OpNPCData               = 2030 // 场景常驻 NPC 下发
 	OpTaskDialog            = 2032 // 原生任务与批量输入弹窗（Form 6）

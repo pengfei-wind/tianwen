@@ -8,6 +8,7 @@ import (
 	tw_map "tw_wind/lib/map"
 	"tw_wind/lib/protocol"
 	"tw_wind/lib/storage"
+	"tw_wind/lib/ui"
 	"tw_wind/lib/user"
 )
 
@@ -443,6 +444,8 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 		player.Name, player.CharID, scene.MapName, scene.MapID, player.X, player.Y)
 
 	s.sendMapInfo(scene.MapID, scene.MapName)
+	_ = s.SendPacket(ui.DynamicMenuPacket("0_0_社交关系@排行榜", ""))
+	_ = s.SendPacket(ui.LineSyncPacket(0))
 	s.sendPlayerBaseData(player)
 	s.sendCharacterSkillList()
 	s.sendMapNPCs()

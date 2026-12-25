@@ -1109,10 +1109,15 @@ func (e *Env[S]) refreshForgeFuseInPlace(s S) {
 	statusText := "9请放入主装备与被融合装备"
 	switch {
 	case mainItem != nil && sacItem != nil:
+		mainItem.SyncMetaFromTemplate()
+		sacItem.SyncMetaFromTemplate()
 		bonusStr := formatItemBonusSummary(sacItem)
-		if bonusStr == "" {
+		switch {
+		case mainItem.Slot != sacItem.Slot || mainItem.RequiredSect != sacItem.RequiredSect || mainItem.RequiredLevel != sacItem.RequiredLevel:
+			statusText = "2主装备与备选装备不可融合"
+		case bonusStr == "":
 			statusText = fmt.Sprintf("2主:%s  副:%s(无附加属性)", mainItem.Name, sacItem.Name)
-		} else {
+		default:
 			statusText = fmt.Sprintf("3主:%s  附:%s", mainItem.Name, bonusStr)
 		}
 	case mainItem != nil:
@@ -1352,15 +1357,8 @@ func (e *Env[S]) forgeFuseEquipment(s S, mainID, sacID int64) {
 		e.refreshForgeFuseInPlace(s)
 		return
 	}
-	if mainItem.IsWing() || mainItem.IsFabao() || mainItem.Slot == player.EquipSlotTalisman || sacItem.IsWing() || sacItem.IsFabao() || sacItem.Slot == player.EquipSlotTalisman {
-		s.SendNotice("羽翼与法宝暂不支持装备融合")
-		e.refreshForgeFuseInPlace(s)
-		return
-	}
-	mainItem.SyncMetaFromTemplate()
-	sacItem.SyncMetaFromTemplate()
-	if mainItem.RequiredLevel != sacItem.RequiredLevel {
-		s.SendNotice(fmt.Sprintf("装备融合要求两件装备等级相同（主装备 %d 级，被融合装备 %d 级）", mainItem.RequiredLevel, sacItem.RequiredLevel))
+	if err := player.ValidateEquipmentFusePair(mainItem, sacItem); err != nil {
+		s.SendNotice(err.Error())
 		e.refreshForgeFuseInPlace(s)
 		return
 	}

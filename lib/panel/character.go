@@ -868,7 +868,13 @@ func (e *Env[S]) handleSeePlayerUIForm(s S, pkt *protocol.Packet, subCmd, resour
 			e.openSeePlayerView(s, target, ui.SeePlayerTabBasicIdx, ui.SeePlayerSubViewMain)
 			return
 		}
+		returnToRank := s.PanelState().SeePlayerUI.returnToPowerRank
+		retTab := s.PanelState().SeePlayerUI.returnPowerRankTab
+		retPage := s.PanelState().SeePlayerUI.returnPowerRankPage
 		e.closeSeePlayerPanel(s)
+		if returnToRank {
+			e.OpenPowerRankPanelAt(s, retTab, retPage, false)
+		}
 		return
 	}
 
@@ -1376,7 +1382,11 @@ func (e *Env[S]) refreshAdvancedPanelInPlace(s S) {
 		return
 	}
 
-	s.SendUIText(ui.AdvancedFormBase, "人物高级_@_@返回")
+	if s.PanelState().AdvancedUI.tab == ui.AdvancedTabPowerIdx {
+		s.SendUIText(ui.AdvancedFormBase, "人物高级_@排行_@返回")
+	} else {
+		s.SendUIText(ui.AdvancedFormBase, "人物高级_@_@返回")
+	}
 
 	tabLabels := [4]struct {
 		id   int32
@@ -1435,6 +1445,10 @@ func (e *Env[S]) handleAdvancedUIForm(s S, subCmd, resourceID int32) {
 	}
 	if subCmd == 5 {
 		s.PanelState().AdvancedUI.pageOpen = false
+		return
+	}
+	if resourceID == ui.AdvancedSoftLeft && s.PanelState().AdvancedUI.tab == ui.AdvancedTabPowerIdx {
+		e.OpenPowerRankPanelAt(s, ui.PowerRankKindPower, 0, false)
 		return
 	}
 	if resourceID == ui.AdvancedSoftRight {

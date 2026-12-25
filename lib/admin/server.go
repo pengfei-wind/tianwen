@@ -193,6 +193,7 @@ func (s *Server) registerAPIRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/catalog/items", s.guard.Protect(RoleReadOnly, s.handleCatalogItems))
 	mux.Handle("GET /api/catalog/equipment/{id}", s.guard.Protect(RoleReadOnly, s.handleCatalogEquipmentMeta))
 	mux.Handle("GET /api/catalog/feathers", s.guard.Protect(RoleReadOnly, s.handleCatalogFeathers))
+	mux.Handle("GET /api/catalog/fabaos", s.guard.Protect(RoleReadOnly, s.handleCatalogFabaos))
 	mux.Handle("GET /api/catalog/gems", s.guard.Protect(RoleReadOnly, s.handleCatalogGems))
 	mux.Handle("GET /api/catalog/souls", s.guard.Protect(RoleReadOnly, s.handleCatalogSouls))
 

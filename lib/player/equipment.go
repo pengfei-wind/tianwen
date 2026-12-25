@@ -784,6 +784,28 @@ func (p *Player) DowngradeItemLevelTier(instanceID int64) (*Item, string, int16,
 	return item, oldName, item.RequiredLevel, nil
 }
 
+// ValidateEquipmentFusePair 校验主装备与被融合装备是否满足部位、门派职业限制与等级相同的融合条件
+func ValidateEquipmentFusePair(mainItem, sacItem *Item) error {
+	if mainItem == nil || (mainItem.Type != ItemTypeEquip && mainItem.Slot == EquipSlotNone) {
+		return fmt.Errorf("主槽位中不是可融合的装备")
+	}
+	if sacItem == nil || (sacItem.Type != ItemTypeEquip && sacItem.Slot == EquipSlotNone) {
+		return fmt.Errorf("被融合槽位中不是可融合的装备")
+	}
+	if mainItem.IsWing() || mainItem.IsFabao() || mainItem.Slot == EquipSlotTalisman {
+		return fmt.Errorf("羽翼与法宝暂不支持装备融合")
+	}
+	if sacItem.IsWing() || sacItem.IsFabao() || sacItem.Slot == EquipSlotTalisman {
+		return fmt.Errorf("羽翼与法宝不可作为被融合装备")
+	}
+	mainItem.SyncMetaFromTemplate()
+	sacItem.SyncMetaFromTemplate()
+	if mainItem.Slot != sacItem.Slot || mainItem.RequiredSect != sacItem.RequiredSect || mainItem.RequiredLevel != sacItem.RequiredLevel {
+		return fmt.Errorf("主装备与备选装备不可融合")
+	}
+	return nil
+}
+
 // FuseEquipmentBonusPoints 将背包中被融合装备的附加五维属性转移到主装备上，并销毁被融合装备
 func (p *Player) FuseEquipmentBonusPoints(mainInstanceID, sacrificeInstanceID int64) (mainItem *Item, sacrificeName string, transferred StatPoints, err error) {
 	if p == nil || p.Bag == nil {
@@ -831,27 +853,9 @@ func (p *Player) FuseEquipmentBonusPoints(mainInstanceID, sacrificeInstanceID in
 		p.Bag.mu.Unlock()
 		return nil, "", StatPoints{}, fmt.Errorf("未在随身背包中找到被融合装备，请重新放入")
 	}
-	if mainItem.Type != ItemTypeEquip && mainItem.Slot == EquipSlotNone {
+	if err := ValidateEquipmentFusePair(mainItem, sacItem); err != nil {
 		p.Bag.mu.Unlock()
-		return nil, "", StatPoints{}, fmt.Errorf("主槽位中不是可融合的装备")
-	}
-	if sacItem.Type != ItemTypeEquip && sacItem.Slot == EquipSlotNone {
-		p.Bag.mu.Unlock()
-		return nil, "", StatPoints{}, fmt.Errorf("被融合槽位中不是可融合的装备")
-	}
-	if mainItem.IsWing() || mainItem.Slot == EquipSlotTalisman {
-		p.Bag.mu.Unlock()
-		return nil, "", StatPoints{}, fmt.Errorf("羽翼与法宝暂不支持装备融合")
-	}
-	if sacItem.IsWing() || sacItem.Slot == EquipSlotTalisman {
-		p.Bag.mu.Unlock()
-		return nil, "", StatPoints{}, fmt.Errorf("羽翼与法宝不可作为被融合装备")
-	}
-	mainItem.SyncMetaFromTemplate()
-	sacItem.SyncMetaFromTemplate()
-	if mainItem.RequiredLevel != sacItem.RequiredLevel {
-		p.Bag.mu.Unlock()
-		return nil, "", StatPoints{}, fmt.Errorf("装备融合要求两件装备等级相同（主装备 %d 级，被融合装备 %d 级）", mainItem.RequiredLevel, sacItem.RequiredLevel)
+		return nil, "", StatPoints{}, err
 	}
 
 	transferred = sacItem.GetTotalBonusPoints()

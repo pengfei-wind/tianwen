@@ -177,6 +177,30 @@ func (pm *PlayerManager) FindItemDetailByInstanceIDForViewer(id int64, viewerSec
 	return 0, "", false
 }
 
+// ListOnlinePlayers 返回当前在线的去重角色实例快照
+func (pm *PlayerManager) ListOnlinePlayers() []*Player {
+	if pm == nil {
+		return nil
+	}
+	pm.mu.RLock()
+	defer pm.mu.RUnlock()
+	out := make([]*Player, 0, len(pm.players))
+	seen := make(map[int32]bool, len(pm.players))
+	for _, p := range pm.players {
+		if p != nil && p.CharID > 0 && !seen[p.CharID] {
+			seen[p.CharID] = true
+			out = append(out, p)
+		}
+	}
+	for _, sess := range pm.sessions {
+		if sess != nil && sess.player != nil && sess.player.CharID > 0 && !seen[sess.player.CharID] {
+			seen[sess.player.CharID] = true
+			out = append(out, sess.player)
+		}
+	}
+	return out
+}
+
 // FindPlayerByCharID 按角色 ID 查找在线玩家
 func (pm *PlayerManager) FindPlayerByCharID(charID int32) (*Player, bool) {
 	if pm == nil || charID <= 0 {

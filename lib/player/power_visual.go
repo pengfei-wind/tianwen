@@ -401,25 +401,27 @@ func ComputePlayerPowerBreakdown(p *Player) PlayerPowerBreakdown {
 		pb.WingLevelPower = config.WingTotalLayer(equippedWingItem.RequiredLevel, equippedWingItem.WingLayer)
 	}
 
-	ms := p.EnsureMohun()
-	for _, orb := range ms.Equipped {
-		if orb == nil {
-			continue
+	if p.Mohun != nil {
+		for _, orb := range p.Mohun.Equipped {
+			if orb == nil {
+				continue
+			}
+			pb.MohunCountPower++
+			pb.MohunQualityPower += clampEquipQualityPower(orb.Quality)
+			lvl := int(orb.Level)
+			if lvl < 1 {
+				lvl = 1
+			}
+			pb.MohunLevelPower += lvl
 		}
-		pb.MohunCountPower++
-		pb.MohunQualityPower += clampEquipQualityPower(orb.Quality)
-		lvl := int(orb.Level)
-		if lvl < 1 {
-			lvl = 1
-		}
-		pb.MohunLevelPower += lvl
 	}
 
-	ws := p.EnsureMartialSoul()
 	wuhunTotalLevels := 0
-	for _, star := range ws.SlotStars {
-		if star > 0 {
-			wuhunTotalLevels += int(star)
+	if p.Soul != nil {
+		for _, star := range p.Soul.SlotStars {
+			if star > 0 {
+				wuhunTotalLevels += int(star)
+			}
 		}
 	}
 	pb.WuhunLevelPower = wuhunTotalLevels / 2
