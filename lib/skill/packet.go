@@ -17,6 +17,7 @@ type Record struct {
 	Category     int8
 	Kind         int8
 	AutoCast     bool
+	Disabled     bool // 战中暂时不可用时置位，客户端置灰并禁止选中
 	Group        int8
 }
 
@@ -43,14 +44,21 @@ func BuildDisplayRows(sectCode, tab, page int, activeToggle string, lookup func(
 			isToggled = true
 		}
 
+		canBindShortcut := false
+		if tab == TabMenJi && !cat.CanToggle {
+			logic := config.GetSkillLogic(cat.Name)
+			canBindShortcut = logic == nil || !logic.IsPassive
+		}
+
 		rows[i] = ui.SkillDisplayRow{
-			Name:        cat.Name,
-			Level:       level,
-			MaxLevel:    cat.MaxLevel,
-			IconID:      cat.IconID,
-			DisplayName: cat.ShownName(),
-			CanToggle:   cat.CanToggle,
-			IsToggled:   isToggled,
+			Name:            cat.Name,
+			Level:           level,
+			MaxLevel:        cat.MaxLevel,
+			IconID:          cat.IconID,
+			DisplayName:     cat.ShownName(),
+			CanToggle:       cat.CanToggle,
+			IsToggled:       isToggled,
+			CanBindShortcut: canBindShortcut,
 		}
 	}
 	return rows
@@ -121,6 +129,10 @@ func appendSkillRecord(pkt *protocol.Packet, rec Record) {
 	if rec.AutoCast {
 		autoVal = 1
 	}
+	disabledVal := int8(0)
+	if rec.Disabled {
+		disabledVal = 1
+	}
 	pkt.AddString(rec.Name)
 	pkt.AddInt(rec.ClientID)
 	pkt.AddByte(int8(rec.Level))
@@ -132,7 +144,7 @@ func appendSkillRecord(pkt *protocol.Packet, rec Record) {
 	pkt.AddByte(rec.Kind)
 	pkt.AddByte(0)
 	pkt.AddByte(autoVal)
-	pkt.AddByte(0)
+	pkt.AddByte(disabledVal)
 	pkt.AddByte(rec.Group)
 }
 

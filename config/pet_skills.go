@@ -73,6 +73,7 @@ func init() {
 		CostMP:                40,
 		CooldownTurns:         0,
 		IsDispel:              true,
+		DispelMode:            DispelModeAll,
 		Formula: SkillFormula{
 			EffectType:      EffectTypeHealHP,
 			BaseAmount:      PetSkillHealFixedHP,

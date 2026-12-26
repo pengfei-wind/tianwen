@@ -373,7 +373,7 @@ func (s *GameSession) dispatchUIFormByResource(pkt *protocol.Packet, subCmd, res
 		}
 	case ui.IsSkillPageResource(resourceID):
 		if s.skillUI.PageOpen {
-			s.handleSkillPanelAction(resourceID, extra)
+			s.handleSkillPanelAction(pkt, resourceID, extra)
 		} else {
 			s.openSkillPage()
 		}
@@ -436,7 +436,7 @@ func (s *GameSession) dispatchUIFormByActivePanel(pkt *protocol.Packet, subCmd, 
 	case s.panelUI.IsForgePageOpen():
 		panelEnv.HandleForgeUIForm(s, pkt, subCmd, resourceID, extra)
 	case s.skillUI.PageOpen:
-		s.handleSkillPanelAction(resourceID, extra)
+		s.handleSkillPanelAction(pkt, resourceID, extra)
 	default:
 		return false
 	}

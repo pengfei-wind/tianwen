@@ -1574,11 +1574,11 @@ func (s *GameSession) handleSkillPacket(pkt *protocol.Packet) {
 	skill.HandlePacket(&skillSessionAdapter{s: s}, &s.skillUI, pkt)
 }
 
-func (s *GameSession) handleSkillPanelAction(resourceID, extra int32) {
+func (s *GameSession) handleSkillPanelAction(pkt *protocol.Packet, resourceID, extra int32) {
 	if s == nil || s.player == nil {
 		return
 	}
-	skill.HandlePanelAction(&skillSessionAdapter{s: s}, &s.skillUI, resourceID, extra)
+	skill.HandlePanelAction(&skillSessionAdapter{s: s}, &s.skillUI, pkt, resourceID, extra)
 }
 
 var (
@@ -1604,6 +1604,10 @@ func (a *skillSessionAdapter) SendUIFormOpen(formID int32, fileName string, uiBy
 
 func (a *skillSessionAdapter) SendUIFormClose(formID int32) {
 	a.s.sendUIFormClose(formID)
+}
+
+func (a *skillSessionAdapter) SendOpenNativeForm(formID int32, mode int16, subCmd int16) {
+	a.s.sendOpenNativeFormPacket(formID, mode, subCmd)
 }
 
 func (a *skillSessionAdapter) CloseMutuallyExclusivePanels() {
@@ -3983,6 +3987,10 @@ func SetBattleManualTurnTimeoutForTest(d time.Duration) func() {
 
 func SetAutoBattleTurnDelayForTest(d time.Duration) func() {
 	return battle.SetAutoBattleTurnDelayForTest(d)
+}
+
+func SetClientAutoRestoreDelayForTest(d time.Duration) func() {
+	return battle.SetClientAutoRestoreDelayForTest(d)
 }
 
 func SetBattleRandFloatForTest(fn func() float64) func() {

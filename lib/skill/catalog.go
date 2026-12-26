@@ -390,7 +390,7 @@ func registerPenglaiCatalog() {
 		{Name: "梦境缠绕", MaxLevel: 10, IconID: IconID(5871616, 9)},
 	})
 	setCatalogPage(int(SectPenglai), TabMenJi, 2, []CatalogEntry{
-		{Name: "五朝元气", MaxLevel: 10, IconID: IconID(5871616, 20)},
+		{Name: "五朝元气", MaxLevel: 10, IconID: IconID(5871616, 20), CanToggle: true},
 		{Name: "醍醐灌顶", MaxLevel: 10, IconID: IconID(5871616, 35)},
 	})
 	setCatalogPage(int(SectPenglai), TabMenXiu, 0, []CatalogEntry{

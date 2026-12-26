@@ -187,6 +187,7 @@ func registerFabaoBattleSkills() {
 		CostMP:        0,
 		CooldownTurns: 0,
 		IsDispel:      true,
+		DispelMode:    DispelModeAll,
 		Formula: SkillFormula{
 			EffectType:      EffectTypeHealHP,
 			BaseAmount:      0,
@@ -218,6 +219,7 @@ func registerFabaoBattleSkills() {
 		CostMP:        0,
 		CooldownTurns: 0,
 		IsDispel:      true,
+		DispelMode:    DispelModeAll,
 		Formula: SkillFormula{
 			EffectType:      EffectTypeHealHP,
 			BaseAmount:      0,
@@ -719,18 +721,43 @@ func registerShushanBattleSkills() {
 
 func registerPenglaiBattleSkills() {
 	RegisterSkillLogicByName("海纳百川", &SkillLogic{
-		Sect:       "蓬莱",
-		Name:       "海纳百川",
-		Scope:      SkillScopeAlly,
-		TargetMode: SkillTargetSingle,
-		CostMP:     20,
+		Sect:          "蓬莱",
+		Name:          "海纳百川",
+		Scope:         SkillScopeSelf,
+		TargetMode:    SkillTargetSingle,
+		TargetCount:   1,
+		CostMP:        35,
+		CooldownTurns: 5,
 		Formula: SkillFormula{
-			EffectType:   EffectTypeHealHP,
-			BaseAmount:   300,
-			AttackRate:   1.50,
-			LevelScaling: 35,
-			Variance:     0.03,
-			CanCrit:      true,
+			EffectType:      EffectTypeHealHP,
+			TargetMaxHPRate: 1.0,
+			Variance:        0,
+			CanCrit:         false,
+		},
+		Buff: &SkillBuffConfig{
+			TargetSelf:    true,
+			Name:          "海纳百川状态",
+			BuffType:      BuffTypeDefenseMod,
+			Duration:      5,
+			Undispellable: true,
+			DisplayText:   "破防",
+			DisplayVisual: 20,
+			Effects: []BuffEffectStat{
+				{EffectKey: "全防", BaseValue: -0.50, IsPercent: true},
+			},
+		},
+		ExtraBuffs: []*SkillBuffConfig{
+			{
+				TargetSelf:    true,
+				Name:          "海纳百川回春",
+				BuffType:      BuffTypeRegenHP,
+				Duration:      3,
+				DisplayText:   "回春",
+				DisplayVisual: 10,
+				Effects: []BuffEffectStat{
+					{EffectKey: "回血", BaseValue: 0.25, IsPercent: true},
+				},
+			},
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -739,18 +766,19 @@ func registerPenglaiBattleSkills() {
 	})
 
 	RegisterSkillLogicByName("明镜止水", &SkillLogic{
-		Sect:       "蓬莱",
-		Name:       "明镜止水",
-		Scope:      SkillScopeAlly,
-		TargetMode: SkillTargetSingle,
-		CostMP:     15,
+		Sect:         "蓬莱",
+		Name:         "明镜止水",
+		Scope:        SkillScopeSelf,
+		TargetMode:   SkillTargetSingle,
+		TargetCount:  1,
+		CostMP:       0,
+		ConsumeAllSP: true,
 		Formula: SkillFormula{
-			EffectType:   EffectTypeHealHP,
-			BaseAmount:   240,
-			AttackRate:   1.20,
-			LevelScaling: 28,
-			Variance:     0.03,
-			CanCrit:      true,
+			EffectType:            EffectTypeHealMP,
+			TargetMaxMPRate:       0.30,
+			TargetMaxMPRateGrowth: 0.05,
+			Variance:              0,
+			CanCrit:               false,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -764,33 +792,44 @@ func registerPenglaiBattleSkills() {
 		Scope:       SkillScopeEnemy,
 		TargetMode:  SkillTargetMulti,
 		TargetCount: 5,
-		CostMP:      20,
+		CostMP:      22,
+		Element:     "风",
 		Formula: SkillFormula{
 			EffectType:   EffectTypeMagicalDamage,
-			BaseAmount:   240,
-			AttackRate:   1.30,
-			LevelScaling: 22,
-			Variance:     0.05,
+			BaseAmount:   12,
+			AttackRate:   0.85,
+			LevelScaling: 12,
+			Variance:     DefaultDamageVariance,
 			CanCrit:      true,
+		},
+		Buff: &SkillBuffConfig{
+			TargetSelf:    false,
+			Name:          "烈风舞状态",
+			BuffType:      BuffTypeDotDamage,
+			Duration:      3,
+			DisplayText:   "风蚀",
+			DisplayVisual: DotMarkDisplayVisual,
+			Effects: []BuffEffectStat{
+				{EffectKey: "持续伤害", BaseValue: 0, LevelGrowth: 4, IsPercent: false},
+			},
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualTornado,
+			TargetEffect: VisualBlade,
 		},
 	})
 
 	RegisterSkillLogicByName("自在逍遥", &SkillLogic{
-		Sect:       "蓬莱",
-		Name:       "自在逍遥",
-		Scope:      SkillScopeSelf,
-		TargetMode: SkillTargetSingle,
-		CostMP:     15,
+		Sect:        "蓬莱",
+		Name:        "自在逍遥",
+		Scope:       SkillScopeAlly,
+		TargetMode:  SkillTargetSingle,
+		TargetCount: 1,
+		CostMP:      30,
+		IsDispel:    true,
+		DispelMode:  DispelModeSealOnly,
 		Formula: SkillFormula{
-			EffectType:   EffectTypeHealHP,
-			BaseAmount:   220,
-			AttackRate:   1.00,
-			LevelScaling: 25,
-			CanCrit:      true,
+			EffectType: 0,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -799,40 +838,31 @@ func registerPenglaiBattleSkills() {
 	})
 
 	RegisterSkillLogicByName("乙木仙遁", &SkillLogic{
-		Sect:       "蓬莱",
-		Name:       "乙木仙遁",
-		Scope:      SkillScopeSelf,
-		TargetMode: SkillTargetSingle,
-		CostMP:     10,
-		Formula: SkillFormula{
-			EffectType:   EffectTypeHealHP,
-			BaseAmount:   180,
-			AttackRate:   0.80,
-			LevelScaling: 20,
-			CanCrit:      true,
-		},
-		Visuals: SkillVisuals{
-			ActionType:   SkillMotionCast,
-			TargetEffect: VisualHalo,
-		},
+		Sect:      "蓬莱",
+		Name:      "乙木仙遁",
+		Scope:     SkillScopeSelf,
+		IsPassive: true,
 	})
 
 	RegisterSkillLogicByName("回魂咒", &SkillLogic{
-		Sect:       "蓬莱",
-		Name:       "回魂咒",
-		Scope:      SkillScopeAlly,
-		TargetMode: SkillTargetSingle,
-		CostMP:     25,
+		Sect:        "蓬莱",
+		Name:        "回魂咒",
+		Scope:       SkillScopeAlly,
+		TargetMode:  SkillTargetSingle,
+		TargetCount: 1,
+		CostMP:      25,
+		IsRevive:    true,
 		Formula: SkillFormula{
 			EffectType:   EffectTypeHealHP,
-			BaseAmount:   350,
-			AttackRate:   1.60,
-			LevelScaling: 40,
+			BaseAmount:   100,
+			AttackRate:   0.15,
+			LevelScaling: 50,
+			Variance:     DefaultDamageVariance,
 			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualHealCross,
+			TargetEffect: VisualCrescent,
 		},
 	})
 
@@ -840,20 +870,17 @@ func registerPenglaiBattleSkills() {
 		Sect:        "蓬莱",
 		Name:        "如沐春风",
 		Scope:       SkillScopeAlly,
-		TargetMode:  SkillTargetMulti,
-		TargetCount: 3,
-		CostMP:      25,
+		TargetMode:  SkillTargetAll,
+		TargetCount: 10,
+		CostMP:      30,
+		IsDispel:    true,
+		DispelMode:  DispelModeCategorizedOneEach,
 		Formula: SkillFormula{
-			EffectType:   EffectTypeHealHP,
-			BaseAmount:   200,
-			AttackRate:   1.10,
-			LevelScaling: 25,
-			Variance:     0.03,
-			CanCrit:      true,
+			EffectType: 0,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualHealCross,
+			TargetEffect: VisualCrescent,
 		},
 	})
 
@@ -862,15 +889,26 @@ func registerPenglaiBattleSkills() {
 		Name:        "三花聚顶",
 		Scope:       SkillScopeAlly,
 		TargetMode:  SkillTargetAll,
-		TargetCount: 5,
-		CostMP:      30,
+		TargetCount: 10,
+		CostMP:      36,
 		Formula: SkillFormula{
 			EffectType:   EffectTypeHealHP,
-			BaseAmount:   250,
-			AttackRate:   1.20,
-			LevelScaling: 30,
-			Variance:     0.03,
+			BaseAmount:   200,
+			AttackRate:   0.075,
+			LevelScaling: 80,
+			Variance:     DefaultDamageVariance,
 			CanCrit:      true,
+		},
+		Buff: &SkillBuffConfig{
+			TargetSelf:    false,
+			Name:          "三花聚顶状态",
+			BuffType:      BuffTypeRegenHP,
+			Duration:      3,
+			DisplayText:   "回春",
+			DisplayVisual: 10,
+			Effects: []BuffEffectStat{
+				{EffectKey: "回血", BaseValue: 50, LevelGrowth: 20, IsPercent: false, UsesLevelMinusOne: true},
+			},
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -899,18 +937,25 @@ func registerPenglaiBattleSkills() {
 	})
 
 	RegisterSkillLogicByName("梦境缠绕", &SkillLogic{
-		Sect:       "蓬莱",
-		Name:       "梦境缠绕",
-		Scope:      SkillScopeEnemy,
-		TargetMode: SkillTargetSingle,
-		CostMP:     18,
+		Sect:        "蓬莱",
+		Name:        "梦境缠绕",
+		Scope:       SkillScopeEnemy,
+		TargetMode:  SkillTargetSingle,
+		TargetCount: 1,
+		CostMP:      26,
 		Formula: SkillFormula{
-			EffectType:   EffectTypeMagicalDamage,
-			BaseAmount:   190,
-			AttackRate:   1.15,
-			LevelScaling: 20,
-			Variance:     0.05,
-			CanCrit:      true,
+			EffectType: 0,
+		},
+		Buff: &SkillBuffConfig{
+			TargetSelf:    false,
+			Name:          "梦境缠绕状态",
+			BuffType:      BuffTypeSleep,
+			Duration:      2,
+			DisplayText:   "昏睡",
+			DisplayVisual: 43,
+			Effects: []BuffEffectStat{
+				{EffectKey: "昏睡率", BaseValue: 0.55, LevelGrowth: 0.03, IsPercent: true},
+			},
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -919,17 +964,27 @@ func registerPenglaiBattleSkills() {
 	})
 
 	RegisterSkillLogicByName("五朝元气", &SkillLogic{
-		Sect:       "蓬莱",
-		Name:       "五朝元气",
-		Scope:      SkillScopeAlly,
-		TargetMode: SkillTargetSingle,
-		CostMP:     20,
+		Sect:        "蓬莱",
+		Name:        "五朝元气",
+		Scope:       SkillScopeAlly,
+		TargetMode:  SkillTargetAll,
+		TargetCount: 10,
+		CostMP:      0,
 		Formula: SkillFormula{
-			EffectType:   EffectTypeHealHP,
-			BaseAmount:   280,
-			AttackRate:   1.40,
-			LevelScaling: 32,
-			CanCrit:      true,
+			EffectType: 0,
+		},
+		Buff: &SkillBuffConfig{
+			TargetSelf:    false,
+			Name:          "五朝元气状态",
+			BuffType:      BuffTypeDamageBonus,
+			IsPermanent:   true,
+			Duration:      99,
+			DisplayText:   "气",
+			DisplayVisual: 10,
+			Effects: []BuffEffectStat{
+				{EffectKey: "生命上限", BaseValue: 0, LevelGrowth: 50, IsPercent: false},
+				{EffectKey: "回血", BaseValue: 0, LevelGrowth: 50, IsPercent: false},
+			},
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
@@ -938,21 +993,34 @@ func registerPenglaiBattleSkills() {
 	})
 
 	RegisterSkillLogicByName("醍醐灌顶", &SkillLogic{
-		Sect:       "蓬莱",
-		Name:       "醍醐灌顶",
-		Scope:      SkillScopeAlly,
-		TargetMode: SkillTargetSingle,
-		CostMP:     20,
+		Sect:        "蓬莱",
+		Name:        "醍醐灌顶",
+		Scope:       SkillScopeSelf,
+		TargetMode:  SkillTargetSingle,
+		TargetCount: 1,
+		CostMP:      40,
 		Formula: SkillFormula{
 			EffectType:   EffectTypeHealHP,
-			BaseAmount:   320,
-			AttackRate:   1.50,
-			LevelScaling: 35,
+			BaseAmount:   1000,
+			AttackRate:   0.15,
+			LevelScaling: 150,
+			Variance:     DefaultDamageVariance,
 			CanCrit:      true,
+		},
+		Buff: &SkillBuffConfig{
+			TargetSelf:    true,
+			Name:          "醍醐灌顶状态",
+			BuffType:      BuffTypeRegenHP,
+			Duration:      10,
+			DisplayText:   "醍醐",
+			DisplayVisual: 10,
+			Effects: []BuffEffectStat{
+				{EffectKey: "回血", BaseValue: 300, LevelGrowth: 30, IsPercent: false, UsesLevelMinusOne: true},
+			},
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualWaterfall,
+			TargetEffect: VisualHealCross,
 		},
 	})
 }

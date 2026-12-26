@@ -105,16 +105,18 @@ const (
 
 // HitSpec 描述一次统一伤害或治疗结算的参数规格
 type HitSpec struct {
-	EffectType          SkillEffectType
-	BaseAmount          int32
-	AttackRate          float64
-	TargetMaxHPRate     float64
-	TargetCurrentHPRate float64
-	LevelScaling        int32
-	SkillLevel          int32
-	Variance            float64
-	CanCrit             bool
-	FixedAmount         bool
+	EffectType            SkillEffectType
+	BaseAmount            int32
+	AttackRate            float64
+	TargetMaxHPRate       float64
+	TargetMaxMPRate       float64
+	TargetMaxMPRateGrowth float64
+	TargetCurrentHPRate   float64
+	LevelScaling          int32
+	SkillLevel            int32
+	Variance              float64
+	CanCrit               bool
+	FixedAmount           bool
 }
 
 // NormalAttackSpec 返回普通攻击的统一结算规格
@@ -161,16 +163,18 @@ func SkillHitSpec(f SkillFormula, skillLevel int32) HitSpec {
 		skillLevel = 1
 	}
 	return HitSpec{
-		EffectType:          f.EffectType,
-		BaseAmount:          f.BaseAmount,
-		AttackRate:          f.AttackRate,
-		TargetMaxHPRate:     f.TargetMaxHPRate,
-		TargetCurrentHPRate: f.TargetCurrentHPRate,
-		LevelScaling:        f.LevelScaling,
-		SkillLevel:          skillLevel,
-		Variance:            f.Variance,
-		CanCrit:             f.CanCrit,
-		FixedAmount:         f.FixedAmount,
+		EffectType:            f.EffectType,
+		BaseAmount:            f.BaseAmount,
+		AttackRate:            f.AttackRate,
+		TargetMaxHPRate:       f.TargetMaxHPRate,
+		TargetMaxMPRate:       f.TargetMaxMPRate,
+		TargetMaxMPRateGrowth: f.TargetMaxMPRateGrowth,
+		TargetCurrentHPRate:   f.TargetCurrentHPRate,
+		LevelScaling:          f.LevelScaling,
+		SkillLevel:            skillLevel,
+		Variance:              f.Variance,
+		CanCrit:               f.CanCrit,
+		FixedAmount:           f.FixedAmount,
 	}
 }
 
@@ -320,6 +324,15 @@ func ResolveDamageHit(caster, target BattleStats, spec HitSpec) SkillHitResult {
 		raw := float64(spec.BaseAmount) + atk*spec.AttackRate + float64(spec.LevelScaling*(skillLevel-1))
 		if spec.EffectType == EffectTypeHealHP && spec.TargetMaxHPRate > 0 && target.MaxHP > 0 {
 			raw += float64(target.MaxHP) * spec.TargetMaxHPRate
+		}
+		if spec.EffectType == EffectTypeHealMP && target.MaxMP > 0 {
+			mpRate := spec.TargetMaxMPRate + spec.TargetMaxMPRateGrowth*float64(skillLevel-1)
+			if mpRate > 1.0 {
+				mpRate = 1.0
+			}
+			if mpRate > 0 {
+				raw += float64(target.MaxMP) * mpRate
+			}
 		}
 		if spec.Variance > 0 {
 			factor := 1.0 - spec.Variance + skillRandFloat()*(2*spec.Variance)

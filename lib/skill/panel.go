@@ -48,6 +48,7 @@ type SessionBridge interface {
 	SendSystemNotice(msg string)
 	SendUIFormOpen(formID int32, fileName string, uiBytes []byte, popupMenus ...string)
 	SendUIFormClose(formID int32)
+	SendOpenNativeForm(formID int32, mode int16, subCmd int16)
 	CloseMutuallyExclusivePanels()
 	SavePlayer() error
 
@@ -64,6 +65,8 @@ type SessionBridge interface {
 	UpgradeLearnedSkill(skillName string, addLevel, maxLevel int16, toMax bool) (newLevel int16, alreadyMax bool)
 	SyncBattleAutoSkill(clientID int32, enabled bool)
 	SyncBattleToggleSkill(activeName string)
+	WorldShortcuts() []ShortcutSlot
+	BattleShortcuts() []ShortcutSlot
 }
 
 // SendPetSkillList 下发出战宠物主动技能列表（OpCode 1103 SubCmd 14）
@@ -173,9 +176,6 @@ func sendListChrome(s SessionBridge, st *PanelState) {
 		_ = s.SendPacket(ui.SkillTableFillPacket(rows))
 	}
 	_ = s.SendPacket(ui.SkillNamePlainPacket(len(rows)))
-	if len(rows) > 0 {
-		_ = s.SendPacket(ui.SkillIconShowPacket(len(rows)))
-	}
 }
 
 // OpenPanel 打开 Form 187 技能面板
@@ -190,7 +190,7 @@ func OpenPanel(s SessionBridge, st *PanelState) {
 
 	SendCharacterSkillList(s)
 	sendListUI(s, st)
-	_ = s.SendPacket(ui.OpenFormPacket(ui.SkillListFormID))
+	_ = s.SendPacket(ui.OpenFormPacket(ui.SkillListFormID, ui.SkillListPopupMenus()...))
 	sendListChrome(s, st)
 }
 
@@ -200,7 +200,7 @@ func rebuildPanel(s SessionBridge, st *PanelState) {
 	SendCharacterSkillList(s)
 	s.SendUIFormClose(ui.SkillListFormID)
 	sendListUI(s, st)
-	_ = s.SendPacket(ui.OpenFormPacket(ui.SkillListFormID))
+	_ = s.SendPacket(ui.OpenFormPacket(ui.SkillListFormID, ui.SkillListPopupMenus()...))
 	sendListChrome(s, st)
 }
 
@@ -253,8 +253,6 @@ func openDetail(s SessionBridge, st *PanelState, row int) {
 		ReqSilver:   fmt.Sprintf("%d", silverCost),
 		ReqCult:     fmt.Sprintf("%d", cultCost),
 		Description: desc,
-		CanToggle:   curRow.CanToggle,
-		IsToggled:   curRow.IsToggled,
 	}
 
 	uiBytes := ui.BuildSkillDetailUI(view)
@@ -281,11 +279,6 @@ func handleDetailClick(s SessionBridge, st *PanelState, resourceID int32) {
 	row := rows[st.DetailRow]
 
 	switch resourceID {
-	case ui.SkillDetailToggle:
-		if row.CanToggle {
-			toggleSkillSwitch(s, st, row.Name)
-			openDetail(s, st, st.DetailRow)
-		}
 	case ui.SkillDetailUpgrade:
 		if st.ListTab == TabFabao {
 			s.SendSystemNotice("祭宝特技随佩戴法宝自动激活，无需升级")
@@ -303,20 +296,30 @@ func handleDetailClick(s SessionBridge, st *PanelState, resourceID int32) {
 	}
 }
 
-func toggleSkillSwitch(s SessionBridge, st *PanelState, skillName string) {
+func setSkillSwitch(s SessionBridge, st *PanelState, skillName string, enable bool) {
 	current := s.ResolveActiveToggleSkillName()
-	if current == skillName {
-		st.ActiveToggleSkill = ""
-		s.SendSystemNotice(fmt.Sprintf("已关闭【%s】", skillName))
-	} else {
+	if enable {
 		st.ActiveToggleSkill = skillName
 		s.SendSystemNotice(fmt.Sprintf("已开启【%s】", skillName))
+	} else {
+		if current == skillName {
+			st.ActiveToggleSkill = ""
+		} else {
+			st.ActiveToggleSkill = current
+		}
+		s.SendSystemNotice(fmt.Sprintf("已关闭【%s】", skillName))
 	}
 
 	s.UpdateToggleAutoCast(st.ActiveToggleSkill)
 	_ = s.SavePlayer()
 	SendCharacterSkillList(s)
 	s.SyncBattleToggleSkill(st.ActiveToggleSkill)
+}
+
+func openShortcutSettings(s SessionBridge) {
+	_ = s.SendPacket(BuildShortcutListPacket(1, s.WorldShortcuts()))
+	s.SendOpenNativeForm(120, 0, 186)
+	_ = s.SendPacket(BuildShortcutListPacket(6, s.BattleShortcuts()))
 }
 
 func upgradeSkill(s SessionBridge, skillName string, addLevel, maxLevel int16, toMax bool) {
@@ -381,29 +384,8 @@ func applyPageClick(s SessionBridge, st *PanelState, resourceID int32) bool {
 	return true
 }
 
-func handleStatusClick(s SessionBridge, st *PanelState, row int) {
-	rows := displayRows(s, st)
-	if row < 0 || row >= len(rows) {
-		return
-	}
-	clicked := rows[row]
-	if clicked.CanToggle {
-		toggleSkillSwitch(s, st, clicked.Name)
-		rebuildPanel(s, st)
-		return
-	}
-	openDetail(s, st, row)
-}
-
 func handleActionLeftClick(s SessionBridge, st *PanelState) {
 	rows := displayRows(s, st)
-	for _, r := range rows {
-		if r.CanToggle {
-			toggleSkillSwitch(s, st, r.Name)
-			rebuildPanel(s, st)
-			return
-		}
-	}
 	if len(rows) > 0 {
 		openDetail(s, st, 0)
 	}
@@ -467,8 +449,8 @@ func HandlePacket(s SessionBridge, st *PanelState, pkt *protocol.Packet) {
 	}
 }
 
-// HandlePanelAction 处理技能面板内的详情点击、行选中与翻页
-func HandlePanelAction(s SessionBridge, st *PanelState, resourceID, extra int32) {
+// HandlePanelAction 处理技能面板内的详情点击、列表弹出选择框与翻页
+func HandlePanelAction(s SessionBridge, st *PanelState, pkt *protocol.Packet, resourceID, extra int32) {
 	if s == nil || st == nil {
 		return
 	}
@@ -476,12 +458,29 @@ func HandlePanelAction(s SessionBridge, st *PanelState, resourceID, extra int32)
 		handleDetailClick(s, st, resourceID)
 		return
 	}
-	if row, ok := ui.SkillTableRowIndex(resourceID, extra); ok {
-		openDetail(s, st, row)
-		return
-	}
-	if row, ok := ui.SkillRowIndex(resourceID); ok {
-		handleStatusClick(s, st, row)
+	if resourceID == ui.SkillListTable {
+		rows := displayRows(s, st)
+		row, actionCode := ui.SkillTablePopupAction(pkt, extra, len(rows))
+		if row < 0 || row >= len(rows) {
+			return
+		}
+		clicked := rows[row]
+		switch actionCode {
+		case ui.SkillPopupActionEnable:
+			if clicked.CanToggle {
+				setSkillSwitch(s, st, clicked.Name, true)
+				rebuildPanel(s, st)
+			}
+		case ui.SkillPopupActionDisable:
+			if clicked.CanToggle {
+				setSkillSwitch(s, st, clicked.Name, false)
+				rebuildPanel(s, st)
+			}
+		case ui.SkillPopupActionShortcut:
+			openShortcutSettings(s)
+		default:
+			openDetail(s, st, row)
+		}
 		return
 	}
 	if resourceID == ui.SkillSoftLeft {

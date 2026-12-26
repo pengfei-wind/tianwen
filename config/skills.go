@@ -5,6 +5,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -71,7 +72,7 @@ const (
 	VisualPurpleStar  int32 = 209004 // 紫星阵
 	VisualIceCones    int32 = 209007 // 冰锥突起
 	VisualColorRain   int32 = 209019 // 彩雨箭
-	VisualThreeArrows int32 = 201002 // 毒牙
+	VisualThreeArrows int32 = 201003 // 毒牙
 	VisualBoomerang   int32 = 209023 // 回旋刃
 	VisualGoldDragon  int32 = 209027 // 金龙卷
 	VisualAegis       int32 = 216000 // 阵盘护盾
@@ -80,6 +81,8 @@ const (
 	VisualSkull       int32 = 306000 // 牛头威慑
 	VisualPoison      int32 = 307000 // 绿毒云
 	VisualHalo        int32 = 309000 // 黄环光环
+	// DotMarkDisplayVisual 持续伤害头顶毒标记状态编号（30 显示头顶紫色毒圈，不触发底部 3070000 绿毒雾）
+	DotMarkDisplayVisual int32 = 30
 )
 
 // BuffType 增益或异常状态类型
@@ -105,6 +108,18 @@ const (
 	BuffTypeMaxHPWeaken      BuffType = 16 // 最大生命临时削减虚弱（到期恢复）
 	BuffTypeSpeedMod         BuffType = 17 // 速度增减状态
 	BuffTypeMagicDamageHeal  BuffType = 18 // 受到法术伤害时按概率回复自身固定气血
+	BuffTypeSleep            BuffType = 19 // 昏睡控制（客户端状态表现 43，受击苏醒）
+	BuffTypeDefenseMod       BuffType = 20 // 物防与法防百分比增减状态
+)
+
+// SkillDispelMode 净化或驱散技能的清除范围
+type SkillDispelMode int
+
+const (
+	DispelModeNone               SkillDispelMode = 0
+	DispelModeAll                SkillDispelMode = 1 // 清除全部可驱散负面状态
+	DispelModeCategorizedOneEach SkillDispelMode = 2 // 法术、诅咒、毒性负面各至多清除 1 个
+	DispelModeSealOnly           SkillDispelMode = 3 // 仅清除冰冻、昏睡、魅惑等封印控制状态
 )
 
 // BuffEffectStat 复合增益中的单个属性项
@@ -138,7 +153,9 @@ type SkillBuffConfig struct {
 	Rate          float64  // 比例加成
 	Value         int32    // 固定点数加成
 	Duration      int
+	SkipFirstTick bool   // 当回合施加后跳过本回合末首次结算，确保自下一回合起完整触发规定回合数
 	IsPermanent   bool   // 是否常驻整场战斗
+	Undispellable bool   // 是否免疫净化与驱散
 	DisplayText   string // 头顶飘字文本
 	DisplayVisual int32  // 头顶光效编号
 	Effects       []BuffEffectStat
@@ -146,15 +163,17 @@ type SkillBuffConfig struct {
 
 // SkillFormula 技能伤害与治疗数值公式
 type SkillFormula struct {
-	EffectType          SkillEffectType
-	BaseAmount          int32
-	AttackRate          float64
-	TargetMaxHPRate     float64 // 按目标气血上限比例附加的治疗系数
-	TargetCurrentHPRate float64 // 按目标当前气血比例附加的伤害系数
-	LevelScaling        int32
-	Variance            float64 // 浮动比例
-	CanCrit             bool
-	FixedAmount         bool // 固定按基础数值结算，不受暴击、增伤、强化与回复加成影响
+	EffectType            SkillEffectType
+	BaseAmount            int32
+	AttackRate            float64
+	TargetMaxHPRate       float64 // 按目标气血上限比例附加的治疗系数
+	TargetMaxMPRate       float64 // 按目标法力上限比例附加的回蓝基础系数
+	TargetMaxMPRateGrowth float64 // 按技能等级附加的法力上限回蓝系数（乘 level-1）
+	TargetCurrentHPRate   float64 // 按目标当前气血比例附加的伤害系数
+	LevelScaling          int32
+	Variance              float64 // 浮动比例
+	CanCrit               bool
+	FixedAmount           bool // 固定按基础数值结算，不受暴击、增伤、强化与回复加成影响
 }
 
 // SkillVisuals 技能动作与特效配置
@@ -187,12 +206,14 @@ type SkillLogic struct {
 	HitEffects              []int32   // 多段连击每段目标特效，未配置时取 Visuals.TargetEffect
 	BreakGuardAfterFirstHit bool      // 多段连击首段后是否无视减伤与护卫
 	SelectLowestHPPercent   bool      // 优先按当前生命值百分比升序选取目标（如冰心诀）
-	IsRevive                bool      // 复活技能，允许选取倒地友方并触发起身复活
-	ConsumeAllSP            bool      // 施放时消耗自身全部怒气（如乾坤妙法）
-	IsDispel                bool      // 净化技能，清除友方目标身上的负面状态（如甘泽心法）
-	IsPassive               bool      // 纯被动技能（战斗主动列表隐藏，入战或受击生效）
+	IsRevive                bool            // 复活技能，允许选取倒地友方并触发起身复活
+	ConsumeAllSP            bool            // 施放时消耗自身全部怒气（如乾坤妙法、明镜止水）
+	IsDispel                bool            // 净化技能，清除友方目标身上的负面状态（如甘泽心法、如沐春风、自在逍遥）
+	DispelMode              SkillDispelMode // 净化清除策略
+	IsPassive               bool            // 纯被动技能（战斗主动列表隐藏，入战或受击生效）
 	FallbackToNormalAttack  bool      // 配置未识别或无有效战斗效果，战斗中统一回退为普通攻击
 	Buff                    *SkillBuffConfig
+	ExtraBuffs              []*SkillBuffConfig // 除主状态外附加的独立持续状态
 	Visuals                 SkillVisuals
 }
 
@@ -339,6 +360,16 @@ var effectKeyTable = []keyAliasInfo{
 		isPercent: true,
 	},
 	{
+		canonical: "全防",
+		aliases:   []string{"双防降低", "双防", "全防", "物防法防"},
+		isPercent: true,
+	},
+	{
+		canonical: "生命上限",
+		aliases:   []string{"生命最大值", "最大生命", "生命上限", "气血上限"},
+		isPercent: false,
+	},
+	{
 		canonical: "减伤",
 		aliases:   []string{"受到伤害减免", "伤害减免", "防御减免", "减伤", "免伤", "护盾", "金钟"},
 		isPercent: true,
@@ -366,6 +397,11 @@ var effectKeyTable = []keyAliasInfo{
 	{
 		canonical: "冰冻率",
 		aliases:   []string{"冰冻概率", "冻结率", "冻结概率", "冰冻率", "冰冻", "冻结"},
+		isPercent: true,
+	},
+	{
+		canonical: "昏睡率",
+		aliases:   []string{"昏睡概率", "睡眠概率", "昏睡率", "睡眠率", "昏睡", "睡眠"},
 		isPercent: true,
 	},
 	{
@@ -572,7 +608,7 @@ func parseSingleBuffEffect(item string) *BuffEffectStat {
 		return nil
 	}
 	if isPercent {
-		if strings.HasSuffix(basePart, "%") || baseVal > 1.0 {
+		if strings.HasSuffix(basePart, "%") || math.Abs(baseVal) > 1.0 {
 			baseVal = baseVal / 100.0
 		}
 	}
@@ -628,8 +664,9 @@ func isEffectKeyword(s string) bool {
 	case "复合", "所有", "全部", "全", "全体", "友方", "敌方", "自身", "增益", "被动", "状态", "属性",
 		"法术", "物理", "法攻", "法暴", "法伤", "物攻", "物暴", "物伤", "减伤", "暴伤", "暴伤回避", "暴击", "闪避",
 		"回血", "回蓝", "持续伤害", "增伤", "治疗", "中毒", "护盾", "金钟", "聚气", "回春",
-		"冰冻", "冻结", "冰冻率", "反击", "反击率", "反击系数", "反击提成",
+		"冰冻", "冻结", "冰冻率", "昏睡", "睡眠", "昏睡率", "反击", "反击率", "反击系数", "反击提成",
 		"法伤回血", "法伤回血率", "魔伤回血",
+		"双防", "全防", "不可清除", "无法清除", "生命上限", "气血上限", "最大生命",
 		"速度", "减速", "加速",
 		"雷", "火", "水", "风", "冰", "毒":
 		return true
@@ -744,6 +781,8 @@ func parseSkillEffectType(r SkillConfigRow) (effectType SkillEffectType, recogni
 			return 0, true
 		}
 		return EffectTypeMagicalDamage, true
+	case strings.Contains(typeStr, "回蓝") || strings.Contains(typeStr, "法力"):
+		return EffectTypeHealMP, true
 	case strings.Contains(typeStr, "复活") || strings.Contains(typeStr, "疗") || strings.Contains(typeStr, "血") || strings.EqualFold(typeStr, "Heal"):
 		return EffectTypeHealHP, true
 	case strings.Contains(typeStr, "物") || strings.EqualFold(typeStr, "Physical"):
@@ -830,17 +869,24 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 	if strings.Contains(strings.TrimSpace(r.EffectType), "复活") || r.Name == "轮回决" {
 		logic.IsRevive = true
 	}
-	if r.Name == "乾坤妙法" {
+	if r.Name == "乾坤妙法" || r.Name == "明镜止水" {
 		logic.ConsumeAllSP = true
 	}
-	if strings.Contains(strings.TrimSpace(r.EffectType), "净化") || strings.Contains(strings.TrimSpace(r.EffectType), "驱散") || r.Name == "甘泽心法" {
+	if r.Name == "如沐春风" {
 		logic.IsDispel = true
+		logic.DispelMode = DispelModeCategorizedOneEach
+	} else if r.Name == "自在逍遥" {
+		logic.IsDispel = true
+		logic.DispelMode = DispelModeSealOnly
+	} else if strings.Contains(strings.TrimSpace(r.EffectType), "净化") || strings.Contains(strings.TrimSpace(r.EffectType), "驱散") || r.Name == "甘泽心法" {
+		logic.IsDispel = true
+		logic.DispelMode = DispelModeAll
 	}
 
 	effectType, effectRecognized := parseSkillEffectType(r)
 
 	atkRate := r.AttackRate
-	if atkRate <= 0 && effectType != EffectTypeHealHP && effectType != 0 {
+	if atkRate <= 0 && effectType != EffectTypeHealHP && effectType != EffectTypeHealMP && effectType != 0 {
 		atkRate = 1.00
 	}
 
@@ -915,7 +961,47 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 		logic.Formula.TargetMaxHPRate = rate
 	}
 
-	if !isHealMaxHPRateOnly && (rate != 0 || val != 0 || r.BuffText != "" || targetSkillsStr != "" || r.BuffName != "") {
+	// 回蓝技能仅填写百分比表达式时，解析为目标法力上限回复系数与每级成长
+	isHealMPRateOnly := effectType == EffectTypeHealMP &&
+		strings.TrimSpace(r.BuffTarget) == "" &&
+		targetSkillsStr == "" &&
+		strings.TrimSpace(r.BuffText) == "" &&
+		strings.TrimSpace(r.BuffName) == "" &&
+		strings.TrimSpace(r.BuffRateStr) != ""
+	if isHealMPRateOnly {
+		if stat := parseSingleBuffEffect("回蓝:" + r.BuffRateStr); stat != nil && stat.IsPercent {
+			logic.Formula.TargetMaxMPRate = stat.BaseValue
+			logic.Formula.TargetMaxMPRateGrowth = stat.LevelGrowth
+		} else if rate > 0 {
+			logic.Formula.TargetMaxMPRate = rate
+		}
+		logic.Formula.Variance = 0
+		logic.Formula.CanCrit = false
+	}
+
+	if r.Name == "海纳百川" {
+		logic.Formula.TargetMaxHPRate = 1.0
+		logic.Formula.Variance = 0
+		logic.Formula.CanCrit = false
+		logic.ConsumeAllSP = false
+		logic.ExtraBuffs = []*SkillBuffConfig{
+			{
+				TargetSelf:    true,
+				Name:          "海纳百川回春",
+				BuffType:      BuffTypeRegenHP,
+				Duration:      3,
+				DisplayText:   "回春",
+				DisplayVisual: 10,
+				Effects: []BuffEffectStat{
+					{EffectKey: "回血", BaseValue: 0.25, IsPercent: true},
+				},
+			},
+		}
+	}
+
+	undispellable := strings.Contains(targetSkillsStr, "不可清除") || strings.Contains(targetSkillsStr, "无法清除")
+
+	if !isHealMaxHPRateOnly && !isHealMPRateOnly && (rate != 0 || val != 0 || r.BuffText != "" || targetSkillsStr != "" || r.BuffName != "") {
 		bType := BuffTypeDamageBonus
 		elem := ""
 		displayVisual := int32(10)
@@ -969,7 +1055,7 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 				}
 			case strings.Contains(targetSkillsStr, "毒") || strings.Contains(targetSkillsStr, "持续伤害") || strings.Contains(targetSkillsStr, "流血") || strings.Contains(targetSkillsStr, "灼烧"):
 				bType = BuffTypeDotDamage
-				displayVisual = 23
+				displayVisual = DotMarkDisplayVisual
 				if dispText == "" {
 					if val > 0 {
 						dispText = fmt.Sprintf("中毒-%d", val)
@@ -982,6 +1068,12 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 				displayVisual = 47
 				if dispText == "" {
 					dispText = "冰冻"
+				}
+			case strings.Contains(targetSkillsStr, "昏睡") || strings.Contains(targetSkillsStr, "睡眠"):
+				bType = BuffTypeSleep
+				displayVisual = 43
+				if dispText == "" {
+					dispText = "昏睡"
 				}
 			case strings.Contains(targetSkillsStr, "魅惑") || strings.Contains(targetSkillsStr, "迷魂"):
 				bType = BuffTypeCharm
@@ -1187,10 +1279,13 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 			hasDot := false
 			hasAtk := false
 			hasFreeze := false
+			hasSleep := false
 			hasCharm := false
 			hasCounter := false
 			hasSpeedDown := false
 			hasSpeedUp := false
+			hasDefDown := false
+			hasMaxHP := false
 			for _, eff := range compositeEffects {
 				switch eff.EffectKey {
 				case "法攻", "物攻", "攻击", "增伤":
@@ -1199,6 +1294,14 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 					hasCrit = true
 				case "减伤", "防御":
 					hasDef = true
+				case "全防", "物防", "法防":
+					if eff.BaseValue < 0 || eff.LevelGrowth < 0 {
+						hasDefDown = true
+					} else {
+						hasDef = true
+					}
+				case "生命上限":
+					hasMaxHP = true
 				case "回血", "治疗", "法伤回血率", "法伤回血":
 					hasHeal = true
 				case "回蓝":
@@ -1207,6 +1310,8 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 					hasDot = true
 				case "冰冻率":
 					hasFreeze = true
+				case "昏睡率":
+					hasSleep = true
 				case "魅惑率":
 					hasCharm = true
 				case "反击率", "反击系数", "反击提成":
@@ -1219,21 +1324,28 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 					}
 				}
 			}
+			if hasSleep {
+				bType = BuffTypeSleep
+			} else if hasDefDown {
+				bType = BuffTypeDefenseMod
+			}
 			if r.BuffDisplayVisual > 0 {
 				displayVisual = r.BuffDisplayVisual
 			} else {
 				if hasFreeze {
 					displayVisual = 47
+				} else if hasSleep {
+					displayVisual = 43
 				} else if hasCharm {
 					displayVisual = 44
 				} else if hasCounter {
 					displayVisual = 41
-				} else if hasSpeedDown {
+				} else if hasSpeedDown || hasDefDown {
 					displayVisual = 20
-				} else if hasSpeedUp || hasAtk || hasDef || hasHeal || hasCrit || hasMana {
+				} else if hasSpeedUp || hasAtk || hasDef || hasHeal || hasCrit || hasMana || hasMaxHP {
 					displayVisual = 10
 				} else if hasDot {
-					displayVisual = 23
+					displayVisual = DotMarkDisplayVisual
 				} else {
 					displayVisual = 10
 				}
@@ -1260,6 +1372,7 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 			Value:         val,
 			Duration:      duration,
 			IsPermanent:   isPermanent,
+			Undispellable: undispellable || r.Name == "海纳百川",
 			DisplayText:   dispText,
 			DisplayVisual: displayVisual,
 			Effects:       compositeEffects,
@@ -1527,6 +1640,9 @@ func registerSkillRowLocked(row SkillConfigRow) {
 		if newLogic.Buff == nil && existingLogic != nil && existingLogic.Buff != nil {
 			newLogic.Buff = existingLogic.Buff
 		}
+		if len(newLogic.ExtraBuffs) == 0 && existingLogic != nil && len(existingLogic.ExtraBuffs) > 0 {
+			newLogic.ExtraBuffs = existingLogic.ExtraBuffs
+		}
 		if len(newLogic.HitRates) == 0 && existingLogic != nil && len(existingLogic.HitRates) > 0 {
 			newLogic.HitRates = existingLogic.HitRates
 			newLogic.HitBaseAmounts = existingLogic.HitBaseAmounts
@@ -1673,11 +1789,18 @@ var DefaultSectSkillRows = []SkillConfigRow{
 	{Sect: "蜀山", Name: "御剑诀", TargetMode: "单体", TargetCount: 1, Scope: "敌方", EffectType: "物理", CostMP: 15, BaseAmount: 200, AttackRate: 1.30, LevelScaling: 20, TargetEffect: 201002, ActionType: "冲刺"},
 	{Sect: "蜀山", Name: "万剑归宗", TargetMode: "多目标", TargetCount: 5, Scope: "敌方", EffectType: "物理", CostMP: 25, BaseAmount: 160, AttackRate: 1.10, LevelScaling: 16, TargetEffect: 207005, ActionType: "原地"},
 
-	{Sect: "蓬莱", Name: "海纳百川", TargetMode: "单体", TargetCount: 1, Scope: "友方", EffectType: "治疗", CostMP: 20, BaseAmount: 300, AttackRate: 1.50, LevelScaling: 35, TargetEffect: 207002, ActionType: "原地"},
-	{Sect: "蓬莱", Name: "如沐春风", TargetMode: "多目标", TargetCount: 3, Scope: "友方", EffectType: "治疗", CostMP: 25, BaseAmount: 200, AttackRate: 1.10, LevelScaling: 25, TargetEffect: 203017, ActionType: "原地"},
+	{Sect: "蓬莱", Name: "海纳百川", TargetMode: "单体", TargetCount: 1, Scope: "自身", EffectType: "治疗", CostMP: 35, BaseAmount: 0, AttackRate: 0.00, LevelScaling: 0, TargetEffect: 207002, ActionType: "原地", BuffTarget: "自身", TargetSkills: "不可清除", BuffRateStr: "双防:-50%", BuffDuration: 5, BuffDurationStr: "5", BuffText: "破防", CooldownTurns: 5, HasCooldownTurns: true},
+	{Sect: "蓬莱", Name: "明镜止水", TargetMode: "单体", TargetCount: 1, Scope: "自身", EffectType: "回蓝", CostMP: 0, BaseAmount: 0, AttackRate: 0.00, LevelScaling: 0, TargetEffect: 207010, ActionType: "原地", BuffRateStr: "30%+5%*(级-1)"},
+	{Sect: "蓬莱", Name: "烈风舞", TargetMode: "多目标", TargetCount: 5, Scope: "敌方", EffectType: "法术", CostMP: 22, BaseAmount: 12, AttackRate: 0.85, LevelScaling: 12, TargetEffect: 207011, ActionType: "原地", BuffTarget: "敌方", TargetSkills: "持续伤害", BuffRateStr: "持续伤害:4*级", BuffDuration: 3, BuffDurationStr: "3", BuffText: "风蚀"},
+	{Sect: "蓬莱", Name: "自在逍遥", TargetMode: "单体", TargetCount: 1, Scope: "友方", EffectType: "净化", CostMP: 30, BaseAmount: 0, AttackRate: 0.00, LevelScaling: 0, TargetEffect: 207010, ActionType: "原地"},
+	{Sect: "蓬莱", Name: "乙木仙遁", TargetMode: "被动", TargetCount: 0, Scope: "", EffectType: "无", CostMP: 0},
+	{Sect: "蓬莱", Name: "回魂咒", TargetMode: "单体", TargetCount: 1, Scope: "友方", EffectType: "复活", CostMP: 25, BaseAmount: 100, AttackRate: 0.15, LevelScaling: 50, TargetEffect: 207010, ActionType: "原地"},
+	{Sect: "蓬莱", Name: "如沐春风", TargetMode: "全体", TargetCount: 10, Scope: "友方", EffectType: "净化", CostMP: 30, BaseAmount: 0, AttackRate: 0.00, LevelScaling: 0, TargetEffect: 207010, ActionType: "原地"},
+	{Sect: "蓬莱", Name: "三花聚顶", TargetMode: "全体", TargetCount: 10, Scope: "友方", EffectType: "治疗", CostMP: 36, BaseAmount: 200, AttackRate: 0.075, LevelScaling: 80, TargetEffect: 207002, ActionType: "原地", BuffTarget: "友方", TargetSkills: "回血", BuffRateStr: "回血:50+20*(级-1)", BuffDuration: 3, BuffDurationStr: "3", BuffText: "回春"},
 	{Sect: "蓬莱", Name: "甘露咒", TargetMode: "单体", TargetCount: 1, Scope: "友方", EffectType: "治疗", CostMP: 15, BaseAmount: 400, AttackRate: 1.80, LevelScaling: 40, TargetEffect: 207002, ActionType: "原地"},
-	{Sect: "蓬莱", Name: "三花聚顶", TargetMode: "全体", TargetCount: 5, Scope: "友方", EffectType: "治疗", CostMP: 30, BaseAmount: 250, AttackRate: 1.20, LevelScaling: 30, TargetEffect: 207002, ActionType: "原地"},
-	{Sect: "蓬莱", Name: "烈风舞", TargetMode: "多目标", TargetCount: 5, Scope: "敌方", EffectType: "法术", CostMP: 20, BaseAmount: 240, AttackRate: 1.30, LevelScaling: 22, TargetEffect: 208001, ActionType: "原地"},
+	{Sect: "蓬莱", Name: "梦境缠绕", TargetMode: "单体", TargetCount: 1, Scope: "敌方", EffectType: "减益", CostMP: 26, BaseAmount: 0, AttackRate: 0.00, LevelScaling: 0, TargetEffect: 209004, ActionType: "原地", BuffTarget: "敌方", TargetSkills: "昏睡", BuffRateStr: "昏睡率:55%+3%*级", BuffDuration: 2, BuffDurationStr: "2", BuffText: "昏睡"},
+	{Sect: "蓬莱", Name: "五朝元气", TargetMode: "全体", TargetCount: 10, Scope: "友方", EffectType: "纯增益", CostMP: 0, BaseAmount: 0, AttackRate: 0.00, LevelScaling: 0, TargetEffect: 207010, TargetEffectStr: "207010-10", BuffDisplayVisual: 10, ActionType: "原地", BuffTarget: "友方", TargetSkills: "复合", BuffRateStr: "生命上限:50*级-回血:50*级", BuffDurationStr: "永久", BuffText: "气", CanToggle: true},
+	{Sect: "蓬莱", Name: "醍醐灌顶", TargetMode: "单体", TargetCount: 1, Scope: "自身", EffectType: "治疗", CostMP: 40, BaseAmount: 1000, AttackRate: 0.15, LevelScaling: 150, TargetEffect: 207002, ActionType: "原地", BuffTarget: "自身", TargetSkills: "回血", BuffRateStr: "回血:300+30*(级-1)", BuffDuration: 10, BuffDurationStr: "10", BuffText: "醍醐"},
 
 	{Sect: "无双", Name: "无双突", TargetMode: "单体", TargetCount: 1, Scope: "敌方", EffectType: "物理", CostMP: 15, BaseAmount: 280, AttackRate: 1.45, LevelScaling: 26, TargetEffect: 207004, ActionType: "冲刺"},
 	{Sect: "无双", Name: "横扫千军", TargetMode: "单体", TargetCount: 1, Scope: "敌方", EffectType: "物理", CostMP: 20, BaseAmount: 190, AttackRate: 1.15, LevelScaling: 18, TargetEffect: 201002, ActionType: "冲刺"},
