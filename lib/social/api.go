@@ -86,8 +86,20 @@ func (e *Env[S]) TryReconnectTeam(s S, charID int32, charName string) bool {
 	return e.tryReconnectTeam(s, charID, charName)
 }
 
+func (e *Env[S]) SyncExistingTeamOnLogin(s S, charID int32) bool {
+	return e.syncExistingTeamOnLogin(s, charID)
+}
+
 func (e *Env[S]) ResyncTeamState(charID int32) {
 	e.resyncTeamState(charID)
+}
+
+func (e *Env[S]) SelfStatusFlags(charID int32) int32 {
+	return e.computeScenePlayerFlags(charID, false, false)
+}
+
+func (e *Env[S]) SyncSelfStatusFlags(charID int32) {
+	e.syncSelfStatusFlags(charID)
 }
 
 func (e *Env[S]) BroadcastTeamVitals(s S, charID int32, pkt *protocol.Packet) {

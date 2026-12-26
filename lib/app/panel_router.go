@@ -274,6 +274,9 @@ func (s *GameSession) handleUIFormMenuOpen(pkt *protocol.Packet, resourceID, ext
 		s.DeleteAllClaimedMails()
 	case ui.SeePlayerFormBase:
 		s.closeTransientMenuPanels()
+		s.sendUIFormClose(ui.AndroidThirdMenuFormID)
+		s.sendUIFormClose(ui.AndroidSubMenuFormID)
+		s.sendUIFormClose(ui.AndroidMainMenuFormID)
 		s.OpenSeePlayerPanel(extra, extractSeePlayerTargetName(pkt, extra))
 	case ui.VipMenuResource:
 		s.OpenVipPanel()

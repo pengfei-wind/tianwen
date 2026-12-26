@@ -38,8 +38,9 @@ const (
 	PowerRankActionInspect    = 1
 	PowerRankActionRefresh    = 2
 
-	AndroidMainMenuFormID int32 = 372
-	AndroidSubMenuFormID  int32 = 373
+	AndroidMainMenuFormID  int32 = 372
+	AndroidSubMenuFormID   int32 = 373
+	AndroidThirdMenuFormID int32 = 374
 )
 
 // IsPowerRankFormResource 判断资源编号是否属于排行榜窗体（Form 246），避开同段寄售与跨服帮战入口

@@ -2346,6 +2346,13 @@ func (h *TowerHub) GetInstanceFloor(mapID int32) (int32, bool) {
 	return h.mgr.GetInstanceFloor(mapID)
 }
 
+func (h *TowerHub) TeamActiveMapID(teamID int32) int32 {
+	if h == nil || h.mgr == nil {
+		return 0
+	}
+	return h.mgr.TeamActiveMapID(teamID)
+}
+
 func (h *TowerHub) RemainingCounts(mapID int32) (mobs int, bosses int, floor int32, ok bool) {
 	if h == nil || h.mgr == nil {
 		return 0, 0, 0, false
@@ -3401,8 +3408,16 @@ func (s *GameSession) tryReconnectTeam(charID int32, charName string) bool {
 	return socialEnv.TryReconnectTeam(s, charID, charName)
 }
 
+func (s *GameSession) syncExistingTeamOnLogin(charID int32) bool {
+	return socialEnv.SyncExistingTeamOnLogin(s, charID)
+}
+
 func (s *GameSession) resyncTeamState(charID int32) {
 	socialEnv.ResyncTeamState(charID)
+}
+
+func (s *GameSession) syncSelfTeamStatusFlags(charID int32) {
+	socialEnv.SyncSelfStatusFlags(charID)
 }
 
 func (s *GameSession) broadcastTeamVitals(charID int32, pkt *protocol.Packet) {

@@ -386,20 +386,31 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 		targetMapID = tw_map.ChanganMapID
 	}
 
+	alreadyInTeam := GlobalTeamHub.InTeam(player.CharID)
 	rejoiningTeam := false
-	if _, leaderID, canRejoin := GlobalTeamHub.PeekReconnectTarget(player.CharID, time.Now()); canRejoin {
-		if leaderSnap, hasLeader := GlobalSceneHub.GetSnapshot(leaderID); hasLeader && leaderSnap.MapID > 0 {
-			if _, okMap := GlobalMaps.GetMap(leaderSnap.MapID); okMap {
-				targetMapID = leaderSnap.MapID
-				player.MapID = leaderSnap.MapID
-				player.X = leaderSnap.X
-				player.Y = leaderSnap.Y
-				rejoiningTeam = true
-			}
+	spawnedOnTeamMap := false
+	if alreadyInTeam {
+		teamID := GlobalTeamHub.TeamID(player.CharID)
+		leaderID := GlobalTeamHub.Leader(player.CharID)
+		if mapID, x, y, okSpawn := resolveTeamReconnectSpawn(teamID, leaderID); okSpawn {
+			targetMapID = mapID
+			player.MapID = mapID
+			player.X = x
+			player.Y = y
+			spawnedOnTeamMap = true
+		}
+	} else if teamID, leaderID, canRejoin := GlobalTeamHub.PeekReconnectTarget(player.CharID, time.Now()); canRejoin {
+		rejoiningTeam = true
+		if mapID, x, y, okSpawn := resolveTeamReconnectSpawn(teamID, leaderID); okSpawn {
+			targetMapID = mapID
+			player.MapID = mapID
+			player.X = x
+			player.Y = y
+			spawnedOnTeamMap = true
 		}
 	}
 
-	if !rejoiningTeam && tw_map.IsTowerMapID(targetMapID) {
+	if !spawnedOnTeamMap && tw_map.IsTowerMapID(targetMapID) {
 		targetMapID = tw_map.ChanganMapID
 		player.MapID = tw_map.ChanganMapID
 		player.X = 24
@@ -408,7 +419,6 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 	scene, ok := GlobalMaps.GetMap(targetMapID)
 	if !ok {
 		scene, _ = GlobalMaps.GetMap(tw_map.ChanganMapID)
-		rejoiningTeam = false
 	}
 
 	s.player = player
@@ -466,12 +476,47 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 
 	if hasSnap {
 		s.syncSceneEntryBroadcast(snap)
-		if rejoiningTeam && s.tryReconnectTeam(charIDForTeam, charNameForTeam) {
+		if alreadyInTeam && s.syncExistingTeamOnLogin(charIDForTeam) {
+			s.mu.Lock()
+			s.pendingTeamReconnectSync = true
+			s.mu.Unlock()
+		} else if rejoiningTeam && s.tryReconnectTeam(charIDForTeam, charNameForTeam) {
 			s.mu.Lock()
 			s.pendingTeamReconnectSync = true
 			s.mu.Unlock()
 		}
 	}
+}
+
+// resolveTeamReconnectSpawn 按队长坐标、活跃妖塔实例、其他在线队友的顺序解析归队落点地图
+func resolveTeamReconnectSpawn(teamID, leaderID int32) (int32, int16, int16, bool) {
+	if leaderID > 0 {
+		if leaderSnap, hasLeader := GlobalSceneHub.GetSnapshot(leaderID); hasLeader && leaderSnap.MapID > 0 {
+			if _, okMap := GlobalMaps.GetMap(leaderSnap.MapID); okMap {
+				return leaderSnap.MapID, leaderSnap.X, leaderSnap.Y, true
+			}
+		}
+	}
+	if teamID > 0 {
+		if towerMapID := GlobalTowerHub.TeamActiveMapID(teamID); towerMapID > 0 {
+			if _, okMap := GlobalMaps.GetMap(towerMapID); okMap {
+				return towerMapID, tw_map.TowerSpawnX, tw_map.TowerSpawnY, true
+			}
+		}
+	}
+	if leaderID > 0 {
+		for _, memberID := range GlobalTeamHub.Members(leaderID) {
+			if memberID == leaderID {
+				continue
+			}
+			if snap, has := GlobalSceneHub.GetSnapshot(memberID); has && snap.MapID > 0 {
+				if _, okMap := GlobalMaps.GetMap(snap.MapID); okMap {
+					return snap.MapID, snap.X, snap.Y, true
+				}
+			}
+		}
+	}
+	return 0, 0, 0, false
 }
 
 // sendPlayerAppearance 下发羽翼、防具与武器外观图层（OpCode 1603）
@@ -523,8 +568,13 @@ func (s *GameSession) sendPlayerBaseData(p *Player) {
 		resp.AddInt(0)
 	}
 	resp.AddByte(p.RealmBadge)
+	selfStatusFlags := socialEnv.SelfStatusFlags(p.CharID)
 	for i := 27; i <= 34; i++ {
-		resp.AddInt(0)
+		if i == 33 {
+			resp.AddInt(selfStatusFlags)
+		} else {
+			resp.AddInt(0)
+		}
 	}
 
 	resp.AddShort(p.X)

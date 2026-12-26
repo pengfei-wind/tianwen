@@ -598,15 +598,17 @@ func (s *GameSession) Close() {
 			GlobalTowerHub.ReleaseEntityBattleLock(battleCleanup.SoloTowerHook.MapID, battleCleanup.SoloTowerHook.EntityID)
 		}
 
-		// 先从场景广播表摘除，避免关闭过程中继续接收广播或阻碍新连接进图
+		// 仅当摘除的是当前活跃会话时才执行离队与社交清理，避免旧会话延迟关闭误踢重连后的新会话
 		if charID > 0 {
-			leftMapID, peers := GlobalSceneHub.Unregister(s, charID)
-			broadcastPlayerLeaveToSessions(peers, charID, leftMapID)
-			s.handleTeamDisconnect(charID, charName)
-			npc.ClearPending(charID)
-			GlobalSparHub.ClearCharacter(charID)
-			GlobalFriendHub.ClearCharacter(charID)
-			notifyFriendsOnlineStatus(charID, charName, false)
+			leftMapID, peers, removed := GlobalSceneHub.Unregister(s, charID)
+			if removed {
+				broadcastPlayerLeaveToSessions(peers, charID, leftMapID)
+				s.handleTeamDisconnect(charID, charName)
+				npc.ClearPending(charID)
+				GlobalSparHub.ClearCharacter(charID)
+				GlobalFriendHub.ClearCharacter(charID)
+				notifyFriendsOnlineStatus(charID, charName, false)
+			}
 		}
 
 		battleCleanup.Finish(s)

@@ -34,45 +34,68 @@ type PlayerManager struct {
 	mu       sync.RWMutex
 	players  map[int64]*Player
 	sessions map[int64]*GameSession
+	closing  map[int64]*GameSession
 }
 
 var OnlinePlayers = &PlayerManager{
 	players:  make(map[int64]*Player),
 	sessions: make(map[int64]*GameSession),
+	closing:  make(map[int64]*GameSession),
 }
 
-// kickAccountSession 统一移除账号在线记录并关闭旧会话或裸连接
+// kickAccountSession 串行移除账号在线记录并等待旧会话完整关闭，防止并发顶号交错触发断线清理
 func (pm *PlayerManager) kickAccountSession(accountID int64, current *GameSession, skipSave bool, logReason string) {
 	if accountID <= 0 {
 		return
 	}
-	pm.mu.Lock()
-	oldSession := pm.sessions[accountID]
-	var oldConn net.Conn
-	if oldSession != nil && oldSession != current {
-		delete(pm.sessions, accountID)
-		delete(pm.players, accountID)
-	} else if oldSession == nil {
-		if oldPlayer, ok := pm.players[accountID]; ok && oldPlayer != nil && oldPlayer.Conn != nil && (current == nil || oldPlayer.Conn != current.conn) {
-			oldConn = oldPlayer.Conn
+	for {
+		pm.mu.Lock()
+		if pm.closing == nil {
+			pm.closing = make(map[int64]*GameSession)
+		}
+		oldSession := pm.sessions[accountID]
+		if oldSession != nil && oldSession != current {
+			delete(pm.sessions, accountID)
 			delete(pm.players, accountID)
-		}
-	}
-	pm.mu.Unlock()
+			pm.closing[accountID] = oldSession
+			pm.mu.Unlock()
 
-	if oldSession != nil && oldSession != current {
-		if logReason != "" {
-			log.Printf("[player_mgr] 账号 %d %s", accountID, logReason)
+			if logReason != "" {
+				log.Printf("[player_mgr] 账号 %d %s", accountID, logReason)
+			}
+			if skipSave {
+				oldSession.CloseWithoutSave()
+			} else {
+				oldSession.Close()
+			}
+
+			pm.mu.Lock()
+			if pm.closing[accountID] == oldSession {
+				delete(pm.closing, accountID)
+			}
+			pm.mu.Unlock()
+			continue
 		}
-		if skipSave {
-			oldSession.CloseWithoutSave()
-		} else {
-			oldSession.Close()
+
+		if closingSess := pm.closing[accountID]; closingSess != nil && closingSess != current {
+			pm.mu.Unlock()
+			closingSess.Close()
+			continue
+		}
+
+		var oldConn net.Conn
+		if oldSession == nil {
+			if oldPlayer, ok := pm.players[accountID]; ok && oldPlayer != nil && oldPlayer.Conn != nil && (current == nil || oldPlayer.Conn != current.conn) {
+				oldConn = oldPlayer.Conn
+				delete(pm.players, accountID)
+			}
+		}
+		pm.mu.Unlock()
+
+		if oldConn != nil {
+			_ = oldConn.Close()
 		}
 		return
-	}
-	if oldConn != nil {
-		_ = oldConn.Close()
 	}
 }
 

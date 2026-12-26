@@ -242,6 +242,8 @@ func (s *GameSession) handleCameraAnchor(pkt *protocol.Packet) {
 		s.mu.Unlock()
 		if shouldResyncTeam {
 			s.resyncTeamState(charID)
+		} else if GlobalTeamHub.InTeam(charID) {
+			s.syncSelfTeamStatusFlags(charID)
 		}
 		if shouldSyncFriends && playerName != "" {
 			notifyFriendsOnlineStatus(charID, playerName, true)

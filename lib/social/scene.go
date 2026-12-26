@@ -215,10 +215,10 @@ func (h *SceneHub[S]) SwitchMap(s S, oldMapID int32, snap ScenePlayerSnapshot) [
 	return oldRecipients
 }
 
-// Unregister 注销玩家会话，返回原地图 ID 与需通知离场的会话列表
-func (h *SceneHub[S]) Unregister(s S, charID int32) (int32, []S) {
+// Unregister 注销玩家会话，返回原地图 ID、需通知离场的会话列表以及是否实际摘除了当前会话
+func (h *SceneHub[S]) Unregister(s S, charID int32) (int32, []S, bool) {
 	if charID <= 0 {
-		return 0, nil
+		return 0, nil, false
 	}
 
 	h.mu.Lock()
@@ -226,13 +226,13 @@ func (h *SceneHub[S]) Unregister(s S, charID int32) (int32, []S) {
 
 	entry, ok := h.entries[charID]
 	if !ok || (!s.IsNil() && entry.session != s) {
-		return 0, nil
+		return 0, nil, false
 	}
 	mapID := entry.snapshot.MapID
 	delete(h.entries, charID)
 	h.removeMapMemberLocked(mapID, charID)
 	recipients := h.collectSessionsLocked(mapID, charID)
-	return mapID, recipients
+	return mapID, recipients, true
 }
 
 // GetSession 按角色 ID 获取活跃会话
