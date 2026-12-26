@@ -53,6 +53,7 @@ type SessionBridge interface {
 
 	NormalizedSectCode() int
 	HasActivePet() bool
+	ActivePetModelID() int32
 	EnsureCharacterSkills() bool
 	LookupDisplaySkill(name, shownName string) (level int16, autoCast bool)
 	LookupBattleSkill(clientID int32, name string) (level int16, autoCast bool)
@@ -74,7 +75,7 @@ func SendPetSkillList(s SessionBridge) {
 		_ = s.SendPacket(PetSkillListPacket(nil))
 		return
 	}
-	_ = s.SendPacket(PetSkillListPacket(BuildPetBattleRecords()))
+	_ = s.SendPacket(PetSkillListPacket(BuildPetBattleRecordsForModel(s.ActivePetModelID())))
 }
 
 // SendCharacterSkillList 下发角色已学招式列表及宠物招式列表

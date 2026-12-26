@@ -105,15 +105,16 @@ const (
 
 // HitSpec 描述一次统一伤害或治疗结算的参数规格
 type HitSpec struct {
-	EffectType      SkillEffectType
-	BaseAmount      int32
-	AttackRate      float64
-	TargetMaxHPRate float64
-	LevelScaling    int32
-	SkillLevel      int32
-	Variance        float64
-	CanCrit         bool
-	FixedAmount     bool
+	EffectType          SkillEffectType
+	BaseAmount          int32
+	AttackRate          float64
+	TargetMaxHPRate     float64
+	TargetCurrentHPRate float64
+	LevelScaling        int32
+	SkillLevel          int32
+	Variance            float64
+	CanCrit             bool
+	FixedAmount         bool
 }
 
 // NormalAttackSpec 返回普通攻击的统一结算规格
@@ -160,15 +161,16 @@ func SkillHitSpec(f SkillFormula, skillLevel int32) HitSpec {
 		skillLevel = 1
 	}
 	return HitSpec{
-		EffectType:      f.EffectType,
-		BaseAmount:      f.BaseAmount,
-		AttackRate:      f.AttackRate,
-		TargetMaxHPRate: f.TargetMaxHPRate,
-		LevelScaling:    f.LevelScaling,
-		SkillLevel:      skillLevel,
-		Variance:        f.Variance,
-		CanCrit:         f.CanCrit,
-		FixedAmount:     f.FixedAmount,
+		EffectType:          f.EffectType,
+		BaseAmount:          f.BaseAmount,
+		AttackRate:          f.AttackRate,
+		TargetMaxHPRate:     f.TargetMaxHPRate,
+		TargetCurrentHPRate: f.TargetCurrentHPRate,
+		LevelScaling:        f.LevelScaling,
+		SkillLevel:          skillLevel,
+		Variance:            f.Variance,
+		CanCrit:             f.CanCrit,
+		FixedAmount:         f.FixedAmount,
 	}
 }
 
@@ -474,6 +476,12 @@ func ResolveDamageHit(caster, target BattleStats, spec HitSpec) SkillHitResult {
 	dmg = ApplyLowHPDamageReduce(dmg, target.HP, target.MaxHP, target.LowHPDamageReduce)
 	if elemBonus := caster.ElementAttack - target.ElementDefense; elemBonus > 0 {
 		dmg += elemBonus
+	}
+	if spec.TargetCurrentHPRate > 0 && target.HP > 0 {
+		hpBonus := int32(math.Round(float64(target.HP) * spec.TargetCurrentHPRate))
+		if hpBonus > 0 {
+			dmg += hpBonus
+		}
 	}
 
 	res.Amount = dmg

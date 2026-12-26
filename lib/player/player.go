@@ -1191,7 +1191,7 @@ type Pet struct {
 	TotalStats   CombatStats `json:"-"`
 }
 
-// PetBaseStats 返回宠物固定基础属性
+// PetBaseStats 返回默认宠物精灵龙固定基础属性
 func PetBaseStats() CombatStats {
 	return CombatStats{
 		MaxHP:   pet.BaseMaxHP,
@@ -1204,21 +1204,68 @@ func PetBaseStats() CombatStats {
 	}
 }
 
-// NewDefaultPet 创建默认出战宠物并完成属性计算
-func NewDefaultPet(charID int32, ms *MohunSystem) *Pet {
+// PetBaseStatsForModel 按宠物模型编号返回固定基础属性
+func PetBaseStatsForModel(modelID int32) CombatStats {
+	if modelID == pet.MedusaModelID {
+		return CombatStats{
+			MaxHP:   pet.MedusaBaseMaxHP,
+			MaxMP:   pet.MedusaBaseMaxMP,
+			PhysAtk: pet.MedusaBasePhysAtk,
+			MagAtk:  pet.MedusaBaseMagAtk,
+			PhysDef: pet.MedusaBasePhysDef,
+			MagDef:  pet.MedusaBaseMagDef,
+			Speed:   pet.MedusaBaseSpeed,
+		}
+	}
+	return PetBaseStats()
+}
+
+// NewPetByModel 按模型编号创建宠物实例并完成属性计算
+func NewPetByModel(charID, petID, modelID int32, active bool, ms *MohunSystem) *Pet {
+	name := pet.DefaultName
+	if modelID == pet.MedusaModelID {
+		name = pet.MedusaName
+	}
 	p := &Pet{
-		ID:        pet.DefaultUnitID(charID),
-		Name:      pet.DefaultName,
-		ModelID:   pet.DefaultModelID,
+		ID:        petID,
+		Name:      name,
+		ModelID:   modelID,
 		Level:     pet.DefaultLevel,
 		AuraScore: pet.DefaultAuraScore,
-		Active:    true,
-		Following: true,
+		Active:    active,
+		Following: active,
 	}
 	p.RecalculateStats(ms)
 	p.HP = p.MaxHP
 	p.MP = p.MaxMP
 	return p
+}
+
+// NewDefaultPet 创建默认出战宠物并完成属性计算
+func NewDefaultPet(charID int32, ms *MohunSystem) *Pet {
+	return NewPetByModel(charID, pet.DefaultUnitID(charID), pet.DefaultModelID, true, ms)
+}
+
+// AddPetByModel 为角色新增一只指定模型的宠物并分配唯一单位编号
+func (p *Player) AddPetByModel(modelID int32) *Pet {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	used := make(map[int32]bool, len(p.Pets))
+	for _, entry := range p.Pets {
+		if entry != nil && entry.ID > 0 {
+			used[entry.ID] = true
+		}
+	}
+	petID := pet.NextUnitID(p.CharID, used)
+	active := p.activePetLocked() == nil
+	created := NewPetByModel(p.CharID, petID, modelID, active, p.Mohun)
+	p.Pets = append(p.Pets, created)
+	p.recalculatePetsLocked()
+	return created
 }
 
 // RecalculateStats 按固定基础属性与宠物魔魂加成重算宠物战斗属性
@@ -1231,7 +1278,7 @@ func (p *Pet) RecalculateStats(ms *MohunSystem) {
 	wasFullMP := p.MaxMP <= 0 || p.MP >= p.MaxMP
 	oldMaxMP := p.MaxMP
 
-	total := PetBaseStats()
+	total := PetBaseStatsForModel(p.ModelID)
 	total.Add(ComputePetMohunEquippedBonus(ms))
 	if total.MaxHPPercent > 0 {
 		total.MaxHP += int32(math.Round(float64(total.MaxHP) * float64(total.MaxHPPercent) / 10000.0))

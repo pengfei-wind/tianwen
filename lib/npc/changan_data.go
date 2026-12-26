@@ -158,6 +158,13 @@ var CrystalMallDefinition = Definition{
 				MaxBuyCount:  999,
 				Description:  "羽翼洗练晶石，可在羽翼专家处或直接使用，为羽翼随机重铸附加五维属性，售价 5 仙晶",
 			},
+			{
+				PrototypeID:  config.MedusaEggID,
+				Name:         config.MedusaEggName,
+				PriceCrystal: config.MedusaEggPriceCrystal,
+				MaxBuyCount:  99,
+				Description:  "蕴含神秘蛇灵气息的灵卵，使用后可获得宠物美杜莎，售价 100 仙晶",
+			},
 		},
 	},
 }

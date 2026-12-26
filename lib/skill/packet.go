@@ -156,9 +156,14 @@ func BattleSkillPacket(rec Record) *protocol.Packet {
 	return pkt
 }
 
-// BuildPetBattleRecords 构建出战宠物默认战斗技能记录（写入客户端 ax.t）
+// BuildPetBattleRecords 构建默认出战宠物战斗技能记录（写入客户端 ax.t）
 func BuildPetBattleRecords() []Record {
-	skills := config.DefaultPetSkills()
+	return BuildPetBattleRecordsForModel(0)
+}
+
+// BuildPetBattleRecordsForModel 按宠物模型编号构建对应主动技能记录（写入客户端 ax.t）
+func BuildPetBattleRecordsForModel(modelID int32) []Record {
+	skills := config.PetSkillsForModel(modelID)
 	records := make([]Record, 0, len(skills))
 	for _, logic := range skills {
 		if logic == nil {
@@ -177,7 +182,7 @@ func BuildPetBattleRecords() []Record {
 			ResourceType: 0,
 			Cost:         cost,
 			Category:     6,
-			Kind:         11,
+			Kind:         config.DetermineSkillKind(logic),
 			AutoCast:     false,
 			Group:        1,
 		})

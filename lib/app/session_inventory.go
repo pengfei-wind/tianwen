@@ -10,6 +10,7 @@ import (
 	"tw_wind/config"
 	"tw_wind/lib/economy"
 	"tw_wind/lib/fabao"
+	"tw_wind/lib/pet"
 	"tw_wind/lib/protocol"
 )
 
@@ -105,7 +106,7 @@ func (s *GameSession) buildItemSyncPacket(subCmd int8, item *Item, slot int8, gr
 	userRule := int16(0)
 	if !isEquip && item.Type == ItemTypeConsumable {
 		userRule = 3140
-		if item.TemplateID == StatRespecPillTemplateID || config.IsWingWutongCrystalID(item.TemplateID) {
+		if item.TemplateID == StatRespecPillTemplateID || config.IsWingWutongCrystalID(item.TemplateID) || config.IsMedusaEggID(item.TemplateID) {
 			userRule = 1140
 		} else if spec, ok := config.GetPotionSpec(item.TemplateID); ok && spec != nil {
 			if spec.IsRevive {
@@ -271,6 +272,9 @@ func resolveItemDetail(viewer *Player, itemID int32) (int32, string) {
 	}
 	if config.IsWingWutongCrystalID(itemID) {
 		return config.WingWutongCrystalID, config.FormatWingWutongCrystalDetailDescription(0)
+	}
+	if config.IsMedusaEggID(itemID) {
+		return config.MedusaEggID, config.FormatMedusaEggDetailDescription(0)
 	}
 	return itemID, formatUnknownItem(itemID)
 }
@@ -950,6 +954,10 @@ func (s *GameSession) handleUseConsumableItem(instanceID int64) {
 			s.OpenWingReforgePanel(70013)
 			return
 		}
+		if config.IsMedusaEggID(item.TemplateID) {
+			s.useMedusaEgg(item.InstanceID)
+			return
+		}
 		if config.IsCurrencyConsumable(item.TemplateID) {
 			totalCount := s.player.CountBagConsumableByTemplate(item.TemplateID)
 			if totalCount > 1 {
@@ -962,6 +970,39 @@ func (s *GameSession) handleUseConsumableItem(instanceID int64) {
 		}
 	}
 	s.applyBagConsumableUse(instanceID, 1)
+}
+
+// useMedusaEgg 消耗背包中的小蛇怪宠物蛋并孵化宠物美杜莎
+func (s *GameSession) useMedusaEgg(instanceID int64) {
+	if s.player == nil {
+		return
+	}
+	if s.IsInBattleLocked() {
+		s.SendFloatingNotice("战斗中无法使用该物品")
+		return
+	}
+	consumed, remaining, gridSlot, ok := s.player.ConsumeBagConsumableWithSync(instanceID)
+	if !ok || consumed == nil {
+		s.SendFloatingNotice("随身背包中未找到小蛇怪")
+		return
+	}
+	if remaining <= 0 {
+		s.sendInventoryRemovePacket(consumed.InstanceID)
+	} else {
+		s.sendItemSyncPacket(consumed, 0, gridSlot)
+	}
+	newPet := s.player.AddPetByModel(pet.MedusaModelID)
+	s.sendPlayerPets()
+	_ = s.SavePlayer()
+	if newPet != nil && newPet.Active {
+		msg := fmt.Sprintf("成功获得宠物【%s】并已出战！", newPet.Name)
+		s.SendFloatingNotice(msg)
+		s.SendSystemNotice(msg)
+		return
+	}
+	msg := fmt.Sprintf("成功获得宠物【%s】，可在宠物界面切换出战！", pet.MedusaName)
+	s.SendFloatingNotice(msg)
+	s.SendSystemNotice(msg)
 }
 
 func (s *GameSession) sendTaskDialogPacket(usData int16, idxTask int8, ucAction int8, txt string) {

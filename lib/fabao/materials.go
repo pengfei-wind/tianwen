@@ -25,6 +25,7 @@ const (
 	CraftPolishStoneCost int32 = 50
 	QualitySandCost      int32 = 1
 	UpgradePolishCost    int32 = 5
+	UpgradePolishStep    int32 = 2
 )
 
 // MaterialSpec 法宝专用材料模板配置
@@ -47,7 +48,7 @@ var materialSpecs = []*MaterialSpec{
 		TargetQuality:      config.QualityGood,
 		Quality:            config.QualityGood,
 		PriceTongBao:       20,
-		ExchangePolishCost: 20,
+		ExchangePolishCost: 50,
 		Description:        "一等法宝砂，搭配50个法宝打磨石可在法宝大师处制造良品法宝。",
 	},
 	{
@@ -57,7 +58,7 @@ var materialSpecs = []*MaterialSpec{
 		TargetQuality:      config.QualityFine,
 		Quality:            config.QualityFine,
 		PriceTongBao:       40,
-		ExchangePolishCost: 25,
+		ExchangePolishCost: 100,
 		Description:        "二等法宝砂，可将良品法宝升品为上品法宝。",
 	},
 	{
@@ -67,7 +68,7 @@ var materialSpecs = []*MaterialSpec{
 		TargetQuality:      config.QualityExquisite,
 		Quality:            config.QualityExquisite,
 		PriceTongBao:       80,
-		ExchangePolishCost: 30,
+		ExchangePolishCost: 500,
 		Description:        "三等法宝砂，可将上品法宝升品为精品法宝。",
 	},
 	{
@@ -77,7 +78,7 @@ var materialSpecs = []*MaterialSpec{
 		TargetQuality:      config.QualityImmortal,
 		Quality:            config.QualityImmortal,
 		PriceTongBao:       150,
-		ExchangePolishCost: 35,
+		ExchangePolishCost: 800,
 		Description:        "四等法宝砂，可将精品法宝升品为仙品法宝。",
 	},
 	{

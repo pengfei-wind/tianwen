@@ -1700,6 +1700,16 @@ func (a *skillSessionAdapter) HasActivePet() bool {
 	return a.s.player != nil && a.s.player.ActivePet() != nil
 }
 
+func (a *skillSessionAdapter) ActivePetModelID() int32 {
+	if a.s.player == nil {
+		return 0
+	}
+	if ap := a.s.player.ActivePet(); ap != nil {
+		return ap.ModelID
+	}
+	return 0
+}
+
 func (a *skillSessionAdapter) EnsureCharacterSkills() bool {
 	return a.s.ensureCharacterSkills()
 }

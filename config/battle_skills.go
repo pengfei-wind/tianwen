@@ -149,12 +149,35 @@ func registerDefaultSectBattleSkillLogics() {
 }
 
 const (
-	FabaoSkillIDGuiMing int32 = 910001 // 秘祝·归命
-	FabaoSkillIDGuiXin  int32 = 910002 // 秘祝·归心
+	FabaoSkillIDGuiMing  int32 = 910001 // 秘祝·归命
+	FabaoSkillIDGuiXin   int32 = 910002 // 秘祝·归心
+	FabaoSkillSlotStride int32 = 10
+	FabaoMaxEquipSlots   int   = 3
 )
 
+// FabaoSkillIDForOccurrence 按同名祭宝特技在已佩戴法宝中的序号返回独立战斗技能编号
+func FabaoSkillIDForOccurrence(baseID int32, occ int) int32 {
+	if occ <= 0 {
+		return baseID
+	}
+	return baseID + int32(occ)*FabaoSkillSlotStride
+}
+
+// BaseFabaoSkillID 解析祭宝特技编号对应的基础编号与同技能槽位序号
+func BaseFabaoSkillID(skillID int32) (baseID int32, occ int, ok bool) {
+	bases := [2]int32{FabaoSkillIDGuiMing, FabaoSkillIDGuiXin}
+	for _, base := range bases {
+		for i := 0; i < FabaoMaxEquipSlots; i++ {
+			if skillID == FabaoSkillIDForOccurrence(base, i) {
+				return base, i, true
+			}
+		}
+	}
+	return 0, 0, false
+}
+
 func registerFabaoBattleSkills() {
-	RegisterSkillLogic(&SkillLogic{
+	guiMing := &SkillLogic{
 		ClientID:      FabaoSkillIDGuiMing,
 		Sect:          "法宝",
 		Name:          "秘祝·归命",
@@ -177,9 +200,15 @@ func registerFabaoBattleSkills() {
 			ActionType:   SkillMotionCast,
 			TargetEffect: VisualHealCross,
 		},
-	})
+	}
+	RegisterSkillLogic(guiMing)
+	for occ := 1; occ < FabaoMaxEquipSlots; occ++ {
+		clone := *guiMing
+		clone.ClientID = FabaoSkillIDForOccurrence(guiMing.ClientID, occ)
+		RegisterSkillLogicByIDOnly(&clone)
+	}
 
-	RegisterSkillLogic(&SkillLogic{
+	guiXin := &SkillLogic{
 		ClientID:      FabaoSkillIDGuiXin,
 		Sect:          "法宝",
 		Name:          "秘祝·归心",
@@ -202,7 +231,13 @@ func registerFabaoBattleSkills() {
 			ActionType:   SkillMotionCast,
 			TargetEffect: VisualHealCross,
 		},
-	})
+	}
+	RegisterSkillLogic(guiXin)
+	for occ := 1; occ < FabaoMaxEquipSlots; occ++ {
+		clone := *guiXin
+		clone.ClientID = FabaoSkillIDForOccurrence(guiXin.ClientID, occ)
+		RegisterSkillLogicByIDOnly(&clone)
+	}
 }
 
 func registerKunlunBattleSkills() {

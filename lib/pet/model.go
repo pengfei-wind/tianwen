@@ -6,14 +6,21 @@ import (
 )
 
 const (
-	// DefaultModelID 默认宠物精灵龙外观模型编号
-	DefaultModelID int32 = 312800
+	// DefaultModelID 默认宠物精灵龙五阶外观模型编号（对应资源 1280000.dat）
+	DefaultModelID int32 = 312805
+	// LegacyDefaultModelID 旧版精灵龙初始外观模型编号，用于存档平滑升级
+	LegacyDefaultModelID int32 = 312800
 	// DefaultName 默认宠物名称
 	DefaultName = "精灵龙"
 	// DefaultLevel 默认宠物初始等级（不高于人物等级 + 6，避免客户端出战限制）
 	DefaultLevel int16 = 1
 
-	// 宠物基础固定战斗属性（未列出的其余基础属性均为 0）
+	// MedusaModelID 美杜莎五阶人形蛇尾外观模型编号（对应资源 1260000.dat）
+	MedusaModelID int32 = 312605
+	// MedusaName 美杜莎宠物名称
+	MedusaName = "美杜莎"
+
+	// 精灵龙基础固定战斗属性（未列出的其余基础属性均为 0）
 	BaseMaxHP   int32 = 100000
 	BaseMaxMP   int32 = 50000
 	BasePhysAtk int32 = 200
@@ -22,6 +29,15 @@ const (
 	BaseMagDef  int32 = 2000
 	BaseSpeed   int16 = 45
 
+	// 美杜莎基础固定战斗属性
+	MedusaBaseMaxHP   int32 = 20000
+	MedusaBaseMaxMP   int32 = 50000
+	MedusaBasePhysAtk int32 = 200
+	MedusaBaseMagAtk  int32 = 2500
+	MedusaBasePhysDef int32 = 2500
+	MedusaBaseMagDef  int32 = 2500
+	MedusaBaseSpeed   int16 = 300
+
 	// DefaultStarLevel 默认宠物星级
 	DefaultStarLevel int16 = 20
 	// StarScoreDivisor 星级除数（对应客户端 1130 SubCmd 61 的 av.b）
@@ -29,8 +45,10 @@ const (
 	// DefaultAuraScore 默认宠物光环分值，严格大于 20000 触发五彩圈 2320000 且整除 1000 得 20 星
 	DefaultAuraScore int32 = 20001
 
-	// UnitIDBase 宠物全局单位编号起始偏移，防止多人战场宠物 ID 冲突
+	// UnitIDBase 默认宠物全局单位编号起始偏移，防止多人战场宠物 ID 冲突
 	UnitIDBase int32 = 500000
+	// ExtraUnitIDBase 额外携带宠物单位编号起始偏移，按角色编号隔离避免多人冲突
+	ExtraUnitIDBase int32 = 50000000
 
 	// DefaultSlotCapacity 保留兼容导出，实际下发给 1130 SubCmd 61 的是星级除数 StarScoreDivisor
 	DefaultSlotCapacity int16 = StarScoreDivisor
@@ -124,6 +142,24 @@ func DefaultUnitID(charID int32) int32 {
 	return UnitIDBase + charID
 }
 
+// NextUnitID 为角色新获得的宠物分配不与已有宠物和其他角色冲突的单位编号
+func NextUnitID(charID int32, used map[int32]bool) int32 {
+	defID := DefaultUnitID(charID)
+	if !used[defID] {
+		return defID
+	}
+	normCharID := charID
+	if normCharID <= 0 {
+		normCharID = 1
+	}
+	for seq := int32(1); ; seq++ {
+		candidate := ExtraUnitIDBase + normCharID*100 + seq
+		if !used[candidate] {
+			return candidate
+		}
+	}
+}
+
 // NormalizeAuraScore 规整宠物光环分值，未配置时默认返回 20 星五彩圈分值
 func NormalizeAuraScore(score int32) int32 {
 	if score <= 0 {
@@ -148,13 +184,25 @@ func StarLevelFromScore(score int32) int16 {
 // NormalizeMeta 补齐宠物编号、名称、模型与初始等级的缺省值
 func NormalizeMeta(id, charID int32, idx int, name string, modelID int32, level int16) (int32, string, int32, int16) {
 	if id <= 0 {
-		id = DefaultUnitID(charID) + int32(idx)
+		if idx <= 0 {
+			id = DefaultUnitID(charID)
+		} else {
+			normCharID := charID
+			if normCharID <= 0 {
+				normCharID = 1
+			}
+			id = ExtraUnitIDBase + normCharID*100 + int32(idx)
+		}
+	}
+	if modelID <= 0 || modelID == LegacyDefaultModelID {
+		modelID = DefaultModelID
 	}
 	if strings.TrimSpace(name) == "" {
-		name = DefaultName
-	}
-	if modelID <= 0 {
-		modelID = DefaultModelID
+		if modelID == MedusaModelID {
+			name = MedusaName
+		} else {
+			name = DefaultName
+		}
 	}
 	if level <= 0 {
 		level = DefaultLevel

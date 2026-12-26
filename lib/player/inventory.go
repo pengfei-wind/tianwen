@@ -640,7 +640,7 @@ func buildInventoryItemSortKey(item *Item) inventoryItemSortKey {
 		key.subGroup = 6
 		return key
 	}
-	if config.IsWingWutongCrystalID(normID) {
+	if config.IsWingWutongCrystalID(normID) || config.IsMedusaEggID(normID) {
 		key.category = 1
 		key.subGroup = 7
 		return key
@@ -2147,6 +2147,9 @@ func (p *Player) UseBagConsumableCount(instanceID int64, count int32) (Consumabl
 	}
 	if config.IsWingWutongCrystalID(targetItem.TemplateID) {
 		return res, fmt.Errorf("仙级梧桐晶需在羽翼洗练界面对羽翼使用")
+	}
+	if config.IsMedusaEggID(targetItem.TemplateID) {
+		return res, fmt.Errorf("请在随身背包中直接使用小蛇怪孵化宠物")
 	}
 	usedCount := count
 	if spec, ok := config.GetPotionSpec(targetItem.TemplateID); ok && spec != nil && (spec.GainCultivation > 0 || spec.GainAura > 0) && spec.RestoreHP <= 0 && spec.RestoreMP <= 0 {

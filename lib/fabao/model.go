@@ -508,15 +508,36 @@ func AllSkillSpecs() []SkillSpec {
 	return out
 }
 
-// GetSkillSpec 按技能编号查询祭宝特技元数据
+// SkillSlotStride 同名祭宝特技在多件佩戴时的技能编号步进
+const SkillSlotStride int32 = config.FabaoSkillSlotStride
+
+// SkillIDForOccurrence 按同名祭宝特技在已佩戴法宝中的序号返回独立战斗技能编号
+func SkillIDForOccurrence(baseID int32, occ int) int32 {
+	return config.FabaoSkillIDForOccurrence(baseID, occ)
+}
+
+// BaseSkillID 解析祭宝特技编号对应的基础编号与同技能槽位序号
+func BaseSkillID(skillID int32) (int32, int, bool) {
+	return config.BaseFabaoSkillID(skillID)
+}
+
+// GetSkillSpec 按技能编号查询祭宝特技元数据，兼容同名多栏位独立编号
 func GetSkillSpec(skillID int32) (SkillSpec, bool) {
-	spec, ok := skillMap[skillID]
-	return spec, ok
+	baseID, _, ok := BaseSkillID(skillID)
+	if !ok {
+		return SkillSpec{}, false
+	}
+	spec, ok := skillMap[baseID]
+	if !ok {
+		return SkillSpec{}, false
+	}
+	spec.SkillID = skillID
+	return spec, true
 }
 
 // IsSkillID 判断技能编号是否属于祭宝特技
 func IsSkillID(skillID int32) bool {
-	_, ok := skillMap[skillID]
+	_, _, ok := BaseSkillID(skillID)
 	return ok
 }
 
@@ -542,13 +563,14 @@ func NextTierLevel(curLevel int16) (curTier, nextTier int, nextLevel int16, ok b
 	return curTier, nextTier, nextLevel, true
 }
 
-// UpgradeCost 计算法宝升级至下一阶所需的法宝打磨石数量（固定不随等级增长）
+// UpgradeCost 计算法宝升级至下一阶所需的法宝打磨石数量（1阶升2阶需 5 个，每阶递增 2 个）
 func UpgradeCost(curLevel int16) (curTier, nextTier int, nextLevel int16, polishCost int32, ok bool) {
 	curTier, nextTier, nextLevel, ok = NextTierLevel(curLevel)
 	if !ok {
 		return curTier, curTier, MaxLevel, 0, false
 	}
-	return curTier, nextTier, nextLevel, UpgradePolishCost, true
+	cost := UpgradePolishCost + int32(curTier-MinTier)*UpgradePolishStep
+	return curTier, nextTier, nextLevel, cost, true
 }
 
 // AppendCost 计算法宝从当前追加等级提升一级所需的法宝追加石数量与货币消耗

@@ -1388,13 +1388,79 @@ func buffDisplay(buff ActiveBuff) int32 {
 	}
 }
 
+type buffVisualKey struct {
+	Display int32
+	Code    int32
+}
+
+func activeBuffVisualKey(buff ActiveBuff) buffVisualKey {
+	return buffVisualKey{
+		Display: buffDisplay(buff),
+		Code:    buffCode(buff),
+	}
+}
+
+func hasActiveBuffVisualKey(buffs []ActiveBuff, key buffVisualKey) bool {
+	for _, bf := range buffs {
+		if (bf.RemainingTurns > 0 || bf.IsPermanent) && activeBuffVisualKey(bf) == key {
+			return true
+		}
+	}
+	return false
+}
+
+// applyTimedBuffWithVisual 施加或刷新限时状态，仅在目标尚无相同头顶图标时下发 EffectType=50 避免层数叠加
+func applyTimedBuffWithVisual(targetID int32, targetBuffs *[]ActiveBuff, ab ActiveBuff, displayText string) BattleEffect {
+	alreadyPresent := targetBuffs != nil && hasActiveBuffVisualKey(*targetBuffs, activeBuffVisualKey(ab))
+	addOrRefreshBuffInSlice(targetBuffs, ab)
+	if !alreadyPresent {
+		return buffBattleEffect(targetID, ab, displayText)
+	}
+	if displayText == "" {
+		displayText = ab.DisplayText
+	}
+	if displayText == "" {
+		displayText = ab.Name
+	}
+	return BattleEffect{
+		EntityID:   targetID,
+		Display:    0,
+		Code:       battleNormalEffectCode,
+		EffectType: 0,
+		Delta:      0,
+		Text:       displayText,
+		Trailing:   1,
+	}
+}
+
+// buildSkillDotBuff 根据技能持续掉血配置构造中毒等 DOT 状态
+func buildSkillDotBuff(logic *config.SkillLogic, skillLevel int32) (ActiveBuff, bool) {
+	if logic == nil || logic.Buff == nil || logic.Buff.BuffType != config.BuffTypeDotDamage || logic.Buff.Duration <= 0 {
+		return ActiveBuff{}, false
+	}
+	if skillLevel < 1 {
+		skillLevel = 1
+	}
+	return ActiveBuff{
+		SkillID:        logic.ClientID,
+		Name:           logic.Buff.Name,
+		BuffType:       config.BuffTypeDotDamage,
+		Rate:           logic.Buff.Rate,
+		Value:          logic.Buff.Value,
+		RemainingTurns: logic.Buff.Duration,
+		SkipNextTick:   false,
+		DisplayText:    logic.Buff.DisplayText,
+		DisplayVisual:  logic.Buff.DisplayVisual,
+		SkillLevel:     skillLevel,
+	}, true
+}
+
 // applyFreezeBuffToTarget 按诅咒抗性判定冰冻命中，返回状态或抵抗飘字效果
 func applyFreezeBuffToTarget(targetID int32, targetBuffs *[]ActiveBuff, curseResist int16, logic *config.SkillLogic, skillName string, skillLevel int16) BattleEffect {
 	baseChance := resolveFreezeBaseChance(logic)
 	if frozen, turns := rollFreezeByCurseResist(baseChance, curseResist); frozen {
 		ab := resolveBuffFreezeEffect(logic, skillName, skillLevel, turns)
-		addOrRefreshBuffInSlice(targetBuffs, ab)
-		return buffBattleEffect(targetID, ab, ab.DisplayText)
+		return applyTimedBuffWithVisual(targetID, targetBuffs, ab, ab.DisplayText)
 	}
 	return textBattleEffect(targetID, "抵抗")
 }
@@ -1420,8 +1486,8 @@ func tickBuffsEndOfRound(buffs *[]ActiveBuff, opts buffTickOptions) []BattleEffe
 	healBonus := opts.EquipEffects.HealBonusRate()
 	var tickEffects []BattleEffect
 	var expiredWeakHeal int32
-	var lastExpiredWeak ActiveBuff
-	var hasExpiredWeak bool
+	var expiredVisuals []ActiveBuff
+	dotKilled := false
 	kept := make([]ActiveBuff, 0, len(*buffs))
 	for i := range *buffs {
 		bf := (*buffs)[i]
@@ -1456,21 +1522,30 @@ func tickBuffsEndOfRound(buffs *[]ActiveBuff, opts buffTickOptions) []BattleEffe
 			kept = append(kept, bf)
 			continue
 		}
-		if opts.AllowTypedRegen && opts.HP != nil && *opts.HP > 0 {
-			switch bf.BuffType {
-			case config.BuffTypeRegenHP:
-				if bf.Value > 0 {
-					effMaxHP := effectiveBattleMaxHP(opts.MaxHP, *buffs)
-					heal := config.ApplyHealBonus(bf.Value, 0, healBonus)
-					if actual := applyBattleHealToHP(opts.HP, effMaxHP, heal); actual > 0 {
-						tickEffects = append(tickEffects, healingBattleEffect(opts.UnitID, actual))
-					}
+		if opts.AllowTypedRegen && opts.HP != nil && *opts.HP > 0 && bf.BuffType == config.BuffTypeRegenHP {
+			if bf.Value > 0 {
+				effMaxHP := effectiveBattleMaxHP(opts.MaxHP, *buffs)
+				heal := config.ApplyHealBonus(bf.Value, 0, healBonus)
+				if actual := applyBattleHealToHP(opts.HP, effMaxHP, heal); actual > 0 {
+					tickEffects = append(tickEffects, healingBattleEffect(opts.UnitID, actual))
 				}
-			case config.BuffTypeDotDamage:
-				dmg := bf.Value
-				if dmg <= 0 {
-					dmg = opts.MinDotDamage
+			}
+		}
+		if opts.HP != nil && *opts.HP > 0 && bf.BuffType == config.BuffTypeDotDamage {
+			var dmg int32
+			if bf.Rate > 0 {
+				dmg = int32(math.Round(float64(*opts.HP) * bf.Rate))
+				if dmg < 1 {
+					dmg = 1
 				}
+			} else {
+				dmg = bf.Value
+			}
+			if dmg <= 0 {
+				dmg = opts.MinDotDamage
+			}
+			if dmg > 0 {
+				prevHP := *opts.HP
 				if opts.GodBlessUsed != nil || opts.EquipEffects.HasNiZhuan || opts.EquipEffects.HasShenYou {
 					tickEffects = append(tickEffects, applyBattleDamageToPlayer(dmg, playerDamageOptions{
 						TargetID:     opts.UnitID,
@@ -1484,27 +1559,32 @@ func tickBuffsEndOfRound(buffs *[]ActiveBuff, opts buffTickOptions) []BattleEffe
 				} else {
 					tickEffects = append(tickEffects, applyBattleDamageToHP(opts.UnitID, opts.HP, dmg))
 				}
+				if prevHP > 0 && *opts.HP <= 0 {
+					dotKilled = true
+				}
 			}
 		}
 
 		bf.RemainingTurns--
 		if bf.BuffType == config.BuffTypeMaxHPWeaken && bf.RemainingTurns <= 0 {
 			expiredWeakHeal += bf.Value
-			lastExpiredWeak = bf
-			hasExpiredWeak = true
+			expiredVisuals = append(expiredVisuals, bf)
 			continue
 		}
 		if shouldEmitBuffTick(bf) {
-			tickEffects = append(tickEffects, buffTickBattleEffect(opts.UnitID, bf))
+			expiredVisuals = append(expiredVisuals, bf)
 		}
 		if bf.RemainingTurns > 0 {
 			kept = append(kept, bf)
 		}
 	}
 	*buffs = kept
-	if hasExpiredWeak && !hasAnyActiveTianshuangWeak(kept) {
-		tickEffects = append(tickEffects, buffTickBattleEffect(opts.UnitID, lastExpiredWeak))
+	if dotKilled {
+		tickEffects = append(tickEffects, clearExpiredVisuals(opts.UnitID, expiredVisuals, *buffs)...)
+		tickEffects = append(tickEffects, clearNonPermanentBuffsExcluding(opts.UnitID, buffs, expiredVisuals)...)
+		return tickEffects
 	}
+	tickEffects = append(tickEffects, clearExpiredVisuals(opts.UnitID, expiredVisuals, kept)...)
 	if expiredWeakHeal > 0 && opts.HP != nil && *opts.HP > 0 {
 		if actual := applyBattleHealToHP(opts.HP, effectiveBattleMaxHP(opts.MaxHP, kept), expiredWeakHeal); actual > 0 {
 			tickEffects = append(tickEffects, healingBattleEffect(opts.UnitID, actual))
@@ -1769,6 +1849,32 @@ func applyBattleDamageToPet(targetID int32, hp *int32, dmg int32) []BattleEffect
 	return []BattleEffect{applyBattleDamageToHP(targetID, hp, dmg)}
 }
 
+// applyBattleDamageToHPWithBuffs 结算生命伤害并在目标阵亡时一并移除非永久状态图标
+func applyBattleDamageToHPWithBuffs(targetID int32, hp *int32, dmg int32, buffs *[]ActiveBuff) []BattleEffect {
+	if hp == nil || dmg <= 0 {
+		return nil
+	}
+	prevHP := *hp
+	effects := []BattleEffect{applyBattleDamageToHP(targetID, hp, dmg)}
+	if prevHP > 0 && *hp <= 0 {
+		effects = append(effects, clearNonPermanentBuffs(targetID, buffs)...)
+	}
+	return effects
+}
+
+// applyBattleDamageToPetWithBuffs 结算宠物承伤并在宠物阵亡时清理头顶与身上的非永久状态
+func applyBattleDamageToPetWithBuffs(pet *battlePetCombatant, dmg int32) []BattleEffect {
+	if pet == nil || dmg <= 0 {
+		return nil
+	}
+	prevHP := pet.HP
+	effects := applyBattleDamageToPet(pet.ID, &pet.HP, dmg)
+	if prevHP > 0 && pet.HP <= 0 {
+		effects = append(effects, clearNonPermanentBuffs(pet.ID, &pet.Buffs)...)
+	}
+	return effects
+}
+
 func applyBattleHealToHP(val *int32, maxVal, amount int32) int32 {
 	actual := amount
 	if *val+actual > maxVal {
@@ -1815,24 +1921,50 @@ func resolveBattleConsumableEffects(item *player.Item) (healAmount, manaAmount i
 	return hpGain, mpGain
 }
 
-// clearNonPermanentBuffs 清理倒地复活目标身上的非永久状态，并生成 Delta=0 的图标移除效果
-func clearNonPermanentBuffs(targetID int32, buffs *[]ActiveBuff) []BattleEffect {
+// clearExpiredVisuals 按图标与编码去重生成清除效果，避免重复下发 Delta=0 导致客户端重挂状态动画
+func clearExpiredVisuals(targetID int32, removed []ActiveBuff, remaining []ActiveBuff) []BattleEffect {
+	if len(removed) == 0 {
+		return nil
+	}
+	var out []BattleEffect
+	emitted := make(map[buffVisualKey]bool, len(removed))
+	for _, bf := range removed {
+		key := activeBuffVisualKey(bf)
+		if emitted[key] || hasActiveBuffVisualKey(remaining, key) {
+			continue
+		}
+		emitted[key] = true
+		out = append(out, buffTickBattleEffect(targetID, bf))
+	}
+	return out
+}
+
+func clearNonPermanentBuffsExcluding(targetID int32, buffs *[]ActiveBuff, alreadyEmitted []ActiveBuff) []BattleEffect {
 	if buffs == nil || len(*buffs) == 0 {
 		return nil
 	}
-	var clearEffects []BattleEffect
+	emitted := make(map[buffVisualKey]bool, len(alreadyEmitted))
+	for _, bf := range alreadyEmitted {
+		emitted[activeBuffVisualKey(bf)] = true
+	}
+	var removed []ActiveBuff
 	kept := make([]ActiveBuff, 0, len(*buffs))
 	for _, bf := range *buffs {
 		if bf.IsPermanent {
 			kept = append(kept, bf)
 			continue
 		}
-		if bf.RemainingTurns > 0 {
-			clearEffects = append(clearEffects, buffTickBattleEffect(targetID, bf))
+		if bf.RemainingTurns > 0 && !emitted[activeBuffVisualKey(bf)] {
+			removed = append(removed, bf)
 		}
 	}
 	*buffs = kept
-	return clearEffects
+	return clearExpiredVisuals(targetID, removed, kept)
+}
+
+// clearNonPermanentBuffs 清理倒地或阵亡目标身上的非永久状态，并按唯一图标生成 Delta=0 的移除效果
+func clearNonPermanentBuffs(targetID int32, buffs *[]ActiveBuff) []BattleEffect {
+	return clearNonPermanentBuffsExcluding(targetID, buffs, nil)
 }
 
 // applyConsumableReviveOrRestoreEffects 根据道具类型执行战斗内复活或回血回蓝结算，并应用神农回复加成
@@ -1922,14 +2054,8 @@ func resourceBattleEffect(targetID int32, resourceType string, cost int32) (Batt
 }
 
 func buffBattleEffect(targetID int32, buff ActiveBuff, displayText string) BattleEffect {
-	delta := int32(10)
 	trailing := int32(0)
 	if !buff.IsPermanent && !buff.IsToggleBuff {
-		duration := int32(buff.RemainingTurns)
-		if duration <= 0 {
-			duration = 3
-		}
-		delta = duration * 10
 		trailing = 1
 	}
 	if displayText == "" {
@@ -1943,7 +2069,7 @@ func buffBattleEffect(targetID int32, buff ActiveBuff, displayText string) Battl
 		Display:    buffDisplay(buff),
 		Code:       buffCode(buff),
 		EffectType: battleEffectStatus,
-		Delta:      delta,
+		Delta:      10,
 		Text:       displayText,
 		Trailing:   trailing,
 	}
@@ -2020,11 +2146,42 @@ func checkFabaoSkillCastLimit(player *player.Player, usedCounts map[int32]int32,
 	return fabao.CheckCastLimit(logic.ClientID, logic.Name, maxUses, usedCounts)
 }
 
-func recordFabaoSkillCast(usedCounts *map[int32]int32, logic *config.SkillLogic) {
-	if logic == nil {
+const fabaoEffectDurationTurns int32 = 3
+
+type fabaoEffectState struct {
+	RemainingTurns int32
+	SkipNextTick   bool
+}
+
+func activateFabaoEffect(st *fabaoEffectState) {
+	if st == nil {
+		return
+	}
+	st.RemainingTurns = fabaoEffectDurationTurns
+	st.SkipNextTick = true
+}
+
+func tickFabaoEffectEndOfRound(st *fabaoEffectState) {
+	if st == nil || st.RemainingTurns <= 0 {
+		return
+	}
+	if st.SkipNextTick {
+		st.SkipNextTick = false
+		return
+	}
+	st.RemainingTurns--
+}
+
+func isFabaoEffectActive(st fabaoEffectState) bool {
+	return st.RemainingTurns > 0
+}
+
+func recordFabaoSkillCast(usedCounts *map[int32]int32, effectState *fabaoEffectState, logic *config.SkillLogic) {
+	if logic == nil || !fabao.IsSkillID(logic.ClientID) {
 		return
 	}
 	fabao.RecordCast(usedCounts, logic.ClientID)
+	activateFabaoEffect(effectState)
 }
 
 // appendFabaoCastGrayEffect 释放法宝特技后向客户端下发冷却置灰效果（EffectType 37），使该技能在本场战斗内灰掉不可再选
@@ -2041,16 +2198,6 @@ func appendFabaoCastGrayEffect(effects *[]BattleEffect, casterID int32, logic *c
 		Text:       "",
 		Trailing:   0,
 	})
-}
-
-// hasCastFabaoSkill 判断战斗单位本场战斗是否已释放过法宝技能（释放后法宝门派增伤/免伤特效才生效）
-func hasCastFabaoSkill(usedCounts map[int32]int32) bool {
-	for _, cnt := range usedCounts {
-		if cnt > 0 {
-			return true
-		}
-	}
-	return false
 }
 
 func newSystemNoticePacket(msg string) *protocol.Packet {
@@ -2179,43 +2326,59 @@ func appendBattleEffect(pkt *protocol.Packet, effect BattleEffect) {
 		AddInt(effect.Trailing)
 }
 
-// hitsSameOwnerPeerBattleEffect 判断本次效果列表是否命中了与施法者同归属的另一单位（避免客户端动作 99 跳过解锁而卡顿）
-func hitsSameOwnerPeerBattleEffect(actorID, ownerID, petID int32, effects []BattleEffect) bool {
-	if len(effects) == 0 || ownerID <= 0 || petID <= 0 {
-		return false
+// battleBusyUnlockEffect 构造零副作用的客户端忙碌锁解除效果（EffectType=0 不会改动气血、真气、怒气或状态）
+func battleBusyUnlockEffect(entityID int32) BattleEffect {
+	return BattleEffect{
+		EntityID:   entityID,
+		Display:    0,
+		Code:       battleNormalEffectCode,
+		EffectType: 0,
+		Delta:      0,
+		Text:       "",
+		Trailing:   0,
 	}
-	var peerID int32
-	switch actorID {
-	case ownerID:
-		peerID = petID
-	case petID:
-		peerID = ownerID
-	default:
-		return false
-	}
-	for _, eff := range effects {
-		if eff.EntityID == peerID {
-			return true
-		}
-	}
-	return false
 }
 
-// shouldUseClientInstantSkillAction 判断技能是否应下发瞬时动作码 4，规避客户端动作 99 对同归属单位或治疗目标的忙碌锁超时
-func shouldUseClientInstantSkillAction(logic *config.SkillLogic, actorID, ownerID, petID int32, effects []BattleEffect) bool {
-	if hasReviveBattleEffect(effects) {
-		return true
+// collectSameOwnerUnlockEffects 收集因动作 99 跳过同归属受击回调而可能卡住的单位解除脉冲列表
+func collectSameOwnerUnlockEffects(actorID, ownerID, petID int32, effects []BattleEffect) []BattleEffect {
+	if len(effects) == 0 || ownerID <= 0 {
+		return nil
 	}
-	if logic != nil {
-		if logic.TargetOwnPet {
-			return true
-		}
-		if (logic.Scope == config.SkillScopeAlly || logic.Scope == config.SkillScopeSelf) &&
-			(logic.Formula.EffectType == config.EffectTypeHealHP || logic.Formula.EffectType == config.EffectTypeHealMP) {
-			return true
+	var peerID int32
+	if petID > 0 {
+		switch actorID {
+		case ownerID:
+			peerID = petID
+		case petID:
+			peerID = ownerID
 		}
 	}
-	return hitsSameOwnerPeerBattleEffect(actorID, ownerID, petID, effects)
+	var hasActor, hasPeer, hasOtherOwner bool
+	for _, eff := range effects {
+		if eff.EntityID <= 0 {
+			continue
+		}
+		if eff.EntityID == actorID {
+			hasActor = true
+		}
+		if peerID > 0 && eff.EntityID == peerID {
+			hasPeer = true
+		}
+		if eff.EntityID != ownerID && (petID <= 0 || eff.EntityID != petID) {
+			hasOtherOwner = true
+		}
+	}
+	if !hasPeer && (hasOtherOwner || !hasActor) {
+		return nil
+	}
+	unlocks := make([]BattleEffect, 0, 2)
+	if hasPeer {
+		unlocks = append(unlocks, battleBusyUnlockEffect(peerID))
+	}
+	if !hasOtherOwner && hasActor {
+		unlocks = append(unlocks, battleBusyUnlockEffect(actorID))
+	}
+	return unlocks
 }
 
 func newBattleEffectsPacket(effectKey int16, effects ...BattleEffect) *protocol.Packet {
@@ -2819,14 +2982,16 @@ func applyPvEVictoryRewards(
 	}
 
 	if towerHook != nil && towerHook.FubenID == tower.FubenID {
-		tplID, itemName, count := tower.RollFloorDrop(towerHook.Floor, tower.MonsterKind(towerHook.Kind))
-		if tplID != 0 && count > 0 {
-			syncs, err := p.AddBagStackWithBind(tplID, itemName, count, true)
+		for _, drop := range tower.RollFloorDrops(towerHook.Floor, tower.MonsterKind(towerHook.Kind)) {
+			if drop.TemplateID == 0 || drop.Count <= 0 {
+				continue
+			}
+			syncs, err := p.AddBagStackWithBind(drop.TemplateID, drop.Name, drop.Count, true)
 			if err != nil {
-				out.fullNotices = append(out.fullNotices, fmt.Sprintf("随身背包已满，未能获得【%s】×%d，请及时清理。", itemName, count))
+				out.fullNotices = append(out.fullNotices, fmt.Sprintf("随身背包已满，未能获得【%s】×%d，请及时清理。", drop.Name, drop.Count))
 			} else {
 				out.itemSyncs = append(out.itemSyncs, syncs...)
-				out.drops = append(out.drops, battleDropEntry{name: itemName, count: count})
+				out.drops = append(out.drops, battleDropEntry{name: drop.Name, count: drop.Count})
 			}
 		}
 	}
@@ -3084,8 +3249,7 @@ func applyCharmBuffToTarget(targetID int32, targetBuffs *[]ActiveBuff, curseResi
 			ab.DisplayText = "魅惑"
 		}
 		ab.SkipNextTick = true
-		addOrRefreshBuffInSlice(targetBuffs, ab)
-		return buffBattleEffect(targetID, ab, ab.DisplayText)
+		return applyTimedBuffWithVisual(targetID, targetBuffs, ab, ab.DisplayText)
 	}
 	return textBattleEffect(targetID, "抵抗")
 }
@@ -3380,15 +3544,7 @@ func selfDebuffBattleEffect(targetID int32, buff ActiveBuff) BattleEffect {
 
 // shouldEmitBuffTick 判断持续状态回合末扣减后是否下发 Delta=0 同步包
 func shouldEmitBuffTick(bf ActiveBuff) bool {
-	if bf.BuffType == config.BuffTypeFreeze ||
-		bf.BuffType == config.BuffTypeCharm ||
-		bf.BuffType == config.BuffTypeMaxHPWeaken ||
-		bf.BuffType == config.BuffTypeSpeedMod ||
-		(bf.BuffType == config.BuffTypeDamageBonus && len(bf.TargetSkills) == 0) ||
-		bf.Name == shuanglongFatigueBuffName {
-		return bf.RemainingTurns <= 0
-	}
-	return true
+	return bf.RemainingTurns <= 0
 }
 
 // isNegativeBuff 判断状态是否为可被净化驱散的负面状态
@@ -3423,9 +3579,8 @@ func dispelNegativeBuffsFromTarget(targetID int32, hp *int32, maxHP int32, buffs
 	if buffs == nil || len(*buffs) == 0 {
 		return nil
 	}
-	var effects []BattleEffect
 	var weakRestore int32
-	var clearedWeak bool
+	var removed []ActiveBuff
 	kept := make([]ActiveBuff, 0, len(*buffs))
 	for _, bf := range *buffs {
 		if !isNegativeBuff(bf) {
@@ -3434,17 +3589,13 @@ func dispelNegativeBuffsFromTarget(targetID int32, hp *int32, maxHP int32, buffs
 		}
 		if bf.BuffType == config.BuffTypeMaxHPWeaken {
 			weakRestore += bf.Value
-			if bf.RemainingTurns > 0 && !clearedWeak {
-				clearedWeak = true
-				effects = append(effects, buffTickBattleEffect(targetID, bf))
-			}
-			continue
 		}
 		if bf.RemainingTurns > 0 {
-			effects = append(effects, buffTickBattleEffect(targetID, bf))
+			removed = append(removed, bf)
 		}
 	}
 	*buffs = kept
+	effects := clearExpiredVisuals(targetID, removed, kept)
 	if weakRestore > 0 && hp != nil && *hp > 0 {
 		if actual := applyBattleHealToHP(hp, effectiveBattleMaxHP(maxHP, kept), weakRestore); actual > 0 {
 			effects = append(effects, healingBattleEffect(targetID, actual))
@@ -3470,10 +3621,7 @@ func dispelTargetBattleEffect(targetID int32) BattleEffect {
 func applyAllyTimedBuffToTarget(targetID int32, targetBuffs *[]ActiveBuff, logic *config.SkillLogic, skillName string, skillLevel int16) BattleEffect {
 	ab := buildActiveBuffFromSkill(logic, skillName, skillLevel)
 	ab.SkipNextTick = true
-	addOrRefreshBuffInSlice(targetBuffs, ab)
-	eff := selfDebuffBattleEffect(targetID, ab)
-	eff.Trailing = 1
-	return eff
+	return applyTimedBuffWithVisual(targetID, targetBuffs, ab, ab.DisplayText)
 }
 
 // applyShuanglongFatigueIfNeeded 双龙之箭打完两段后附加或刷新三回合不可叠加减益
@@ -3659,6 +3807,9 @@ func tryDispelRandomPositiveBuffOnHit(logic *config.SkillLogic, targetID, target
 	idx := candidates[pick]
 	removed := (*targetBuffs)[idx]
 	*targetBuffs = append((*targetBuffs)[:idx], (*targetBuffs)[idx+1:]...)
+	if hasActiveBuffVisualKey(*targetBuffs, activeBuffVisualKey(removed)) {
+		return BattleEffect{}, false
+	}
 	return buffTickBattleEffect(targetID, removed), true
 }
 
@@ -4231,6 +4382,7 @@ func collectSpectateUnitImmediateEffects(unitID int32, hp int32, buffs []ActiveB
 			Code:     battleLethalEffectCode,
 		})
 	}
+	seenVisual := make(map[buffVisualKey]bool, len(buffs))
 	for _, bf := range buffs {
 		if hp <= 0 && !bf.IsPermanent {
 			continue
@@ -4238,6 +4390,11 @@ func collectSpectateUnitImmediateEffects(unitID int32, hp int32, buffs []ActiveB
 		if !bf.IsPermanent && bf.RemainingTurns <= 0 {
 			continue
 		}
+		key := activeBuffVisualKey(bf)
+		if seenVisual[key] {
+			continue
+		}
+		seenVisual[key] = true
 		out = append(out, buffBattleEffect(unitID, bf, bf.DisplayText))
 	}
 	return out

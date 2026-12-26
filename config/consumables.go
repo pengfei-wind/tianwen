@@ -26,6 +26,11 @@ const (
 	AutoMPPoolItemID       int32 = -1994964196 // 无符号 2300003100，ITEMID_FUNCTOR 区间，5311616 第 0 帧蓝袋，大蓝药包
 	LegacyAutoHPPoolItemID int32 = -1994964887
 	LegacyAutoMPPoolItemID int32 = -1994964889
+
+	// MedusaEggID 小蛇怪宠物蛋模板编号（无符号 2300003004，对应 5301616.png 第 5 帧紫色灵卵）
+	MedusaEggID           int32 = -1994964292
+	MedusaEggName               = "小蛇怪"
+	MedusaEggPriceCrystal int32 = 100
 )
 
 // PotionSpec 消耗品模板配置
@@ -200,6 +205,24 @@ func IsAutoRestorePoolConsumable(templateID int32) bool {
 		return false
 	}
 	return spec.AutoHPPool > 0 || spec.AutoMPPool > 0
+}
+
+// IsMedusaEggID 判断模板编号是否为小蛇怪宠物蛋
+func IsMedusaEggID(templateID int32) bool {
+	return templateID == MedusaEggID
+}
+
+// FormatMedusaEggDetailDescription 生成小蛇怪宠物蛋详情文本（OpCode 1032）
+func FormatMedusaEggDetailDescription(count int32) string {
+	lines := []string{
+		MedusaEggName,
+		"*9位置：*0随身",
+	}
+	if count > 0 {
+		lines = append(lines, fmt.Sprintf("*9数量：*0%d", count))
+	}
+	lines = append(lines, "*9描述：*0蕴含神秘蛇灵气息的灵卵，使用后可获得宠物美杜莎")
+	return strings.Join(lines, "_")
 }
 
 // FormatPotionDetailDescription 生成药品详情文本（OpCode 1032）

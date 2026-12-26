@@ -2636,16 +2636,23 @@ func (p *Player) DisplayedFabao() (*Item, int8) {
 	return it, slot
 }
 
-// CollectEquippedFabaoSkills 收集当前三栏佩戴法宝（兼容旧槽位 15）去重后的祭宝特技
+// CollectEquippedFabaoSkills 收集当前三栏佩戴法宝（兼容旧槽位 15）对应的祭宝特技，同名特技按件分配独立编号
 func (p *Player) CollectEquippedFabaoSkills() []fabao.SkillSpec {
 	if p == nil {
 		return nil
 	}
-	seen := make(map[int32]bool)
+	seenItem := make(map[int64]bool, FabaoEquipSlotCount+1)
+	occByBase := make(map[int32]int)
 	var out []fabao.SkillSpec
 	addItem := func(it *Item) {
 		if it == nil || !it.IsFabao() {
 			return
+		}
+		if it.InstanceID > 0 {
+			if seenItem[it.InstanceID] {
+				return
+			}
+			seenItem[it.InstanceID] = true
 		}
 		skillID := it.FabaoSkillID
 		if skillID <= 0 {
@@ -2653,11 +2660,17 @@ func (p *Player) CollectEquippedFabaoSkills() []fabao.SkillSpec {
 				skillID = tpl.DefaultSkillID
 			}
 		}
-		if skillID <= 0 || seen[skillID] {
+		baseID, _, ok := fabao.BaseSkillID(skillID)
+		if !ok {
 			return
 		}
-		if spec, ok := fabao.GetSkillSpec(skillID); ok {
-			seen[skillID] = true
+		occ := occByBase[baseID]
+		if occ >= config.FabaoMaxEquipSlots {
+			return
+		}
+		slotSkillID := fabao.SkillIDForOccurrence(baseID, occ)
+		if spec, ok := fabao.GetSkillSpec(slotSkillID); ok {
+			occByBase[baseID] = occ + 1
 			out = append(out, spec)
 		}
 	}
@@ -2674,7 +2687,7 @@ func (p *Player) CollectEquippedFabaoSkills() []fabao.SkillSpec {
 	return out
 }
 
-// HasEquippedFabaoSkill 判断玩家当前是否已佩戴提供指定祭宝特技的法宝
+// HasEquippedFabaoSkill 判断玩家当前是否已佩戴提供指定祭宝特技编号的法宝
 func (p *Player) HasEquippedFabaoSkill(skillID int32) bool {
 	if p == nil || skillID <= 0 {
 		return false
@@ -2687,9 +2700,13 @@ func (p *Player) HasEquippedFabaoSkill(skillID int32) bool {
 	return false
 }
 
-// CountEquippedFabaoSkillUses 统计角色已佩戴法宝中提供指定祭宝特技的数量（每件法宝每场战斗限祭宝一次）
+// CountEquippedFabaoSkillUses 统计角色已佩戴法宝中提供指定祭宝特技（按基础编号归类）的数量
 func (p *Player) CountEquippedFabaoSkillUses(skillID int32) int32 {
 	if p == nil || skillID <= 0 {
+		return 0
+	}
+	targetBase, _, ok := fabao.BaseSkillID(skillID)
+	if !ok {
 		return 0
 	}
 	seen := make(map[int64]bool, FabaoEquipSlotCount+1)
@@ -2710,7 +2727,7 @@ func (p *Player) CountEquippedFabaoSkillUses(skillID int32) int32 {
 				effSkillID = tpl.DefaultSkillID
 			}
 		}
-		if effSkillID == skillID {
+		if effBase, _, ok := fabao.BaseSkillID(effSkillID); ok && effBase == targetBase {
 			count++
 		}
 	}

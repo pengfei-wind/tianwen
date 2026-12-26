@@ -246,6 +246,9 @@ func formatItemFallbackForViewer(item *Item, viewerSect int8) string {
 		if config.IsWingWutongCrystalID(item.TemplateID) {
 			return config.FormatWingWutongCrystalDetailDescription(item.Count)
 		}
+		if config.IsMedusaEggID(item.TemplateID) {
+			return config.FormatMedusaEggDetailDescription(item.Count)
+		}
 		if fabaoMat, ok := fabao.GetMaterialSpec(item.TemplateID); ok && fabaoMat != nil {
 			return fabao.FormatMaterialDetailDescription(fabaoMat, item.Count)
 		}
@@ -539,6 +542,9 @@ func ResolveItemBasePrice(item *Item) int32 {
 	}
 	if config.IsWingWutongCrystalID(item.TemplateID) {
 		return config.WingWutongCrystalPriceCrystal * 100
+	}
+	if config.IsMedusaEggID(item.TemplateID) {
+		return config.MedusaEggPriceCrystal * 100
 	}
 	if tpl, ok := config.GetFeatherTemplate(item.TemplateID); ok && tpl != nil && tpl.PriceCrystal > 0 {
 		return tpl.PriceCrystal * 100

@@ -71,6 +71,7 @@ const (
 	VisualPurpleStar  int32 = 209004 // 紫星阵
 	VisualIceCones    int32 = 209007 // 冰锥突起
 	VisualColorRain   int32 = 209019 // 彩雨箭
+	VisualThreeArrows int32 = 201002 // 毒牙
 	VisualBoomerang   int32 = 209023 // 回旋刃
 	VisualGoldDragon  int32 = 209027 // 金龙卷
 	VisualAegis       int32 = 216000 // 阵盘护盾
@@ -145,14 +146,15 @@ type SkillBuffConfig struct {
 
 // SkillFormula 技能伤害与治疗数值公式
 type SkillFormula struct {
-	EffectType      SkillEffectType
-	BaseAmount      int32
-	AttackRate      float64
-	TargetMaxHPRate float64 // 按目标气血上限比例附加的治疗系数
-	LevelScaling    int32
-	Variance        float64 // 浮动比例
-	CanCrit         bool
-	FixedAmount     bool // 固定按基础数值结算，不受暴击、增伤、强化与回复加成影响
+	EffectType          SkillEffectType
+	BaseAmount          int32
+	AttackRate          float64
+	TargetMaxHPRate     float64 // 按目标气血上限比例附加的治疗系数
+	TargetCurrentHPRate float64 // 按目标当前气血比例附加的伤害系数
+	LevelScaling        int32
+	Variance            float64 // 浮动比例
+	CanCrit             bool
+	FixedAmount         bool // 固定按基础数值结算，不受暴击、增伤、强化与回复加成影响
 }
 
 // SkillVisuals 技能动作与特效配置
@@ -1388,6 +1390,16 @@ func RegisterSkillLogicByName(name string, logic *SkillLogic) {
 	if logic.ClientID != 0 {
 		registeredSkillLogicsByID[logic.ClientID] = logic
 	}
+}
+
+// RegisterSkillLogicByIDOnly 仅按客户端编号注册技能逻辑，不覆盖按名称索引的主记录
+func RegisterSkillLogicByIDOnly(logic *SkillLogic) {
+	if logic == nil || logic.ClientID == 0 {
+		return
+	}
+	skillMu.Lock()
+	defer skillMu.Unlock()
+	registeredSkillLogicsByID[logic.ClientID] = logic
 }
 
 // GetSkillLogicByID 按客户端技能编号查询战斗逻辑

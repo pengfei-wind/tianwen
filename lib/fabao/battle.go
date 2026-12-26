@@ -2,12 +2,13 @@ package fabao
 
 import "fmt"
 
-// CheckCastLimit 校验祭宝特技在当前战斗内是否仍有可用次数（每项祭宝特技每场战斗限使用一次）
+// CheckCastLimit 校验祭宝特技在当前战斗内是否仍有可用次数（每件佩戴的法宝对应一次独立祭宝）
 func CheckCastLimit(skillID int32, skillName string, maxUses int32, usedCounts map[int32]int32) (bool, string) {
-	if !IsSkillID(skillID) {
+	_, occ, ok := BaseSkillID(skillID)
+	if !ok {
 		return false, ""
 	}
-	if maxUses <= 0 {
+	if maxUses <= int32(occ) {
 		return true, fmt.Sprintf("当前未佩戴对应法宝，无法施放%s，改用普通攻击。", skillName)
 	}
 	if usedCounts[skillID] >= 1 {

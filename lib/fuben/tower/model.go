@@ -747,13 +747,23 @@ func SetBossPolishRollForTest(fn func(floor int32) int32) func() {
 }
 
 // RollFloorDrop 返回玲珑妖塔指定层与怪物类型的绑定道具产出
-// 小怪固定产出与层数相等的绑定法宝追加石，Boss 随机产出 1..floor 个绑定法宝打磨石
-func RollFloorDrop(floor int32, kind MonsterKind) (templateID int32, name string, count int32) {
+// FloorDrop 玲珑妖塔单条战斗掉落项
+type FloorDrop struct {
+	TemplateID int32
+	Name       string
+	Count      int32
+}
+
+// RollFloorDrops 计算指定层数与怪物类型的绑定掉落清单
+// 小怪固定产出与层数相等的法宝追加石，Boss 产出 3 倍层数的法宝追加石以及 1..floor 个法宝打磨石
+func RollFloorDrops(floor int32, kind MonsterKind) []FloorDrop {
 	if floor < 1 {
 		floor = 1
 	}
 	if kind == MonsterMinion {
-		return fabao.AppendStoneID, "法宝追加石", floor
+		return []FloorDrop{
+			{TemplateID: fabao.AppendStoneID, Name: "法宝追加石", Count: floor},
+		}
 	}
 	bossPolishRollMu.RLock()
 	fn := bossPolishRollFn
@@ -765,7 +775,20 @@ func RollFloorDrop(floor int32, kind MonsterKind) (templateID int32, name string
 	if cnt > floor {
 		cnt = floor
 	}
-	return fabao.PolishStoneID, "法宝打磨石", cnt
+	return []FloorDrop{
+		{TemplateID: fabao.AppendStoneID, Name: "法宝追加石", Count: floor * 3},
+		{TemplateID: fabao.PolishStoneID, Name: "法宝打磨石", Count: cnt},
+	}
+}
+
+// RollFloorDrop 兼容旧调用，返回小怪的追加石或 Boss 的打磨石单条掉落
+func RollFloorDrop(floor int32, kind MonsterKind) (templateID int32, name string, count int32) {
+	drops := RollFloorDrops(floor, kind)
+	if len(drops) == 0 {
+		return 0, "", 0
+	}
+	chosen := drops[len(drops)-1]
+	return chosen.TemplateID, chosen.Name, chosen.Count
 }
 
 func makeMinionSpec(stats FloorStats, unitID int32, npcID int32, pos int16) fuben.EnemySpec {

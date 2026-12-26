@@ -27,7 +27,7 @@ func InfoPacket(info Info) *protocol.Packet {
 		following = 1
 	}
 	modelID := info.ModelID
-	if modelID <= 0 {
+	if modelID <= 0 || modelID == LegacyDefaultModelID {
 		modelID = DefaultModelID
 	}
 
@@ -87,7 +87,7 @@ func RenameAckPacket(petID int32, name string) *protocol.Packet {
 // FollowShowPacket 构造地图场景显示跟随宠物的封包（OpCode 1127 SubCmd 13）
 func FollowShowPacket(info Info) *protocol.Packet {
 	modelID := info.ModelID
-	if modelID <= 0 {
+	if modelID <= 0 || modelID == LegacyDefaultModelID {
 		modelID = DefaultModelID
 	}
 	auraScore := NormalizeAuraScore(info.AuraScore)
@@ -116,7 +116,7 @@ func FollowHidePacket(ownerCharID int32) *protocol.Packet {
 // AttributesPacket 构造宠物基础属性数据结构封包（OpCode 1127，索引 9 需保持 short，索引 10 为光环分值）
 func AttributesPacket(subCmd int16, info Info) *protocol.Packet {
 	modelID := info.ModelID
-	if modelID <= 0 {
+	if modelID <= 0 || modelID == LegacyDefaultModelID {
 		modelID = DefaultModelID
 	}
 	auraScore := NormalizeAuraScore(info.AuraScore)
