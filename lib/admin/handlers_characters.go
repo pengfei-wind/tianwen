@@ -348,6 +348,8 @@ func (s *Server) handleGetCharacter(w http.ResponseWriter, r *http.Request) {
 type updateCharacterRequest struct {
 	Revision         int64            `json:"revision"`
 	Name             *string          `json:"name"`
+	SectCode         *int64           `json:"sect_code"`
+	WeaponScope      *string          `json:"weapon_scope"`
 	RaceCode         *int64           `json:"race_code"`
 	Level            *int64           `json:"level"`
 	Reincarnation    *int64           `json:"reincarnation"`
@@ -451,6 +453,14 @@ func validateUpdateCharacterRequest(req *updateCharacterRequest) (*int8, error) 
 		name := strings.TrimSpace(*req.Name)
 		if name == "" || utf8.RuneCountInString(name) > maxCharNameRunes {
 			return nil, errors.New("角色名不能为空且不能超过 32 个字符")
+		}
+	}
+	if req.SectCode != nil && (*req.SectCode < int64(app.SectWushuang) || *req.SectCode > int64(app.SectTianxuan)) {
+		return nil, errors.New("门派编号仅允许 1 至 8")
+	}
+	if req.WeaponScope != nil {
+		if _, err := app.ParseSectConvertWeaponScope(*req.WeaponScope); err != nil {
+			return nil, err
 		}
 	}
 	if req.RaceCode != nil && (*req.RaceCode < int64(app.RaceHuman) || *req.RaceCode > int64(app.RaceFeather)) {
@@ -696,6 +706,27 @@ func (s *Server) handleUpdateCharacter(w http.ResponseWriter, r *http.Request) {
 		changedFields = append(changedFields, "cult_seal_res_level")
 	}
 
+	var sectResult *app.SectConvertResult
+	oldSectCode := p.SectCode
+	if req.SectCode != nil && int8(*req.SectCode) != p.SectCode {
+		scopeRaw := ""
+		if req.WeaponScope != nil {
+			scopeRaw = *req.WeaponScope
+		}
+		scope, err := app.ParseSectConvertWeaponScope(scopeRaw)
+		if err != nil {
+			WriteError(w, http.StatusBadRequest, "invalid_weapon_scope", err.Error())
+			return
+		}
+		res, err := p.ConvertSect(int8(*req.SectCode), scope)
+		if err != nil {
+			WriteError(w, http.StatusBadRequest, "invalid_sect", err.Error())
+			return
+		}
+		sectResult = res
+		changedFields = append(changedFields, "sect_code")
+	}
+
 	var raceChanged bool
 	oldRaceCode := p.RaceCode
 	if req.RaceCode != nil && int8(*req.RaceCode) != p.RaceCode {
@@ -761,6 +792,12 @@ func (s *Server) handleUpdateCharacter(w http.ResponseWriter, r *http.Request) {
 		"fields":       changedFields,
 		"old_revision": req.Revision,
 		"new_revision": outRec.Revision,
+	}
+	if sectResult != nil {
+		auditDetails["old_sect_code"] = oldSectCode
+		auditDetails["new_sect_code"] = p.SectCode
+		auditDetails["weapon_scope"] = sectResult.WeaponScope
+		auditDetails["converted_weapons"] = sectResult.ConvertedWeapons
 	}
 	if raceChanged {
 		auditDetails["old_race_code"] = oldRaceCode
@@ -876,6 +913,117 @@ func (s *Server) handleConvertCharacterRace(w http.ResponseWriter, r *http.Reque
 		"extended":      buildCharacterExtendedDTO(p),
 		"old_race_code": oldRace,
 		"new_race_code": p.RaceCode,
+	})
+}
+
+type convertCharacterSectRequest struct {
+	Revision    int64  `json:"revision"`
+	SectCode    int8   `json:"sect_code"`
+	WeaponScope string `json:"weapon_scope"`
+}
+
+func (s *Server) handleConvertCharacterSect(w http.ResponseWriter, r *http.Request) {
+	charID, err := parsePathInt32(r, "id")
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_id", err.Error())
+		return
+	}
+
+	var req convertCharacterSectRequest
+	if !s.decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Revision <= 0 {
+		WriteError(w, http.StatusBadRequest, "invalid_revision", "缺少有效的 revision 乐观锁版本号")
+		return
+	}
+	if req.SectCode < app.SectWushuang || req.SectCode > app.SectTianxuan {
+		WriteError(w, http.StatusBadRequest, "invalid_sect", "门派编号仅允许 1 至 8")
+		return
+	}
+	scope, err := app.ParseSectConvertWeaponScope(req.WeaponScope)
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_weapon_scope", err.Error())
+		return
+	}
+
+	rec, err := s.gameStore.GetCharacter(charID)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			WriteError(w, http.StatusNotFound, "character_not_found", "指定角色不存在")
+			return
+		}
+		WriteError(w, http.StatusInternalServerError, "character_get_error", "读取角色存档失败")
+		return
+	}
+	if rec.Revision != req.Revision {
+		WriteError(w, http.StatusConflict, "revision_conflict", "角色数据版本冲突（Revision 不一致），请刷新最新存档后重试")
+		return
+	}
+
+	p, err := loadPlayerForAdmin(rec)
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "character_decode_error", "解析角色扩展存档失败")
+		return
+	}
+	if p.SectCode == req.SectCode {
+		WriteError(w, http.StatusBadRequest, "same_sect", "角色当前已是该门派，无需转换")
+		return
+	}
+
+	result, err := p.ConvertSect(req.SectCode, scope)
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_sect", err.Error())
+		return
+	}
+
+	outRec, err := p.ToRecord()
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "character_encode_error", "序列化角色存档失败")
+		return
+	}
+	outRec.CharID = rec.CharID
+	outRec.AccountID = rec.AccountID
+	outRec.SlotIndex = rec.SlotIndex
+	outRec.Revision = req.Revision
+
+	if err := s.gameStore.UpdateCharacterAdmin(outRec); err != nil {
+		switch {
+		case errors.Is(err, storage.ErrRevisionConflict):
+			WriteError(w, http.StatusConflict, "revision_conflict", "角色数据版本冲突（Revision 不一致），请刷新最新存档后重试")
+		case errors.Is(err, storage.ErrNotFound):
+			WriteError(w, http.StatusNotFound, "character_not_found", "指定角色不存在")
+		default:
+			WriteError(w, http.StatusInternalServerError, "character_save_error", "保存角色门派转换失败")
+		}
+		return
+	}
+
+	p.Revision = outRec.Revision
+	p.LastSaveTime = outRec.UpdatedAt
+
+	if onlinePlayer, ok := app.OnlinePlayers.FindPlayerByCharID(charID); ok && onlinePlayer != nil {
+		app.OnlinePlayers.KickExistingSessionWithoutSave(onlinePlayer.AccountID)
+	}
+
+	s.recordAudit(r, "character.convert_sect", "character", strconv.FormatInt(int64(charID), 10), map[string]any{
+		"old_sect_code":     result.OldSectCode,
+		"new_sect_code":     result.NewSectCode,
+		"old_sect_id":       result.OldSectID,
+		"new_sect_id":       result.NewSectID,
+		"weapon_scope":      result.WeaponScope,
+		"converted_weapons": result.ConvertedWeapons,
+		"old_revision":      req.Revision,
+		"new_revision":      outRec.Revision,
+	})
+
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"character":         buildCharacterDetailDTO(outRec, s.resolveAccountUsername(outRec.AccountID)),
+		"extended":          buildCharacterExtendedDTO(p),
+		"old_sect_code":     result.OldSectCode,
+		"new_sect_code":     result.NewSectCode,
+		"weapon_scope":      result.WeaponScope,
+		"converted_weapons": result.ConvertedWeapons,
 	})
 }
 

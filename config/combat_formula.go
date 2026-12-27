@@ -47,6 +47,8 @@ type BattleStats struct {
 	ElementAttack        int32   // 对应技能元素的属性攻击力
 	ElementDefense       int32   // 对应技能元素的属性抗性值
 	Penetrate            float64 // 物理或法术穿透比例（0.0~0.8）
+	FabaoPenetrate       float64 // 法宝提供的物理或法术穿透比例（暴击时不参与暴击倍率放大）
+	FabaoEnhanceBonus    float64 // 法宝提供的物理或法术增伤比例（暴击时不参与暴击倍率放大）
 	DefEnhance           float64 // 防御强化或法防强化比例（战斗结算时与攻方穿透加减抵消后作用于防御）
 	MustHit              bool    // 必中：无视目标闪避必定命中
 	MagicCritDamageBonus float64 // 法怒：法术暴击时附加暴击伤害加成比例
@@ -409,49 +411,74 @@ func ResolveDamageHit(caster, target BattleStats, spec HitSpec) SkillHitResult {
 		def = 0
 	}
 
-	var coreBase float64
-	if spec.EffectType == EffectTypeTrueDamage {
-		coreBase = atk
-	} else {
-		pen := caster.Penetrate
-		if pen < 0 {
-			pen = 0
-		} else if pen > MaxPenetrateRate {
-			pen = MaxPenetrateRate
-		}
-		defEnh := target.DefEnhance
-		if defEnh < 0 {
-			defEnh = 0
-		} else if defEnh > MaxDefEnhanceRate {
-			defEnh = MaxDefEnhanceRate
-		}
-		defFactor := 1.0 + defEnh - pen
-		minDefFactor := 1.0 - MaxPenetrateRate
-		if defFactor < minDefFactor {
-			defFactor = minDefFactor
-		}
-		effDef := def * DefaultDefenseRate * defFactor
-		diff := atk - effDef
-		if diff < 0 {
-			diff = 0
-		}
-		coreBase = diff*DamageBreakCoeff + atk*DamageFloorAtkRatio
-	}
-
 	rate := spec.AttackRate
 	if rate <= 0 {
 		rate = 1.0
 	}
 	skillPower := float64(spec.BaseAmount) + float64(spec.LevelScaling*(skillLevel-1))
-	raw := (coreBase + skillPower + float64(caster.FlatDamage)) * rate
-	if raw < 1.0 {
-		raw = 1.0
+
+	varianceFactor := 1.0
+	if spec.Variance > 0 {
+		varianceFactor = 1.0 - spec.Variance + skillRandFloat()*(2*spec.Variance)
 	}
 
-	if spec.Variance > 0 {
-		factor := 1.0 - spec.Variance + skillRandFloat()*(2*spec.Variance)
-		raw *= factor
+	evalNonCrit := func(pen, enhBonus, incomingDmgBonus float64) float64 {
+		var coreBase float64
+		if spec.EffectType == EffectTypeTrueDamage {
+			coreBase = atk
+		} else {
+			if pen < 0 {
+				pen = 0
+			} else if pen > MaxPenetrateRate {
+				pen = MaxPenetrateRate
+			}
+			defEnh := target.DefEnhance
+			if defEnh < 0 {
+				defEnh = 0
+			} else if defEnh > MaxDefEnhanceRate {
+				defEnh = MaxDefEnhanceRate
+			}
+			defFactor := 1.0 + defEnh - pen
+			minDefFactor := 1.0 - MaxPenetrateRate
+			if defFactor < minDefFactor {
+				defFactor = minDefFactor
+			}
+			effDef := def * DefaultDefenseRate * defFactor
+			diff := atk - effDef
+			if diff < 0 {
+				diff = 0
+			}
+			coreBase = diff*DamageBreakCoeff + atk*DamageFloorAtkRatio
+		}
+
+		r := (coreBase + skillPower + float64(caster.FlatDamage)) * rate
+		if r < 1.0 {
+			r = 1.0
+		}
+		r *= varianceFactor
+
+		totalDmgBonus := caster.DamageBonus + incomingDmgBonus
+		if totalDmgBonus != 0 {
+			mult := 1.0 + totalDmgBonus
+			if mult < MinDamageMultiplier {
+				mult = MinDamageMultiplier
+			}
+			r *= mult
+		}
+
+		if target.DefenseBonus > 0 {
+			reduce := target.DefenseBonus
+			if reduce > MaxBuffDefenseReduction {
+				reduce = MaxBuffDefenseReduction
+			}
+			r *= (1.0 - reduce)
+		}
+
+		return ApplyEnhanceRatio(r, enhBonus, target.EnhanceReduction)
 	}
+
+	rawFull := evalNonCrit(caster.Penetrate, caster.EnhanceBonus, target.IncomingDamageBonus)
+	raw := rawFull
 
 	effCrit := EffectiveCritRate(caster.CritRate, target.CritResist)
 	if spec.CanCrit && effCrit > 0 && skillRandFloat() < effCrit {
@@ -460,27 +487,23 @@ func ResolveDamageHit(caster, target BattleStats, spec HitSpec) SkillHitResult {
 		if spec.EffectType == EffectTypeMagicalDamage && caster.MagicCritDamageBonus > 0 {
 			critDmgBonus += caster.MagicCritDamageBonus
 		}
-		raw *= EffectiveCritMultiplier(critDmgBonus, target.CritDamageResist)
-	}
-
-	totalDmgBonus := caster.DamageBonus + target.IncomingDamageBonus
-	if totalDmgBonus != 0 {
-		mult := 1.0 + totalDmgBonus
-		if mult < MinDamageMultiplier {
-			mult = MinDamageMultiplier
+		critMult := EffectiveCritMultiplier(critDmgBonus, target.CritDamageResist)
+		if caster.FabaoPenetrate > 0 || caster.FabaoEnhanceBonus > 0 || target.IncomingDamageBonus > 0 {
+			basePen := caster.Penetrate - caster.FabaoPenetrate
+			if basePen < 0 {
+				basePen = 0
+			}
+			baseEnh := caster.EnhanceBonus - caster.FabaoEnhanceBonus
+			rawNoFabao := evalNonCrit(basePen, baseEnh, 0)
+			fabaoBonus := rawFull - rawNoFabao
+			if fabaoBonus < 0 {
+				fabaoBonus = 0
+			}
+			raw = rawNoFabao*critMult + fabaoBonus
+		} else {
+			raw = rawFull * critMult
 		}
-		raw *= mult
 	}
-
-	if target.DefenseBonus > 0 {
-		reduce := target.DefenseBonus
-		if reduce > MaxBuffDefenseReduction {
-			reduce = MaxBuffDefenseReduction
-		}
-		raw *= (1.0 - reduce)
-	}
-
-	raw = ApplyEnhanceRatio(raw, caster.EnhanceBonus, target.EnhanceReduction)
 
 	dmg := int32(math.Round(raw))
 	if dmg < 1 {

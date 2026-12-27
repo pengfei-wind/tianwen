@@ -64,7 +64,7 @@ const (
 	npcEntityIDWrap     int32   = 10000
 	bossIDOffset        int32   = 1
 	mobIDOffset         int32   = 5
-	bossSkillCastChance float64 = 0.50
+	bossSkillCastChance float64 = 0.75
 )
 
 func registerBossSkills() {
@@ -522,7 +522,7 @@ func CalcFloorStats(floor int32, avgLevel ...int16) FloorStats {
 	avg := normalizeAvgLevel(avgLevel...)
 	step := int64(floor - 1)
 
-	baseFloorAtk := int64(1000) + step*600
+	baseFloorAtk := int64(1000) + step*1000
 	levelMult := 1.0 + float64(avg-1)*0.005
 	lowAtk := clampStatInt32(int64(math.Round(float64(baseFloorAtk) * levelMult)))
 	highAtk := clampStatInt32(int64(math.Round(float64(lowAtk) * 1.8)))
@@ -746,7 +746,6 @@ func SetBossPolishRollForTest(fn func(floor int32) int32) func() {
 	}
 }
 
-// RollFloorDrop 返回玲珑妖塔指定层与怪物类型的绑定道具产出
 // FloorDrop 玲珑妖塔单条战斗掉落项
 type FloorDrop struct {
 	TemplateID int32
@@ -754,7 +753,7 @@ type FloorDrop struct {
 	Count      int32
 }
 
-// RollFloorDrops 计算指定层数与怪物类型的绑定掉落清单
+// RollFloorDrops 计算指定层数与怪物类型的非绑定掉落清单
 // 小怪固定产出与层数相等的法宝追加石，Boss 产出 3 倍层数的法宝追加石以及 1..floor 个法宝打磨石
 func RollFloorDrops(floor int32, kind MonsterKind) []FloorDrop {
 	if floor < 1 {

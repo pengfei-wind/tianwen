@@ -1391,6 +1391,31 @@ func (a *fabaoSessionAdapter) CraftFabao(fabaoTemplateID int32) (string, int8, i
 	return res.Item.Name, res.Item.Quality, res.Item.RequiredLevel, pkts, nil
 }
 
+func (a *fabaoSessionAdapter) ChangeFabaoTemplate(instanceID int64, targetTemplateID int32) (string, string, []*protocol.Packet, bool, bool, error) {
+	res, err := a.s.player.ChangeFabaoTemplate(instanceID, targetTemplateID)
+	if err != nil {
+		return "", "", nil, false, false, err
+	}
+	var pkts []*protocol.Packet
+	for _, rmID := range res.RemovedMatIDs {
+		pkts = append(pkts, protocol.NewPacket(protocol.OpInventoryAction).AddShort(3).AddInt(int32(rmID)))
+	}
+	for _, upd := range res.UpdatedMats {
+		if upd.Item != nil {
+			if p := a.s.buildItemSyncPacket(1, upd.Item, 0, upd.GridSlot, -1, nil); p != nil {
+				pkts = append(pkts, p)
+			}
+		}
+	}
+	if res.Item != nil && !res.IsEquipped && res.BagGridSlot >= 0 {
+		if p := a.s.buildItemSyncPacket(1, res.Item, 0, res.BagGridSlot, -1, nil); p != nil {
+			pkts = append(pkts, p)
+		}
+	}
+	displayChanged := res.IsEquipped && int(a.s.player.EnsureFabao().DisplaySlot) == res.EquipSlot
+	return res.OldName, res.NewName, pkts, res.IsEquipped, displayChanged, nil
+}
+
 func (a *fabaoSessionAdapter) UpgradeFabaoLevel(instanceID int64) (string, int, int, int16, int16, []*protocol.Packet, bool, error) {
 	res, err := a.s.player.UpgradeFabaoLevel(instanceID)
 	if err != nil {
@@ -3908,7 +3933,27 @@ var _ battle.Session = (*GameSession)(nil)
 func (s *GameSession) BattleState() *battle.SessionState       { return &s.battleState }
 func (s *GameSession) ActiveToggleSkill() string               { return s.skillUI.ActiveToggleSkill }
 func (s *GameSession) SetActiveToggleSkill(name string)        { s.skillUI.ActiveToggleSkill = name }
-func (s *GameSession) SetSuppressNextBattleMapReload(v bool)   { s.suppressNextBattleMapReload = v }
+func (s *GameSession) IsBattleJoinReadyLocked() bool {
+	if s == nil {
+		return false
+	}
+	if s.sceneReady {
+		return true
+	}
+	if s.pendingTeamReconnectSync && !s.reconnectLoadingUntil.IsZero() && time.Now().Before(s.reconnectLoadingUntil) {
+		return false
+	}
+	return true
+}
+
+func (s *GameSession) SetSuppressNextBattleMapReload(v bool) {
+	if v && s.deferredSceneReadySync {
+		s.deferredSceneReadySync = false
+		s.suppressNextBattleMapReload = false
+		return
+	}
+	s.suppressNextBattleMapReload = v
+}
 func (s *GameSession) SendCharacterSkillList()                 { s.sendCharacterSkillList() }
 func (s *GameSession) EnsureCharacterSkills()                  { s.ensureCharacterSkills() }
 func (s *GameSession) SyncActivePetVitals()                    { s.syncActivePetVitals() }

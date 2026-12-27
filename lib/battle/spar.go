@@ -4005,7 +4005,7 @@ func (sb *SparBattle) maybeTriggerSparMagicDamageHealLocked(out *[]battleOutboun
 	sb.queueActionWithEffectsLocked(
 		out,
 		defender.unitID,
-		battleActionClientInstant,
+		battleActionSkill,
 		0,
 		defender.unitID,
 		healVis,

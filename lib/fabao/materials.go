@@ -21,11 +21,12 @@ const (
 	// 法宝追加石（对应 5251616.png 第 4 帧，用于法宝追加升阶）
 	AppendStoneID int32 = -1994364792 // 无符号 2300602504，法宝追加石
 
-	CraftSandCost        int32 = 1
-	CraftPolishStoneCost int32 = 50
-	QualitySandCost      int32 = 1
-	UpgradePolishCost    int32 = 5
-	UpgradePolishStep    int32 = 2
+	CraftSandCost            int32 = 1
+	CraftPolishStoneCost     int32 = 50
+	ChangeTemplatePolishCost int32 = 99
+	QualitySandCost          int32 = 1
+	UpgradePolishCost        int32 = 5
+	UpgradePolishStep        int32 = 2
 )
 
 // MaterialSpec 法宝专用材料模板配置
@@ -87,7 +88,7 @@ var materialSpecs = []*MaterialSpec{
 		Tier:         0,
 		Quality:      config.QualityCommon,
 		PriceTongBao: 1,
-		Description:  "用于法宝升级、制造以及兑换法宝砂的灵石。",
+		Description:  "用于法宝升级、制造、更换以及兑换法宝砂的灵石。",
 	},
 	{
 		TemplateID:   AppendStoneID,

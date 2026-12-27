@@ -1897,7 +1897,7 @@ func (e *Env) executeEnemySkillInSoloBattle(s Session, enemy *BattleEnemyCombata
 		if healAmt, healName, healVis, triggered := tryTriggerMagicDamageHeal(p, nil, b.playerBuffs, &p.HP, p.TotalStats.MaxHP); triggered {
 			e.sendBattleActionWithEffects(s, 
 				b.playerUnitID,
-				battleActionClientInstant,
+				battleActionSkill,
 				0,
 				b.playerUnitID,
 				healVis,

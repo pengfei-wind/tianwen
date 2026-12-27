@@ -363,6 +363,9 @@ func NewPlayerFromRecord(rec *storage.CharacterRecord) (*Player, error) {
 			it.SyncMetaFromTemplate()
 			normalizeItemLegacyGems(it)
 		}
+		if p.EnforceFabaoSameKindLimit() > 0 {
+			p.needsPersistenceFlush = true
+		}
 	}
 
 	p.ClearAllEquipmentEnhancements()

@@ -428,7 +428,13 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 	s.loginNoticeSent = false
 	s.loginBulletinSent = false
 	s.friendSynced = false
-	s.pendingTeamReconnectSync = false
+	s.deferredSceneReadySync = false
+	s.pendingTeamReconnectSync = alreadyInTeam || rejoiningTeam
+	if s.pendingTeamReconnectSync {
+		s.reconnectLoadingUntil = time.Now().Add(getTeamReconnectLoadGrace())
+	} else {
+		s.reconnectLoadingUntil = time.Time{}
+	}
 	s.stage = StageInWorld
 	OnlinePlayers.RegisterSession(s.accountID, s, player)
 
@@ -476,15 +482,23 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 
 	if hasSnap {
 		s.syncSceneEntryBroadcast(snap)
-		if alreadyInTeam && s.syncExistingTeamOnLogin(charIDForTeam) {
+		rejoined := false
+		if alreadyInTeam {
+			rejoined = s.syncExistingTeamOnLogin(charIDForTeam)
+		} else if rejoiningTeam {
+			rejoined = s.tryReconnectTeam(charIDForTeam, charNameForTeam)
+		}
+		if !rejoined && (alreadyInTeam || rejoiningTeam) {
 			s.mu.Lock()
-			s.pendingTeamReconnectSync = true
-			s.mu.Unlock()
-		} else if rejoiningTeam && s.tryReconnectTeam(charIDForTeam, charNameForTeam) {
-			s.mu.Lock()
-			s.pendingTeamReconnectSync = true
+			s.pendingTeamReconnectSync = false
+			s.reconnectLoadingUntil = time.Time{}
 			s.mu.Unlock()
 		}
+	} else if alreadyInTeam || rejoiningTeam {
+		s.mu.Lock()
+		s.pendingTeamReconnectSync = false
+		s.reconnectLoadingUntil = time.Time{}
+		s.mu.Unlock()
 	}
 }
 

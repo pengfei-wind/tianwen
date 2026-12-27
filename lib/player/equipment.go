@@ -2418,6 +2418,7 @@ func (item *Item) syncFabaoFromTemplate() bool {
 	base := fabao.ComputeBaseStats(tpl, item.RequiredLevel, item.Quality)
 	item.Stats = CombatStats{
 		MaxHP:          base.MaxHP,
+		MaxHPPercent:   base.MaxHPPercent,
 		Speed:          base.Speed,
 		PhysPenetrate:  base.PhysPenetrate,
 		MagPenetrate:   base.MagPenetrate,
@@ -2508,6 +2509,23 @@ func (p *Player) FindFabaoItemByInstanceID(instanceID int64) (item *Item, equipp
 	return nil, -1, 0, false
 }
 
+func countOtherEquippedFabaoKind(fb *FabaoSystem, excludeSlot int, kind int8) int {
+	if fb == nil || kind <= 0 {
+		return 0
+	}
+	count := 0
+	for i := 0; i < FabaoEquipSlotCount; i++ {
+		if i == excludeSlot {
+			continue
+		}
+		it := fb.Slots[i]
+		if it != nil && fabao.TemplateKindIndex(it.TemplateID) == kind {
+			count++
+		}
+	}
+	return count
+}
+
 // EquipFabaoToSlot 将随身背包中的法宝佩戴至指定栏位（0..2），原栏位已有法宝则互换回原背包格
 func (p *Player) EquipFabaoToSlot(instanceID int64, slotIdx int) (equipped *Item, swapped *Item, bagGrid int16, err error) {
 	if p == nil || p.Bag == nil {
@@ -2543,6 +2561,11 @@ func (p *Player) EquipFabaoToSlot(instanceID int64, slotIdx int) (equipped *Item
 	}
 
 	fb := p.EnsureFabao()
+	candKind := fabao.TemplateKindIndex(candidate.TemplateID)
+	if candKind > 0 && countOtherEquippedFabaoKind(fb, slotIdx, candKind) >= fabao.MaxSameKindEquipped {
+		p.Bag.mu.Unlock()
+		return nil, nil, 0, fmt.Errorf("同种类法宝最多只能同时佩戴%d件", fabao.MaxSameKindEquipped)
+	}
 	swapped = fb.Slots[slotIdx]
 	fb.Slots[slotIdx] = candidate
 	if swapped != nil {
@@ -2757,6 +2780,7 @@ func ComputeFabaoItemCombatStats(item *Item) CombatStats {
 	if item.FabaoAppendLevel > 0 {
 		if tpl, ok := fabao.GetTemplate(item.TemplateID); ok && tpl != nil {
 			ap := fabao.ComputeAppendStats(tpl, item.FabaoAppendLevel)
+			total.MaxHPPercent += ap.MaxHPPercent
 			total.PhysDamageBonus += ap.PhysDamageBonus
 			total.MagDamageBonus += ap.MagDamageBonus
 			total.DamageBonus += ap.DamageBonus
@@ -3653,7 +3677,143 @@ func (p *Player) ReforgeFabaoEffects(instanceID int64, allowSilverFallback bool)
 	return item, newEffects, eqSlot >= 0, false, nil
 }
 
-// PruneUnsupportedFabaos 清理已下架的旧法宝（仅保留昊天塔、东皇钟、昆仑镜），返回被删除数量
+// FabaoChangeTemplateResult 描述一次法宝更换种类的消耗与结果
+type FabaoChangeTemplateResult struct {
+	Item           *Item
+	OldName        string
+	NewName        string
+	IsEquipped     bool
+	EquipSlot      int
+	BagGridSlot    int16
+	PolishConsumed int32
+	RemovedMatIDs  []int64
+	UpdatedMats    []ConsumableSlotSync
+}
+
+// ChangeFabaoTemplate 消耗 99 个法宝打磨石将指定法宝更换为另一种法宝模板，保留原有培养属性
+func (p *Player) ChangeFabaoTemplate(instanceID int64, targetTemplateID int32) (*FabaoChangeTemplateResult, error) {
+	if p == nil || p.Bag == nil {
+		return nil, fmt.Errorf("角色背包尚未就绪")
+	}
+	item, eqSlot, bagSlot, found := p.FindFabaoItemByInstanceID(instanceID)
+	if !found || item == nil {
+		return nil, fmt.Errorf("未找到指定法宝")
+	}
+	item.SyncMetaFromTemplate()
+
+	srcTpl, okSrc := fabao.GetTemplate(item.TemplateID)
+	if !okSrc || srcTpl == nil {
+		return nil, fmt.Errorf("当前法宝模板配置无效")
+	}
+	targetTpl, okTarget := fabao.GetTemplate(targetTemplateID)
+	if !okTarget || targetTpl == nil {
+		return nil, fmt.Errorf("未找到目标法宝配置")
+	}
+	if srcTpl.KindIndex == targetTpl.KindIndex {
+		return nil, fmt.Errorf("目标法宝与当前法宝种类相同，无需更换")
+	}
+	if eqSlot >= 0 && countOtherEquippedFabaoKind(p.EnsureFabao(), eqSlot, targetTpl.KindIndex) >= fabao.MaxSameKindEquipped {
+		return nil, fmt.Errorf("同种类法宝最多只能同时佩戴%d件，请先卸下后再更换", fabao.MaxSameKindEquipped)
+	}
+
+	ownedPolish := p.CountBagTemplate(fabao.PolishStoneID)
+	if ownedPolish < fabao.ChangeTemplatePolishCost {
+		return nil, fmt.Errorf("材料不足：法宝更换需要 法宝打磨石 x%d（当前拥有 %d）", fabao.ChangeTemplatePolishCost, ownedPolish)
+	}
+
+	removedIDs, updatedMats, usedBind, err := p.ConsumeBagTemplate(fabao.PolishStoneID, fabao.ChangeTemplatePolishCost)
+	if err != nil {
+		return nil, err
+	}
+
+	oldName := item.Name
+	item.TemplateID = targetTpl.ProtoIDForQuality(item.Quality)
+	item.Name = targetTpl.Name
+	if usedBind {
+		item.IsBind = true
+	}
+	item.SyncMetaFromTemplate()
+	item.CalculateScore()
+	if eqSlot >= 0 {
+		p.RecalculateStats()
+	}
+
+	var gridSlot int16 = -1
+	if bagSlot > 0 {
+		gridSlot = bagSlot - 1
+	}
+	return &FabaoChangeTemplateResult{
+		Item:           item,
+		OldName:        oldName,
+		NewName:        item.Name,
+		IsEquipped:     eqSlot >= 0,
+		EquipSlot:      eqSlot,
+		BagGridSlot:    gridSlot,
+		PolishConsumed: fabao.ChangeTemplatePolishCost,
+		RemovedMatIDs:  removedIDs,
+		UpdatedMats:    updatedMats,
+	}, nil
+}
+
+// EnforceFabaoSameKindLimit 检查已佩戴法宝同种类上限，超出2件的自动放回背包或仓库避免丢失
+func (p *Player) EnforceFabaoSameKindLimit() int {
+	if p == nil || p.Fabao == nil {
+		return 0
+	}
+	counts := make(map[int8]int, fabao.EquipSlotCount)
+	moved := 0
+	for i := 0; i < FabaoEquipSlotCount; i++ {
+		it := p.Fabao.Slots[i]
+		if it == nil {
+			continue
+		}
+		kind := fabao.TemplateKindIndex(it.TemplateID)
+		if kind <= 0 {
+			continue
+		}
+		if counts[kind] >= fabao.MaxSameKindEquipped {
+			p.Fabao.Slots[i] = nil
+			if int(p.Fabao.DisplaySlot) == i {
+				p.Fabao.DisplaySlot = -1
+			}
+			if _, err := p.AddBagItem(it); err != nil {
+				st := p.EnsureStorage()
+				placed := false
+				if st != nil {
+					st.mu.Lock()
+					capLimit := st.Capacity
+					if capLimit <= 0 {
+						capLimit = DefaultStorageCapacity
+					}
+					for slot := int16(1); slot <= capLimit; slot++ {
+						if _, exists := st.Slots[slot]; !exists {
+							st.Slots[slot] = it
+							placed = true
+							break
+						}
+					}
+					st.mu.Unlock()
+				}
+				if !placed && p.Bag != nil {
+					p.Bag.mu.Lock()
+					for slot := int16(1); ; slot++ {
+						if _, exists := p.Bag.Slots[slot]; !exists {
+							p.Bag.Slots[slot] = it
+							break
+						}
+					}
+					p.Bag.mu.Unlock()
+				}
+			}
+			moved++
+			continue
+		}
+		counts[kind]++
+	}
+	return moved
+}
+
+// PruneUnsupportedFabaos 清理已下架的旧法宝（仅保留昊天塔、东皇钟、昆仑镜、崆峒印、炼妖壶），返回被删除数量
 func (p *Player) PruneUnsupportedFabaos() int {
 	if p == nil {
 		return 0

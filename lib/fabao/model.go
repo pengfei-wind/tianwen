@@ -14,26 +14,32 @@ const (
 	ProtoIDMinU32 uint32 = 2700000000
 	ProtoIDMaxU32 uint32 = 2799999999
 
-	IconAtlas byte = 36
+	IconAtlas         byte = 36
+	IconAtlasLianYaoHu byte = 34
 
 	TemplateHaoTianTaID   int32 = -1594773693 // 无符号 2700193603，昊天塔（5361616 第 3 帧）
 	TemplateDongHuangID   int32 = -1594673694 // 无符号 2700293602，东皇钟（5361616 第 2 帧）
 	TemplateKunLunJingID  int32 = -1594573695 // 无符号 2700393601，昆仑镜（5361616 第 1 帧）
 	TemplateKongTongYinID int32 = -1594473696 // 无符号 2700493600，崆峒印（5361616 第 0 帧）
+	TemplateLianYaoHuID   int32 = -1594273892 // 无符号 2700693404，炼妖壶（5341616 第 4 帧）
 
 	SkillIDGuiMing int32 = config.FabaoSkillIDGuiMing
 	SkillIDGuiXin  int32 = config.FabaoSkillIDGuiXin
 
-	EquipSlotCount int = 3
+	EquipSlotCount      int = 3
+	MaxSameKindEquipped int = 2
 
 	MinTier  int   = 1
 	MaxTier  int   = 25
 	MinLevel int16 = 23
 	MaxLevel int16 = 120
 
-	MaxAppendLevel            int16 = 120
-	AppendStatBPPerLevel      int16 = 10 // 万分比，每级 +0.1%
-	AppendCoinStep            int64 = 3000
+	MaxAppendLevel               int16 = 120
+	AppendStatBPPerLevel         int16 = 10 // 万分比，每级 +0.1%
+	LianYaoHuBaseHPMultiplier    int32 = 2  // 炼妖壶基础固定生命值倍率
+	MaxHPPercentBaseMultiplier   int32 = 2  // 生命百分比法宝基础倍率（相对攻击向核心百分比）
+	MaxHPPercentAppendMultiplier int32 = 4  // 生命百分比法宝追加倍率（基础与加强两条合并计算）
+	AppendCoinStep               int64 = 3000
 	AppendSafeSuccessMaxLevel int16 = 40 // 0-40 级 100% 成功，之后每级降 1%
 	AppendProtectStep         int16 = 5  // 每 5 级一道保级保护线
 
@@ -96,6 +102,7 @@ type AppendStatPerLevel struct {
 	MagDamageReduceBP  int16
 	DefenseEnhanceBP   int16
 	MagDefEnhanceBP    int16
+	MaxHPPercentBP     int32
 	PhysCritBP         int16
 	MagCritBP          int16
 }
@@ -103,6 +110,7 @@ type AppendStatPerLevel struct {
 // ComputedStats 法宝计算后的基础或追加属性集合（百分比字段均为万分比）
 type ComputedStats struct {
 	MaxHP            int32
+	MaxHPPercent     int32
 	Speed            int16
 	PhysPenetrate    int16
 	MagPenetrate     int16
@@ -133,6 +141,7 @@ type Template struct {
 	Name             string
 	Quality          int8
 	RequiredLevel    int16
+	IconAtlas        byte
 	IconFrame        byte
 	FloatingSpriteID int32
 	MaxSockets       int8
@@ -174,6 +183,7 @@ var templates = []*Template{
 		Name:             "昊天塔",
 		Quality:          config.QualityImmortal,
 		RequiredLevel:    100,
+		IconAtlas:        IconAtlas,
 		IconFrame:        3,
 		FloatingSpriteID: 2230000,
 		MaxSockets:       config.MaxEquipmentSockets,
@@ -192,6 +202,7 @@ var templates = []*Template{
 		Name:             "东皇钟",
 		Quality:          config.QualityImmortal,
 		RequiredLevel:    100,
+		IconAtlas:        IconAtlas,
 		IconFrame:        2,
 		FloatingSpriteID: 2220000,
 		MaxSockets:       config.MaxEquipmentSockets,
@@ -210,6 +221,7 @@ var templates = []*Template{
 		Name:             "昆仑镜",
 		Quality:          config.QualityImmortal,
 		RequiredLevel:    100,
+		IconAtlas:        IconAtlas,
 		IconFrame:        1,
 		FloatingSpriteID: 2250000,
 		MaxSockets:       config.MaxEquipmentSockets,
@@ -228,6 +240,7 @@ var templates = []*Template{
 		Name:             "崆峒印",
 		Quality:          config.QualityImmortal,
 		RequiredLevel:    100,
+		IconAtlas:        IconAtlas,
 		IconFrame:        0,
 		FloatingSpriteID: 2240000,
 		MaxSockets:       config.MaxEquipmentSockets,
@@ -238,6 +251,24 @@ var templates = []*Template{
 		AppendPerLevel: AppendStatPerLevel{
 			MagDamageBonusBP: AppendStatBPPerLevel,
 			MagPenetrateBP:   AppendStatBPPerLevel,
+		},
+	},
+	{
+		TemplateID:       TemplateLianYaoHuID,
+		KindIndex:        6,
+		Name:             "炼妖壶",
+		Quality:          config.QualityImmortal,
+		RequiredLevel:    100,
+		IconAtlas:        IconAtlasLianYaoHu,
+		IconFrame:        4,
+		FloatingSpriteID: 2220000,
+		MaxSockets:       config.MaxEquipmentSockets,
+		PriceCrystal:     200,
+		Description:      "生命向仙葫芦法宝，提供生命与生命百分比，追加提升生命百分比。",
+		DefaultSkillID:   SkillIDGuiXin,
+		DefaultEffects:   []EffectEntry{{Kind: EffectKindSectDamageReduce, TargetSect: 1, ValueBP: 300}},
+		AppendPerLevel: AppendStatPerLevel{
+			MaxHPPercentBP: int32(AppendStatBPPerLevel) * MaxHPPercentAppendMultiplier,
 		},
 	},
 }
@@ -416,6 +447,9 @@ func ComputeBaseStats(tpl *Template, requiredLevel int16, quality int8) Computed
 		out.MagDefEnhance = secBP
 	case 4:
 		out.MagPenetrate = secBP
+	case 6:
+		out.MaxHP = hp * LianYaoHuBaseHPMultiplier
+		out.MaxHPPercent = int32(secBP) * MaxHPPercentBaseMultiplier
 	}
 	return out
 }
@@ -431,6 +465,7 @@ func ComputeAppendStats(tpl *Template, appendLevel int16) ComputedStats {
 	ap := tpl.AppendPerLevel
 	lvl := int32(appendLevel)
 	return ComputedStats{
+		MaxHPPercent:     ap.MaxHPPercentBP * lvl,
 		PhysDamageBonus:  int16(int32(ap.PhysDamageBonusBP) * lvl),
 		MagDamageBonus:   int16(int32(ap.MagDamageBonusBP) * lvl),
 		DamageBonus:      int16(int32(ap.DamageBonusBP) * lvl),
@@ -445,8 +480,8 @@ func ComputeAppendStats(tpl *Template, appendLevel int16) ComputedStats {
 	}
 }
 
-// ClientProtoID 按种类、品质与 5361616 帧号生成客户端 Type 67 法宝原型编号
-func ClientProtoID(kindIdx, quality int8, frame byte) int32 {
+// ClientProtoIDWithAtlas 按种类、品质、图集号与帧号生成客户端 Type 67 法宝原型编号
+func ClientProtoIDWithAtlas(kindIdx, quality int8, atlas, frame byte) int32 {
 	if kindIdx < 1 {
 		kindIdx = 1
 	}
@@ -460,9 +495,44 @@ func ClientProtoID(kindIdx, quality int8, frame byte) int32 {
 	if q > config.QualityImmortal {
 		q = config.QualityImmortal
 	}
+	if atlas == 0 {
+		atlas = IconAtlas
+	}
 	qDigit := uint32(4 + q)
-	unsigned := ProtoIDMinU32 + uint32(kindIdx)*100000 + qDigit*10000 + uint32(IconAtlas)*100 + uint32(frame)
+	unsigned := ProtoIDMinU32 + uint32(kindIdx)*100000 + qDigit*10000 + uint32(atlas)*100 + uint32(frame)
 	return int32(unsigned)
+}
+
+// ClientProtoID 按种类、品质与帧号生成客户端 Type 67 法宝原型编号，自动匹配对应模板图集
+func ClientProtoID(kindIdx, quality int8, frame byte) int32 {
+	atlas := IconAtlas
+	for _, tpl := range templates {
+		if tpl != nil && tpl.KindIndex == kindIdx && tpl.IconAtlas > 0 {
+			atlas = tpl.IconAtlas
+			break
+		}
+	}
+	return ClientProtoIDWithAtlas(kindIdx, quality, atlas, frame)
+}
+
+// ProtoIDForQuality 返回该法宝模板在指定品质下的客户端原型编号
+func (tpl *Template) ProtoIDForQuality(quality int8) int32 {
+	if tpl == nil {
+		return 0
+	}
+	if quality < config.QualityCommon {
+		quality = tpl.Quality
+	}
+	return ClientProtoIDWithAtlas(tpl.KindIndex, quality, tpl.IconAtlas, tpl.IconFrame)
+}
+
+// TemplateKindIndex 返回法宝原型编号对应的种类序号，非受支持法宝返回 0
+func TemplateKindIndex(id int32) int8 {
+	tpl, ok := GetTemplate(id)
+	if !ok || tpl == nil {
+		return 0
+	}
+	return tpl.KindIndex
 }
 
 // IsTemplateID 判断物品编号是否落在客户端 Type 67 法宝区间
@@ -471,7 +541,7 @@ func IsTemplateID(id int32) bool {
 	return u >= ProtoIDMinU32 && u <= ProtoIDMaxU32
 }
 
-// IsSupportedTemplateID 判断模板编号是否属于当前保留的法宝（昊天塔、东皇钟、昆仑镜）
+// IsSupportedTemplateID 判断模板编号是否属于当前支持的五件法宝（昊天塔、东皇钟、昆仑镜、崆峒印、炼妖壶）
 func IsSupportedTemplateID(id int32) bool {
 	_, ok := GetTemplate(id)
 	return ok
@@ -950,6 +1020,9 @@ func FormatAppendDetailLine(tpl *Template, appendLevel int16) string {
 	if ap.MagDefEnhance > 0 {
 		parts = append(parts, fmt.Sprintf("法防强化+%.1f%%", float64(ap.MagDefEnhance)/100.0))
 	}
+	if ap.MaxHPPercent > 0 {
+		parts = append(parts, fmt.Sprintf("生命+%.1f%%", float64(ap.MaxHPPercent)/100.0))
+	}
 	if ap.PhysCrit > 0 && ap.PhysCrit == ap.MagCrit {
 		parts = append(parts, fmt.Sprintf("暴击几率+%.1f%%", float64(ap.PhysCrit)/100.0))
 	} else {
@@ -1001,6 +1074,9 @@ func FormatDetailDescription(tpl *Template, requiredLevel int16, quality int8, s
 	}
 	if base.MaxHP > 0 {
 		addAttr(fmt.Sprintf("生命 + %d", base.MaxHP))
+	}
+	if base.MaxHPPercent > 0 {
+		addAttr(fmt.Sprintf("生命 + %.1f%%", float64(base.MaxHPPercent)/100.0))
 	}
 	if base.Speed > 0 {
 		addAttr(fmt.Sprintf("速度 + %d", base.Speed))

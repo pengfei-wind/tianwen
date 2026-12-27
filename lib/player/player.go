@@ -6,6 +6,8 @@ import (
 	"log"
 	"math"
 	"net"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -602,6 +604,372 @@ func (p *Player) SectName() string {
 
 func (p *Player) RaceName() string {
 	return RaceName(p.RaceCode)
+}
+
+// SectConvertWeaponScope 门派转换时同步转换武器的容器范围
+type SectConvertWeaponScope string
+
+const (
+	SectConvertWeaponsNone           SectConvertWeaponScope = "none"
+	SectConvertWeaponsEquipped       SectConvertWeaponScope = "equipped"
+	SectConvertWeaponsEquippedAndBag SectConvertWeaponScope = "equipped_and_bag"
+	SectConvertWeaponsAll            SectConvertWeaponScope = "all"
+)
+
+// ParseSectConvertWeaponScope 解析门派转换武器范围，空字符串默认转换已装备与背包原门派武器
+func ParseSectConvertWeaponScope(raw string) (SectConvertWeaponScope, error) {
+	switch SectConvertWeaponScope(strings.TrimSpace(raw)) {
+	case "", SectConvertWeaponsEquippedAndBag:
+		return SectConvertWeaponsEquippedAndBag, nil
+	case SectConvertWeaponsNone:
+		return SectConvertWeaponsNone, nil
+	case SectConvertWeaponsEquipped:
+		return SectConvertWeaponsEquipped, nil
+	case SectConvertWeaponsAll:
+		return SectConvertWeaponsAll, nil
+	default:
+		return "", fmt.Errorf("无效的武器转换范围: %s", raw)
+	}
+}
+
+// ConvertedWeaponSummary 单件已转换武器的变更摘要
+type ConvertedWeaponSummary struct {
+	Container     string `json:"container"`
+	Slot          int16  `json:"slot"`
+	InstanceID    int64  `json:"instance_id"`
+	OldTemplateID int32  `json:"old_template_id"`
+	OldName       string `json:"old_name"`
+	NewTemplateID int32  `json:"new_template_id"`
+	NewName       string `json:"new_name"`
+	RequiredLevel int16  `json:"required_level"`
+	Quality       int8   `json:"quality"`
+}
+
+// SectConvertResult 门派转换执行结果摘要
+type SectConvertResult struct {
+	OldSectCode      int8                     `json:"old_sect_code"`
+	NewSectCode      int8                     `json:"new_sect_code"`
+	OldSectID        int16                    `json:"old_sect_id"`
+	NewSectID        int16                    `json:"new_sect_id"`
+	WeaponScope      SectConvertWeaponScope   `json:"weapon_scope"`
+	ConvertedWeapons []ConvertedWeaponSummary `json:"converted_weapons"`
+}
+
+// ConvertSect 转换角色门派，同步复合门派编号、门派技能、快捷栏与对应武器，并重算战斗属性
+func (p *Player) ConvertSect(newSect int8, weaponScope SectConvertWeaponScope) (*SectConvertResult, error) {
+	if p == nil {
+		return nil, fmt.Errorf("角色对象为空")
+	}
+	if newSect < SectWushuang || newSect > SectTianxuan {
+		return nil, fmt.Errorf("无效的门派编号: %d", newSect)
+	}
+	scope, err := ParseSectConvertWeaponScope(string(weaponScope))
+	if err != nil {
+		return nil, err
+	}
+
+	p.mu.Lock()
+	oldSect := p.SectCode
+	if oldSect <= 0 && p.SectID >= 10 {
+		oldSect = int8(p.SectID / 10)
+	}
+	oldSectID := p.SectID
+	race := p.RaceCode
+	if race < RaceHuman || race > RaceFeather {
+		if p.SectID >= 10 {
+			race = int8(p.SectID % 10)
+		}
+		if race < RaceHuman || race > RaceFeather {
+			race = RaceHuman
+		}
+	}
+
+	p.SectCode = newSect
+	p.RaceCode = race
+	p.SectID = int16(newSect)*10 + int16(race)
+
+	p.migrateSectSkillsLocked(oldSect, newSect)
+	converted := p.convertWeaponsForSectLocked(oldSect, newSect, scope)
+	newSectID := p.SectID
+	p.mu.Unlock()
+
+	p.RecalculateStats()
+	if converted == nil {
+		converted = make([]ConvertedWeaponSummary, 0)
+	}
+	return &SectConvertResult{
+		OldSectCode:      oldSect,
+		NewSectCode:      newSect,
+		OldSectID:        oldSectID,
+		NewSectID:        newSectID,
+		WeaponScope:      scope,
+		ConvertedWeapons: converted,
+	}, nil
+}
+
+func findLearnedSkillLevelByEntry(skills map[int32]*LearnedSkill, entry skill.CatalogEntry) int16 {
+	if len(skills) == 0 {
+		return 0
+	}
+	shown := entry.ShownName()
+	for _, sk := range skills {
+		if sk == nil {
+			continue
+		}
+		if sk.Name == entry.Name || (shown != "" && sk.Name == shown) {
+			return sk.Level
+		}
+	}
+	return 0
+}
+
+func (p *Player) migrateSectSkillsLocked(oldSect, newSect int8) {
+	oldSkills := p.Skills.Skills
+	rebuilt := make(map[int32]*LearnedSkill)
+
+	for id, sk := range oldSkills {
+		if sk == nil {
+			continue
+		}
+		if skill.IsUniversalSkillName(sk.Name) {
+			rebuilt[id] = sk
+		}
+	}
+
+	oldMenJi := skill.SectSkillEntries(int(oldSect), skill.TabMenJi)
+	oldMenJiLevels := make([]int16, len(oldMenJi))
+	for i, entry := range oldMenJi {
+		oldMenJiLevels[i] = findLearnedSkillLevelByEntry(oldSkills, entry)
+	}
+
+	oldMenXiu := skill.SectSkillEntries(int(oldSect), skill.TabMenXiu)
+	oldMenXiuLevels := make([]int16, len(oldMenXiu))
+	for i, entry := range oldMenXiu {
+		oldMenXiuLevels[i] = findLearnedSkillLevelByEntry(oldSkills, entry)
+	}
+
+	newMenJiEntries := skill.SectSkillEntries(int(newSect), skill.TabMenJi)
+	for i, sk := range DefaultLearnedSkillsForSect(int(newSect)) {
+		if sk == nil {
+			continue
+		}
+		sk.AutoCast = false
+		if i < len(oldMenJiLevels) && oldMenJiLevels[i] > 0 {
+			lvl := oldMenJiLevels[i]
+			if i < len(newMenJiEntries) && newMenJiEntries[i].MaxLevel > 0 && lvl > newMenJiEntries[i].MaxLevel {
+				lvl = newMenJiEntries[i].MaxLevel
+			}
+			sk.Level = lvl
+		}
+		rebuilt[sk.SkillID] = sk
+	}
+
+	newMenXiuEntries := skill.SectSkillEntries(int(newSect), skill.TabMenXiu)
+	for i, entry := range newMenXiuEntries {
+		if i >= len(oldMenXiuLevels) || oldMenXiuLevels[i] <= 0 {
+			continue
+		}
+		lvl := oldMenXiuLevels[i]
+		if entry.MaxLevel > 0 && lvl > entry.MaxLevel {
+			lvl = entry.MaxLevel
+		}
+		clientID := skill.ResolveClientID(int(newSect), skill.TabMenXiu, i/skill.RowsPerPage, i%skill.RowsPerPage, entry.Name)
+		rebuilt[clientID] = &LearnedSkill{
+			SkillID:   clientID,
+			Name:      entry.Name,
+			Level:     lvl,
+			CostType:  0,
+			CostValue: 0,
+			AutoCast:  false,
+		}
+	}
+
+	p.Skills.Skills = rebuilt
+	cleanInvalidSkillShortcuts(p.Config.BattleShortcuts, rebuilt)
+	cleanInvalidSkillShortcuts(p.Config.WorldShortcuts, rebuilt)
+}
+
+func cleanInvalidSkillShortcuts(slots []ShortcutSlot, skills map[int32]*LearnedSkill) {
+	for i := range slots {
+		actionID := slots[i].ActionID
+		if actionID <= 0 {
+			continue
+		}
+		idStr := strconv.FormatInt(int64(actionID), 10)
+		if !strings.HasPrefix(idStr, "9") {
+			continue
+		}
+		skillID := (actionID % 90000000) / 10
+		if _, ok := skills[skillID]; !ok {
+			slots[i].ActionID = 0
+			slots[i].Name = ""
+			slots[i].Extra = 0
+		}
+	}
+}
+
+func convertWeaponItemForSect(it *Item, targetSect int8, container string, slot int16) (*ConvertedWeaponSummary, bool) {
+	if it == nil {
+		return nil, false
+	}
+	it.SyncMetaFromTemplate()
+	if it.Slot != EquipSlotWeapon || it.IsFabao() || it.IsWing() {
+		return nil, false
+	}
+	oldTpl, ok := config.GetEquipmentTemplate(it.TemplateID)
+	if !ok || oldTpl == nil || oldTpl.Slot != 13 {
+		return nil, false
+	}
+	oldReqSect := config.ParseSectCode(oldTpl.RequiredSect)
+	if oldReqSect == targetSect {
+		return nil, false
+	}
+	newTpl, ok := config.FindWeaponTemplateForSect(oldTpl, targetSect)
+	if !ok || newTpl == nil {
+		return nil, false
+	}
+
+	crossAttackType := config.IsPhysicalSect(oldReqSect) != config.IsPhysicalSect(targetSect)
+	targetIsMagic := config.IsMagicSect(targetSect)
+
+	oldTemplateID := it.TemplateID
+	oldName := it.Name
+
+	it.TemplateID = newTpl.TemplateID
+	it.Name = newTpl.Name
+	it.Slot = EquipSlot(newTpl.Slot)
+	it.RequiredLevel = newTpl.RequiredLevel
+	it.RequiredSect = targetSect
+	if newTpl.MaxDurability > 0 {
+		it.MaxDurability = newTpl.MaxDurability
+		if it.Durability <= 0 || it.Durability > newTpl.MaxDurability {
+			it.Durability = newTpl.MaxDurability
+		}
+	}
+
+	if it.IsIdentified && len(it.Qualifications) > 0 {
+		it.Qualifications = config.AdaptQualificationsForSectSwitch(newTpl, it.Quality, it.Qualifications, crossAttackType)
+	}
+
+	if it.AppendLevel > 0 {
+		key := strings.TrimSpace(it.AppendStatKey)
+		if crossAttackType {
+			switch {
+			case targetIsMagic && key == "phys_atk":
+				key = "mag_atk"
+			case !targetIsMagic && key == "mag_atk":
+				key = "phys_atk"
+			case !targetIsMagic && key == "max_mp":
+				key = "phys_atk"
+			}
+		}
+		allowed := newTpl.AvailableAppendStats(it.Quality)
+		matched := false
+		for _, def := range allowed {
+			if def.Key == key {
+				matched = true
+				break
+			}
+		}
+		if matched {
+			it.AppendStatKey = key
+		} else if len(allowed) > 0 {
+			it.AppendStatKey = allowed[0].Key
+		} else {
+			it.AppendStatKey = ""
+			it.AppendLevel = 0
+		}
+	}
+
+	if len(it.SpecialEffects) > 0 {
+		remapped := make([]int32, 0, len(it.SpecialEffects))
+		for _, effID := range it.SpecialEffects {
+			if crossAttackType {
+				if targetIsMagic && effID == config.EquipEffectBiZhong {
+					effID = config.EquipEffectFaNu
+				} else if !targetIsMagic && effID == config.EquipEffectFaNu {
+					effID = config.EquipEffectBiZhong
+				}
+			}
+			if config.IsEquipSpecialEffectAllowed(newTpl, effID) {
+				remapped = append(remapped, effID)
+			}
+		}
+		it.SpecialEffects = config.NormalizeEquipSpecialEffects(remapped)
+	}
+
+	it.SyncMetaFromTemplate()
+	it.CalculateScore()
+
+	return &ConvertedWeaponSummary{
+		Container:     container,
+		Slot:          slot,
+		InstanceID:    it.InstanceID,
+		OldTemplateID: oldTemplateID,
+		OldName:       oldName,
+		NewTemplateID: it.TemplateID,
+		NewName:       it.Name,
+		RequiredLevel: it.RequiredLevel,
+		Quality:       it.Quality,
+	}, true
+}
+
+func (p *Player) convertWeaponsInInventoryLocked(inv *Inventory, container string, oldSect, newSect int8, out *[]ConvertedWeaponSummary) {
+	if inv == nil {
+		return
+	}
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
+	if len(inv.Slots) == 0 {
+		return
+	}
+	slots := make([]int16, 0, len(inv.Slots))
+	for slot, it := range inv.Slots {
+		if it != nil {
+			slots = append(slots, slot)
+		}
+	}
+	sort.Slice(slots, func(i, j int) bool { return slots[i] < slots[j] })
+	for _, slot := range slots {
+		it := inv.Slots[slot]
+		if it == nil {
+			continue
+		}
+		itemSect := it.RequiredSect
+		if tpl, ok := config.GetEquipmentTemplate(it.TemplateID); ok && tpl != nil && tpl.Slot == 13 {
+			itemSect = config.ParseSectCode(tpl.RequiredSect)
+		}
+		if itemSect != oldSect {
+			continue
+		}
+		if summary, changed := convertWeaponItemForSect(it, newSect, container, slot); changed && summary != nil {
+			*out = append(*out, *summary)
+		}
+	}
+}
+
+func (p *Player) convertWeaponsForSectLocked(oldSect, newSect int8, scope SectConvertWeaponScope) []ConvertedWeaponSummary {
+	if scope == SectConvertWeaponsNone {
+		return nil
+	}
+	out := make([]ConvertedWeaponSummary, 0, 2)
+	if p.Equipment != nil {
+		p.Equipment.mu.Lock()
+		weapon := p.Equipment.Slots[int16(EquipSlotWeapon)]
+		if weapon != nil {
+			if summary, changed := convertWeaponItemForSect(weapon, newSect, "equip", int16(EquipSlotWeapon)); changed && summary != nil {
+				out = append(out, *summary)
+			}
+		}
+		p.Equipment.mu.Unlock()
+	}
+	if scope == SectConvertWeaponsEquippedAndBag || scope == SectConvertWeaponsAll {
+		p.convertWeaponsInInventoryLocked(p.Bag, "bag", oldSect, newSect, &out)
+	}
+	if scope == SectConvertWeaponsAll {
+		p.convertWeaponsInInventoryLocked(p.Storage, "storage", oldSect, newSect, &out)
+	}
+	return out
 }
 
 // ConvertRace 转换角色种族并同步复合门派编号、骨骼外观与战斗属性

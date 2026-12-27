@@ -577,6 +577,40 @@ func IsToggleable(name string) bool {
 	return false
 }
 
+// IsUniversalSkillName 判断技能名称是否属于通修或生活等跨门派通用技能
+func IsUniversalSkillName(name string) bool {
+	if name == "" {
+		return false
+	}
+	catalogMu.RLock()
+	defer catalogMu.RUnlock()
+	for k, rows := range catalogPages {
+		if k.tab != TabTongXiu && k.tab != TabLife {
+			continue
+		}
+		for _, row := range rows {
+			if row.Name == name || (row.DisplayName != "" && row.DisplayName == name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// SectSkillEntries 按页码与槽位顺序返回指定门派某页签下的全部技能目录条目
+func SectSkillEntries(sectCode, tab int) []CatalogEntry {
+	if sectCode < 1 || sectCode > 8 || (tab != TabMenJi && tab != TabMenXiu) {
+		return nil
+	}
+	pageCount := PageCount(sectCode, tab)
+	out := make([]CatalogEntry, 0, pageCount*RowsPerPage)
+	for page := 0; page < pageCount; page++ {
+		rows := ListRows(sectCode, tab, page)
+		out = append(out, rows...)
+	}
+	return out
+}
+
 // ResolveClientID 映射技能的 ClientID
 func ResolveClientID(sectCode, tab, page, idx int, name string) int32 {
 	if name == "御剑诀" {

@@ -13,12 +13,17 @@ const (
 	// DefaultMasterNPCID 法宝大师默认 NPC 编号
 	DefaultMasterNPCID int32 = 70031
 
-	masterDialogNone            int8 = 0
-	masterDialogMain            int8 = 1
-	masterDialogCraftChooseType int8 = 2
-	masterDialogCraftConfirm    int8 = 3
-	masterDialogExchangeSand    int8 = 4
-	masterDialogExchangeConfirm int8 = 5
+	masterDialogNone               int8 = 0
+	masterDialogMain               int8 = 1
+	masterDialogCraftChooseType    int8 = 2
+	masterDialogCraftConfirm       int8 = 3
+	masterDialogExchangeSand       int8 = 4
+	masterDialogExchangeConfirm    int8 = 5
+	masterDialogChangeChooseSource int8 = 6
+	masterDialogChangeChooseTarget int8 = 7
+	masterDialogChangeConfirm      int8 = 8
+
+	changeSourcePageSize = 5
 
 	// emptySlotIconID 单张空槽底图，避免传入多帧图集导致整条切片平铺
 	emptySlotIconID int32 = 5610000
@@ -48,8 +53,14 @@ type MasterPanelState struct {
 	PendingDialog        int8
 	NpcID                int32
 	TargetID             int64
-	CraftFabaoTemplateID int32
-	ExchangeSandTier     int8
+	CraftFabaoTemplateID   int32
+	ExchangeSandTier       int8
+	ChangeSourceID         int64
+	ChangeTargetTemplateID int32
+	ChangeCandidateIDs     []int64
+	ChangeTargetOptions    []int32
+	ChangePage             int
+	ChangeReturnToCraft    bool
 }
 
 // Reset 重置法宝大师界面全部状态
@@ -69,6 +80,12 @@ func (st *MasterPanelState) ClearPendingDialog() {
 	st.PendingDialog = masterDialogNone
 	st.CraftFabaoTemplateID = 0
 	st.ExchangeSandTier = 0
+	st.ChangeSourceID = 0
+	st.ChangeTargetTemplateID = 0
+	st.ChangeCandidateIDs = nil
+	st.ChangeTargetOptions = nil
+	st.ChangePage = 0
+	st.ChangeReturnToCraft = false
 }
 
 // ItemView 法宝面板渲染与操作所需的精简法宝摘要
@@ -133,6 +150,7 @@ type SessionBridge interface {
 	AppendFabao(instanceID int64, allowSilver bool) (name string, oldLvl, newLvl, dropped int16, succeeded, protected bool, syncPkts []*protocol.Packet, isEquipped bool, needConfirm bool, err error)
 	ReforgeEffects(instanceID int64, allowSilver bool) (name string, skillName string, effects []EffectEntry, isEquipped bool, needConfirm bool, err error)
 	CraftFabao(fabaoTemplateID int32) (name string, quality int8, level int16, syncPkts []*protocol.Packet, err error)
+	ChangeFabaoTemplate(instanceID int64, targetTemplateID int32) (oldName, newName string, syncPkts []*protocol.Packet, isEquipped bool, displayChanged bool, err error)
 	UpgradeFabaoLevel(instanceID int64) (name string, oldTier, newTier int, oldLvl, newLvl int16, syncPkts []*protocol.Packet, isEquipped bool, err error)
 	UpgradeFabaoQuality(instanceID int64) (name string, oldQuality, newQuality int8, syncPkts []*protocol.Packet, isEquipped bool, err error)
 	ExchangePolishForSand(sandTier int8) (sandName string, polishCost int32, syncPkts []*protocol.Packet, err error)
@@ -409,7 +427,8 @@ func OpenMasterMenu(s SessionBridge, st *MasterPanelState, npcID int32) {
 	s.SendTaskDialogPacket(0, 3, 2, "法宝洗炼")
 	s.SendTaskDialogPacket(0, 4, 2, "法宝制造")
 	s.SendTaskDialogPacket(0, 5, 2, "兑换法宝砂")
-	s.SendTaskDialogPacket(0, 6, 2, "再见。")
+	s.SendTaskDialogPacket(0, 6, 2, "法宝更换")
+	s.SendTaskDialogPacket(0, 7, 2, "再见。")
 	s.SendTaskDialogPacket(0, 0, 100, "")
 }
 
@@ -471,8 +490,164 @@ func openCraftChooseTypeMenu(s SessionBridge, st *MasterPanelState) {
 	s.SendTaskDialogPacket(0, 2, 2, "东皇钟")
 	s.SendTaskDialogPacket(0, 3, 2, "昆仑镜")
 	s.SendTaskDialogPacket(0, 4, 2, "崆峒印")
-	s.SendTaskDialogPacket(0, 5, 2, "返回上级")
+	s.SendTaskDialogPacket(0, 5, 2, "炼妖壶")
+	s.SendTaskDialogPacket(0, 6, 2, "法宝更换")
+	s.SendTaskDialogPacket(0, 7, 2, "返回上级")
 	s.SendTaskDialogPacket(0, 0, 100, "")
+}
+
+type changeSourceEntry struct {
+	view  *ItemView
+	label string
+}
+
+func collectChangeSourceEntries(s SessionBridge) []changeSourceEntry {
+	slots, _ := s.EquippedFabaos()
+	entries := make([]changeSourceEntry, 0, EquipSlotCount+len(s.BagFabaos()))
+	for i, it := range slots {
+		if it == nil {
+			continue
+		}
+		entries = append(entries, changeSourceEntry{
+			view:  it,
+			label: fmt.Sprintf("%s(已佩%d栏 %s%d级)", it.Name, i+1, config.QualityTierName(it.Quality), it.RequiredLevel),
+		})
+	}
+	for _, it := range s.BagFabaos() {
+		if it == nil {
+			continue
+		}
+		entries = append(entries, changeSourceEntry{
+			view:  it,
+			label: fmt.Sprintf("%s(背包 %s%d级)", it.Name, config.QualityTierName(it.Quality), it.RequiredLevel),
+		})
+	}
+	return entries
+}
+
+func openChangeChooseSourceMenu(s SessionBridge, st *MasterPanelState, page int, returnToCraft bool) {
+	entries := collectChangeSourceEntries(s)
+	if len(entries) == 0 {
+		s.SendNotice("当前未拥有可更换的法宝")
+		if returnToCraft {
+			openCraftChooseTypeMenu(s, st)
+		} else {
+			OpenMasterMenu(s, st, st.NpcID)
+		}
+		return
+	}
+
+	totalPages := (len(entries) + changeSourcePageSize - 1) / changeSourcePageSize
+	if page < 0 {
+		page = 0
+	}
+	if page >= totalPages {
+		page = totalPages - 1
+	}
+	start := page * changeSourcePageSize
+	end := start + changeSourcePageSize
+	if end > len(entries) {
+		end = len(entries)
+	}
+
+	st.PendingDialog = masterDialogChangeChooseSource
+	st.ChangeSourceID = 0
+	st.ChangeTargetTemplateID = 0
+	st.ChangeTargetOptions = nil
+	st.ChangePage = page
+	st.ChangeReturnToCraft = returnToCraft
+	st.ChangeCandidateIDs = make([]int64, 0, end-start)
+
+	s.SendTaskDialogPacket(0, 0, 1, fmt.Sprintf("消耗%d个法宝打磨石可将法宝更换为其他法宝，请选择要更换的法宝：", ChangeTemplatePolishCost))
+	idx := int8(1)
+	for _, entry := range entries[start:end] {
+		st.ChangeCandidateIDs = append(st.ChangeCandidateIDs, entry.view.InstanceID)
+		s.SendTaskDialogPacket(0, idx, 2, entry.label)
+		idx++
+	}
+	if page > 0 {
+		s.SendTaskDialogPacket(0, idx, 2, "上一页")
+		idx++
+	}
+	if end < len(entries) {
+		s.SendTaskDialogPacket(0, idx, 2, "下一页")
+		idx++
+	}
+	s.SendTaskDialogPacket(0, idx, 2, "返回上级")
+	s.SendTaskDialogPacket(0, 0, 100, "")
+}
+
+func openChangeChooseTargetMenu(s SessionBridge, st *MasterPanelState, sourceID int64) {
+	srcView, ok := s.FindFabaoView(sourceID)
+	if !ok || srcView == nil {
+		openChangeChooseSourceMenu(s, st, st.ChangePage, st.ChangeReturnToCraft)
+		return
+	}
+	srcKind := TemplateKindIndex(srcView.ProtoID)
+	st.PendingDialog = masterDialogChangeChooseTarget
+	st.ChangeSourceID = srcView.InstanceID
+	st.ChangeTargetTemplateID = 0
+	st.ChangeTargetOptions = make([]int32, 0, len(templates))
+
+	s.SendTaskDialogPacket(0, 0, 1, fmt.Sprintf("已选择【%s】，请选择要更换成的目标法宝：", srcView.Name))
+	idx := int8(1)
+	for _, tpl := range AllTemplates() {
+		if tpl == nil || tpl.KindIndex == srcKind {
+			continue
+		}
+		st.ChangeTargetOptions = append(st.ChangeTargetOptions, tpl.TemplateID)
+		s.SendTaskDialogPacket(0, idx, 2, tpl.Name)
+		idx++
+	}
+	s.SendTaskDialogPacket(0, idx, 2, "返回上级")
+	s.SendTaskDialogPacket(0, 0, 100, "")
+}
+
+func openChangeConfirmMenu(s SessionBridge, st *MasterPanelState, targetTemplateID int32) {
+	srcView, okSrc := s.FindFabaoView(st.ChangeSourceID)
+	targetTpl, okTpl := GetTemplate(targetTemplateID)
+	if !okSrc || srcView == nil || !okTpl || targetTpl == nil {
+		openChangeChooseSourceMenu(s, st, st.ChangePage, st.ChangeReturnToCraft)
+		return
+	}
+	st.PendingDialog = masterDialogChangeConfirm
+	st.ChangeTargetTemplateID = targetTpl.TemplateID
+
+	qTag := config.QualityColorTag(srcView.Quality)
+	ownedPolish := s.CountBagTemplate(PolishStoneID)
+	prompt := fmt.Sprintf("将%s%s*0更换为%s%s*0需要消耗%d个法宝打磨石，当前拥有%d个，确定更换吗？",
+		qTag, srcView.Name, qTag, targetTpl.Name, ChangeTemplatePolishCost, ownedPolish)
+	s.SendTaskDialogPacket(0, 0, 1, prompt)
+	s.SendTaskDialogPacket(0, 1, 2, "确定更换")
+	s.SendTaskDialogPacket(0, 2, 2, "返回上级")
+	s.SendTaskDialogPacket(0, 0, 100, "")
+}
+
+func doMasterChangeFabao(s SessionBridge, st *MasterPanelState) {
+	sourceID := st.ChangeSourceID
+	targetTplID := st.ChangeTargetTemplateID
+	st.ClearPendingDialog()
+
+	oldName, newName, syncPkts, isEquipped, displayChanged, err := s.ChangeFabaoTemplate(sourceID, targetTplID)
+	if err != nil {
+		s.SendNotice(err.Error())
+		return
+	}
+	for _, pkt := range syncPkts {
+		if pkt != nil {
+			_ = s.SendPacket(pkt)
+		}
+	}
+	if isEquipped {
+		s.SyncVitals()
+		s.SyncSceneRealmBadge()
+		s.SendCharacterSkillList()
+	}
+	if displayChanged {
+		s.BroadcastFabaoAppearance()
+	}
+	_ = s.SavePlayer()
+	s.SendNotice(fmt.Sprintf("法宝更换成功！消耗%d个法宝打磨石，【%s】已更换为【%s】！", ChangeTemplatePolishCost, oldName, newName))
 }
 
 func openCraftConfirmMenu(s SessionBridge, st *MasterPanelState, fabaoTemplateID int32) {
@@ -535,6 +710,8 @@ func HandleMasterDialog(s SessionBridge, st *MasterPanelState, idxTask int8) {
 			openCraftChooseTypeMenu(s, st)
 		case 5:
 			openExchangeSandMenu(s, st)
+		case 6:
+			openChangeChooseSourceMenu(s, st, 0, false)
 		}
 
 	case masterDialogCraftChooseType:
@@ -548,6 +725,10 @@ func HandleMasterDialog(s SessionBridge, st *MasterPanelState, idxTask int8) {
 		case 4:
 			openCraftConfirmMenu(s, st, TemplateKongTongYinID)
 		case 5:
+			openCraftConfirmMenu(s, st, TemplateLianYaoHuID)
+		case 6:
+			openChangeChooseSourceMenu(s, st, 0, true)
+		case 7:
 			OpenMasterMenu(s, st, npcID)
 		default:
 			st.ClearPendingDialog()
@@ -579,6 +760,62 @@ func HandleMasterDialog(s SessionBridge, st *MasterPanelState, idxTask int8) {
 			doMasterExchangeSand(s, st)
 		case 2:
 			openExchangeSandMenu(s, st)
+		default:
+			st.ClearPendingDialog()
+		}
+
+	case masterDialogChangeChooseSource:
+		candCount := len(st.ChangeCandidateIDs)
+		entries := collectChangeSourceEntries(s)
+		hasPrev := st.ChangePage > 0
+		hasNext := (st.ChangePage+1)*changeSourcePageSize < len(entries)
+		if idxTask >= 1 && int(idxTask) <= candCount {
+			openChangeChooseTargetMenu(s, st, st.ChangeCandidateIDs[idxTask-1])
+			return
+		}
+		curIdx := int8(candCount + 1)
+		if hasPrev {
+			if idxTask == curIdx {
+				openChangeChooseSourceMenu(s, st, st.ChangePage-1, st.ChangeReturnToCraft)
+				return
+			}
+			curIdx++
+		}
+		if hasNext {
+			if idxTask == curIdx {
+				openChangeChooseSourceMenu(s, st, st.ChangePage+1, st.ChangeReturnToCraft)
+				return
+			}
+			curIdx++
+		}
+		if idxTask == curIdx {
+			if st.ChangeReturnToCraft {
+				openCraftChooseTypeMenu(s, st)
+			} else {
+				OpenMasterMenu(s, st, npcID)
+			}
+			return
+		}
+		st.ClearPendingDialog()
+
+	case masterDialogChangeChooseTarget:
+		optCount := len(st.ChangeTargetOptions)
+		if idxTask >= 1 && int(idxTask) <= optCount {
+			openChangeConfirmMenu(s, st, st.ChangeTargetOptions[idxTask-1])
+			return
+		}
+		if idxTask == int8(optCount+1) {
+			openChangeChooseSourceMenu(s, st, st.ChangePage, st.ChangeReturnToCraft)
+			return
+		}
+		st.ClearPendingDialog()
+
+	case masterDialogChangeConfirm:
+		switch idxTask {
+		case 1:
+			doMasterChangeFabao(s, st)
+		case 2:
+			openChangeChooseTargetMenu(s, st, st.ChangeSourceID)
 		default:
 			st.ClearPendingDialog()
 		}

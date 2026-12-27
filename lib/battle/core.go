@@ -688,10 +688,15 @@ type battleCombatantStats struct {
 	MagDamageReduce  int16
 	PhysFlatDamage   int32
 	MagFlatDamage    int32
-	PhysPenetrate    int16
-	MagPenetrate     int16
-	DefenseEnhance   int16
-	MagDefEnhance    int16
+	PhysPenetrate        int16
+	MagPenetrate         int16
+	FabaoDamageBonus     int16
+	FabaoPhysDamageBonus int16
+	FabaoMagDamageBonus  int16
+	FabaoPhysPenetrate   int16
+	FabaoMagPenetrate    int16
+	DefenseEnhance       int16
+	MagDefEnhance        int16
 	LightningCrit    int8
 	WindCrit         int8
 	FireCrit         int8
@@ -715,35 +720,41 @@ func capturePlayerCombatantStats(p *player.Player, unitID int32) battleCombatant
 	if p == nil {
 		return battleCombatantStats{UnitID: unitID}
 	}
+	fbStats := player.ComputeFabaoBonusStats(p)
 	return battleCombatantStats{
-		UnitID:           unitID,
-		Level:            int16(p.Level),
-		HP:               p.HP,
-		MaxHP:            p.TotalStats.MaxHP,
-		MP:               p.MP,
-		MaxMP:            p.TotalStats.MaxMP,
-		PhysAtk:          p.TotalStats.PhysAtk,
-		MagAtk:           p.TotalStats.MagAtk,
-		PhysDef:          p.TotalStats.PhysDef,
-		MagDef:           p.TotalStats.MagDef,
-		PhysCrit:         p.TotalStats.PhysCrit,
-		MagCrit:          p.TotalStats.MagCrit,
-		CritDamage:       p.TotalStats.CritDamage,
-		CritDamageResist: p.TotalStats.CritDamageResist,
-		PhysCritResist:   p.TotalStats.PhysCritResist,
-		MagCritResist:    p.TotalStats.MagCritResist,
-		DamageBonus:      p.TotalStats.DamageBonus,
-		PhysDamageBonus:  p.TotalStats.PhysDamageBonus,
-		MagDamageBonus:   p.TotalStats.MagDamageBonus,
-		DamageReduce:     p.TotalStats.DamageReduce,
-		PhysDamageReduce: p.TotalStats.PhysDamageReduce,
-		MagDamageReduce:  p.TotalStats.MagDamageReduce,
-		PhysFlatDamage:   p.TotalStats.PhysFlatDamage,
-		MagFlatDamage:    p.TotalStats.MagFlatDamage,
-		PhysPenetrate:    p.TotalStats.PhysPenetrate,
-		MagPenetrate:     p.TotalStats.MagPenetrate,
-		DefenseEnhance:   p.TotalStats.DefenseEnhance,
-		MagDefEnhance:    p.TotalStats.MagDefEnhance,
+		UnitID:               unitID,
+		Level:                int16(p.Level),
+		HP:                   p.HP,
+		MaxHP:                p.TotalStats.MaxHP,
+		MP:                   p.MP,
+		MaxMP:                p.TotalStats.MaxMP,
+		PhysAtk:              p.TotalStats.PhysAtk,
+		MagAtk:               p.TotalStats.MagAtk,
+		PhysDef:              p.TotalStats.PhysDef,
+		MagDef:               p.TotalStats.MagDef,
+		PhysCrit:             p.TotalStats.PhysCrit,
+		MagCrit:              p.TotalStats.MagCrit,
+		CritDamage:           p.TotalStats.CritDamage,
+		CritDamageResist:     p.TotalStats.CritDamageResist,
+		PhysCritResist:       p.TotalStats.PhysCritResist,
+		MagCritResist:        p.TotalStats.MagCritResist,
+		DamageBonus:          p.TotalStats.DamageBonus,
+		PhysDamageBonus:      p.TotalStats.PhysDamageBonus,
+		MagDamageBonus:       p.TotalStats.MagDamageBonus,
+		DamageReduce:         p.TotalStats.DamageReduce,
+		PhysDamageReduce:     p.TotalStats.PhysDamageReduce,
+		MagDamageReduce:      p.TotalStats.MagDamageReduce,
+		PhysFlatDamage:       p.TotalStats.PhysFlatDamage,
+		MagFlatDamage:        p.TotalStats.MagFlatDamage,
+		PhysPenetrate:        p.TotalStats.PhysPenetrate,
+		MagPenetrate:         p.TotalStats.MagPenetrate,
+		FabaoDamageBonus:     fbStats.DamageBonus,
+		FabaoPhysDamageBonus: fbStats.PhysDamageBonus,
+		FabaoMagDamageBonus:  fbStats.MagDamageBonus,
+		FabaoPhysPenetrate:   fbStats.PhysPenetrate,
+		FabaoMagPenetrate:    fbStats.MagPenetrate,
+		DefenseEnhance:       p.TotalStats.DefenseEnhance,
+		MagDefEnhance:        p.TotalStats.MagDefEnhance,
 		LightningCrit:    p.TotalStats.LightningCrit,
 		WindCrit:         p.TotalStats.WindCrit,
 		FireCrit:         p.TotalStats.FireCrit,
@@ -892,6 +903,13 @@ func buildConfigBattleStats(snap battleCombatantStats, buffs []ActiveBuff, isMag
 		DefenseEnhance:   snap.DefenseEnhance,
 		MagDefEnhance:    snap.MagDefEnhance,
 	}, isMagical)
+	if isMagical {
+		base.FabaoPenetrate = float64(snap.FabaoMagPenetrate) / 10000.0
+		base.FabaoEnhanceBonus = float64(snap.FabaoMagDamageBonus+snap.FabaoDamageBonus) / 10000.0
+	} else {
+		base.FabaoPenetrate = float64(snap.FabaoPhysPenetrate) / 10000.0
+		base.FabaoEnhanceBonus = float64(snap.FabaoPhysDamageBonus+snap.FabaoDamageBonus) / 10000.0
+	}
 	base.MaxHP = effectiveBattleMaxHP(base.MaxHP, buffs)
 	return applyBuffsToCombatStats(buffs, base, isMagical)
 }
@@ -3606,7 +3624,7 @@ func applyPvEVictoryRewards(
 			if drop.TemplateID == 0 || drop.Count <= 0 {
 				continue
 			}
-			syncs, err := p.AddBagStackWithBind(drop.TemplateID, drop.Name, drop.Count, true)
+			syncs, err := p.AddBagStackWithBind(drop.TemplateID, drop.Name, drop.Count, false)
 			if err != nil {
 				out.fullNotices = append(out.fullNotices, fmt.Sprintf("随身背包已满，未能获得【%s】×%d，请及时清理。", drop.Name, drop.Count))
 			} else {

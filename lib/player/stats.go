@@ -197,7 +197,7 @@ type CombatStats struct {
 	WaterResist     int16
 	EarthResist     int16
 
-	MaxHPPercent int16 // 万分比 (500 = +5%)
+	MaxHPPercent int32 // 万分比 (500 = +5%)
 	MaxMPPercent int16 // 万分比
 
 	CounterRate       int16 // 反击几率，万分比

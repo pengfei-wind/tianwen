@@ -487,6 +487,23 @@ func DefaultLearnedSkillsForSect(sectCode int) []*LearnedSkill {
 	return player.DefaultLearnedSkillsForSect(sectCode)
 }
 
+type (
+	SectConvertWeaponScope = player.SectConvertWeaponScope
+	ConvertedWeaponSummary = player.ConvertedWeaponSummary
+	SectConvertResult      = player.SectConvertResult
+)
+
+const (
+	SectConvertWeaponsNone           = player.SectConvertWeaponsNone
+	SectConvertWeaponsEquipped       = player.SectConvertWeaponsEquipped
+	SectConvertWeaponsEquippedAndBag = player.SectConvertWeaponsEquippedAndBag
+	SectConvertWeaponsAll            = player.SectConvertWeaponsAll
+)
+
+func ParseSectConvertWeaponScope(raw string) (SectConvertWeaponScope, error) {
+	return player.ParseSectConvertWeaponScope(raw)
+}
+
 const defaultSynthMaxStack = player.DefaultSynthMaxStack
 
 func toWuhunStatVector(c CombatStats) wuhun.StatVector {

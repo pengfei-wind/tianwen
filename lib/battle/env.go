@@ -23,6 +23,7 @@ type Session interface {
 	BattleState() *SessionState
 	ActiveToggleSkill() string
 	SetActiveToggleSkill(name string)
+	IsBattleJoinReadyLocked() bool
 	SetSuppressNextBattleMapReload(v bool)
 
 	SendPacket(pkt *protocol.Packet) error

@@ -178,16 +178,17 @@ func BaseFabaoSkillID(skillID int32) (baseID int32, occ int, ok bool) {
 
 func registerFabaoBattleSkills() {
 	guiMing := &SkillLogic{
-		ClientID:      FabaoSkillIDGuiMing,
-		Sect:          "法宝",
-		Name:          "秘祝·归命",
-		Scope:         SkillScopeAlly,
-		TargetMode:    SkillTargetAll,
-		TargetCount:   10,
-		CostMP:        0,
-		CooldownTurns: 0,
-		IsDispel:      true,
-		DispelMode:    DispelModeAll,
+		ClientID:              FabaoSkillIDGuiMing,
+		Sect:                  "法宝",
+		Name:                  "秘祝·归命",
+		Scope:                 SkillScopeAlly,
+		TargetMode:            SkillTargetAll,
+		TargetCount:           10,
+		CostMP:                0,
+		CooldownTurns:         0,
+		AutoCastWithoutTarget: true,
+		IsDispel:              true,
+		DispelMode:            DispelModeAll,
 		Formula: SkillFormula{
 			EffectType:      EffectTypeHealHP,
 			BaseAmount:      0,

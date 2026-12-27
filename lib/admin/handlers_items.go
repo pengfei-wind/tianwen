@@ -333,6 +333,23 @@ func (s *Server) handleCharacterItems(w http.ResponseWriter, r *http.Request) {
 
 	if container == "fabao" {
 		fb := p.EnsureFabao()
+		validateFabaoSlots := func(slots [fabao.EquipSlotCount]*app.Item) error {
+			counts := make(map[int8]int, fabao.EquipSlotCount)
+			for _, it := range slots {
+				if it == nil {
+					continue
+				}
+				kind := fabao.TemplateKindIndex(it.TemplateID)
+				if kind <= 0 {
+					continue
+				}
+				counts[kind]++
+				if counts[kind] > fabao.MaxSameKindEquipped {
+					return fmt.Errorf("同种类法宝最多只能同时佩戴%d件", fabao.MaxSameKindEquipped)
+				}
+			}
+			return nil
+		}
 		switch action {
 		case "grant":
 			cat := strings.ToLower(strings.TrimSpace(req.Category))
@@ -357,6 +374,7 @@ func (s *Server) handleCharacterItems(w http.ResponseWriter, r *http.Request) {
 				WriteError(w, http.StatusBadRequest, "item_grant_failed", fmt.Sprintf("已佩法宝栏位空位不足（需要 %d 格，当前仅余 %d 格）", req.Count, len(freeIndices)))
 				return
 			}
+			nextSlots := fb.Slots
 			var itemName string
 			for i := 0; i < int(req.Count); i++ {
 				item, _, buildErr := BuildCatalogItem(CatalogCategoryFabao, req.TemplateID, 1, req.Bind)
@@ -371,10 +389,15 @@ func (s *Server) handleCharacterItems(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				itemName = item.Name
-				fb.Slots[freeIndices[i]] = item
-				if fb.DisplaySlot < 0 {
-					fb.DisplaySlot = int8(freeIndices[i])
-				}
+				nextSlots[freeIndices[i]] = item
+			}
+			if limitErr := validateFabaoSlots(nextSlots); limitErr != nil {
+				WriteError(w, http.StatusBadRequest, "same_kind_limit", limitErr.Error())
+				return
+			}
+			fb.Slots = nextSlots
+			if fb.DisplaySlot < 0 && len(freeIndices) > 0 {
+				fb.DisplaySlot = int8(freeIndices[0])
 			}
 			auditDetail["category"] = cat
 			auditDetail["template_id"] = req.TemplateID
@@ -407,6 +430,12 @@ func (s *Server) handleCharacterItems(w http.ResponseWriter, r *http.Request) {
 			}
 			if editErr := ApplyFabaoCustomSpec(candidate, req.FabaoSpec); editErr != nil {
 				WriteError(w, http.StatusBadRequest, "item_edit_failed", editErr.Error())
+				return
+			}
+			nextSlots := fb.Slots
+			nextSlots[idx] = candidate
+			if limitErr := validateFabaoSlots(nextSlots); limitErr != nil {
+				WriteError(w, http.StatusBadRequest, "same_kind_limit", limitErr.Error())
 				return
 			}
 			fb.Slots[idx] = candidate

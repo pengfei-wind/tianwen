@@ -78,6 +78,15 @@ var tongBaoShopCatalog = []TongBaoShopGoods{
 		Description:  "紫龙仙语法宝，附带生命与法防忽视。",
 	},
 	{
+		PrototypeID:  fabao.TemplateLianYaoHuID,
+		Name:         "炼妖壶",
+		PriceTongBao: 200,
+		Slot:         player.EquipSlotTalisman,
+		Quality:      config.QualityImmortal,
+		MaxBuyCount:  tongBaoShopMaxBuyPerReq,
+		Description:  "仙葫芦法宝，附带生命与生命百分比。",
+	},
+	{
 		PrototypeID:  fabao.SandTier1ID,
 		Name:         "一等法宝砂",
 		PriceTongBao: 20,

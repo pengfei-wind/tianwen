@@ -240,6 +240,7 @@ func (s *Server) registerGameRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/characters/{id}", s.guard.Protect(RoleReadOnly, s.handleGetCharacter))
 	mux.Handle("PATCH /api/characters/{id}", s.guard.Protect(RoleOperator, s.handleUpdateCharacter))
 	mux.Handle("POST /api/characters/{id}/race", s.guard.Protect(RoleOperator, s.handleConvertCharacterRace))
+	mux.Handle("POST /api/characters/{id}/sect", s.guard.Protect(RoleOperator, s.handleConvertCharacterSect))
 	mux.Handle("POST /api/characters/{id}/items", s.guard.Protect(RoleOperator, s.handleCharacterItems))
 	mux.Handle("POST /api/characters/{id}/wuhun", s.guard.Protect(RoleOperator, s.handleUpdateCharacterWuhun))
 	mux.Handle("POST /api/characters/{id}/mohun", s.guard.Protect(RoleOperator, s.handleManageCharacterMohun))

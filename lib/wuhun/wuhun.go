@@ -47,7 +47,7 @@ type StatVector struct {
 	FireCrit      int8
 	WaterCrit     int8
 	EarthCrit     int8
-	MaxHPPercent  int16
+	MaxHPPercent  int32
 	MaxMPPercent  int16
 }
 
@@ -204,7 +204,7 @@ func SlotBonusFromStats(base StatVector, level int16) StatVector {
 		FireCrit:      scaleStatPercentInt8(base.FireCrit, rate),
 		WaterCrit:     scaleStatPercentInt8(base.WaterCrit, rate),
 		EarthCrit:     scaleStatPercentInt8(base.EarthCrit, rate),
-		MaxHPPercent:  scaleStatPercentInt16(base.MaxHPPercent, rate),
+		MaxHPPercent:  scaleStatPercentInt32(base.MaxHPPercent, rate),
 		MaxMPPercent:  scaleStatPercentInt16(base.MaxMPPercent, rate),
 	}
 }

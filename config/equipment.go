@@ -478,6 +478,76 @@ func (t *EquipmentTemplate) AdaptQualifications(qualityTier int8, existing []Qua
 	return result
 }
 
+// FindWeaponTemplateForSect 根据当前武器模板查找目标门派同需求等级的对应武器模板
+// 若存在多把同级武器（如 1 级仙晶与银两武器），优先匹配仙晶/银两档位与默认品质
+func FindWeaponTemplateForSect(tpl *EquipmentTemplate, targetSect int8) (*EquipmentTemplate, bool) {
+	if tpl == nil || tpl.Slot != 13 || targetSect < 1 || targetSect > 8 {
+		return nil, false
+	}
+
+	wantCrystal := tpl.PriceCrystal > 0
+	wantQuality := ParseQualityTier(tpl.Quality)
+
+	equipMu.RLock()
+	defer equipMu.RUnlock()
+
+	var best *EquipmentTemplate
+	bestRank := -1
+	for _, cand := range equipmentTemplateList {
+		if cand == nil || cand.Slot != 13 {
+			continue
+		}
+		if ParseSectCode(cand.RequiredSect) != targetSect {
+			continue
+		}
+		if cand.RequiredLevel != tpl.RequiredLevel {
+			continue
+		}
+
+		rank := 0
+		if (cand.PriceCrystal > 0) == wantCrystal {
+			rank += 2
+		}
+		if ParseQualityTier(cand.Quality) == wantQuality {
+			rank += 1
+		}
+		if best == nil || rank > bestRank || (rank == bestRank && cand.TemplateID < best.TemplateID) {
+			best = cand
+			bestRank = rank
+		}
+	}
+	if best == nil {
+		return nil, false
+	}
+	return best, true
+}
+
+// AdaptQualificationsForSectSwitch 在门派转换更换武器模板时调整鉴定资质词条
+// 跨物理与法术切换时将 phys_atk 与 mag_atk 互映射并保留原有档位与百分比，再按目标模板补全或裁剪词条
+func AdaptQualificationsForSectSwitch(targetTpl *EquipmentTemplate, qualityTier int8, existing []QualificationEntry, crossAttackType bool) []QualificationEntry {
+	if targetTpl == nil || !targetTpl.CanAppraise() {
+		return nil
+	}
+
+	remapped := existing
+	if crossAttackType && len(existing) > 0 {
+		targetIsMagic := IsMagicSect(ParseSectCode(targetTpl.RequiredSect))
+		remapped = make([]QualificationEntry, len(existing))
+		for i, entry := range existing {
+			cp := entry
+			if targetIsMagic && cp.StatKey == "phys_atk" {
+				cp.StatKey = "mag_atk"
+				cp.StatName = "法攻"
+			} else if !targetIsMagic && cp.StatKey == "mag_atk" {
+				cp.StatKey = "phys_atk"
+				cp.StatName = "攻击"
+			}
+			remapped[i] = cp
+		}
+	}
+	return targetTpl.AdaptQualifications(qualityTier, remapped)
+}
+
 // IsPhysicalSect 判断门派或职业组编号是否属于物理职业（无双城、影舞门、碧云宫、蜀山派及物理职业组）
 func IsPhysicalSect(sectCode int8) bool {
 	return (sectCode >= 1 && sectCode <= 4) || sectCode == SectGroupPhysical

@@ -34,10 +34,38 @@ const (
 
 var (
 	// SessionWriteTimeout 单次写帧超时阈值，超时后主动断开慢连接
-	SessionWriteTimeout = 20 * time.Second
+	SessionWriteTimeout    = 20 * time.Second
+	teamReconnectLoadGrace = 8 * time.Second
 	// ErrSendQueueFull 异步发送队列已满时返回
 	ErrSendQueueFull = errors.New("session: 发送队列已满")
 )
+
+var teamReconnectLoadGraceMu sync.RWMutex
+
+func getTeamReconnectLoadGrace() time.Duration {
+	teamReconnectLoadGraceMu.RLock()
+	d := teamReconnectLoadGrace
+	teamReconnectLoadGraceMu.RUnlock()
+	if d <= 0 {
+		return 8 * time.Second
+	}
+	return d
+}
+
+// SetTeamReconnectLoadGraceForTest 调整重连归队地图加载保护窗口并返回恢复函数（测试用）
+func SetTeamReconnectLoadGraceForTest(d time.Duration) func() {
+	teamReconnectLoadGraceMu.Lock()
+	prev := teamReconnectLoadGrace
+	if d > 0 {
+		teamReconnectLoadGrace = d
+	}
+	teamReconnectLoadGraceMu.Unlock()
+	return func() {
+		teamReconnectLoadGraceMu.Lock()
+		teamReconnectLoadGrace = prev
+		teamReconnectLoadGraceMu.Unlock()
+	}
+}
 
 // MapManager 地图场景表
 type MapManager struct {
@@ -101,6 +129,8 @@ type GameSession struct {
 	friendSynced             bool
 	buybackSynced            bool
 	pendingTeamReconnectSync bool
+	reconnectLoadingUntil    time.Time
+	deferredSceneReadySync   bool
 	mu                sync.Mutex
 	writeMu           sync.Mutex
 	sendMu            sync.RWMutex

@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"log"
+	"time"
 	tw_map "tw_wind/lib/map"
 	"tw_wind/lib/npc"
 	"tw_wind/lib/protocol"
@@ -101,6 +102,7 @@ func (s *GameSession) handleMovement(pkt *protocol.Packet) {
 	charID = s.player.CharID
 	mapID = s.scene.MapID
 	oldX, oldY = s.player.X, s.player.Y
+	s.reconnectLoadingUntil = time.Time{}
 	s.player.X = targetX
 	s.player.Y = targetY
 
@@ -155,7 +157,13 @@ func (s *GameSession) switchMap(targetMapID int32, targetX, targetY int16) bool 
 	}
 	oldMapID := s.player.MapID
 	s.sceneReady = false
+	s.deferredSceneReadySync = false
 	s.suppressNextBattleMapReload = false
+	if s.pendingTeamReconnectSync {
+		s.reconnectLoadingUntil = time.Now().Add(getTeamReconnectLoadGrace())
+	} else {
+		s.reconnectLoadingUntil = time.Time{}
+	}
 	s.player.MapID = targetMapID
 	s.player.X = targetX
 	s.player.Y = targetY
@@ -198,6 +206,14 @@ func (s *GameSession) handleCameraAnchor(pkt *protocol.Packet) {
 	}
 
 	if subCmd == 105 {
+		s.reconnectLoadingUntil = time.Time{}
+		if s.InBattle() || s.IsSpectatingLocked() {
+			s.sceneReady = true
+			s.pendingTeamReconnectSync = false
+			s.deferredSceneReadySync = true
+			s.mu.Unlock()
+			return
+		}
 		if s.sceneReady {
 			s.mu.Unlock()
 			return
@@ -322,11 +338,18 @@ func (s *GameSession) handleSceneResource(pkt *protocol.Packet) {
 		return
 	}
 
-	if subCmd, ok := pkt.GetInteger(0); ok && subCmd == 5 {
-		if s.InBattle() || s.IsSpectatingLocked() || s.suppressNextBattleMapReload {
+	subCmd, hasSubCmd := pkt.GetInteger(0)
+	if s.InBattle() || s.IsSpectatingLocked() {
+		if hasSubCmd && subCmd == 5 {
 			s.suppressNextBattleMapReload = false
-			return
+		} else {
+			s.deferredSceneReadySync = true
 		}
+		return
+	}
+	if hasSubCmd && subCmd == 5 && s.suppressNextBattleMapReload {
+		s.suppressNextBattleMapReload = false
+		return
 	}
 
 	scene := s.scene

@@ -21,6 +21,7 @@ const (
 // FabaoStatsDTO 汇总法宝的基础属性与追加属性（百分比字段为万分比）
 type FabaoStatsDTO struct {
 	MaxHP            int32 `json:"max_hp,omitempty"`
+	MaxHPPercent     int32 `json:"max_hp_percent,omitempty"`
 	PhysPenetrate    int16 `json:"phys_penetrate,omitempty"`
 	MagPenetrate     int16 `json:"mag_penetrate,omitempty"`
 	DefenseEnhance   int16 `json:"defense_enhance,omitempty"`
@@ -461,6 +462,7 @@ func computeFabaoStatsDTO(item *app.Item) *FabaoStatsDTO {
 	ap := fabao.ComputeAppendStats(tpl, item.FabaoAppendLevel)
 	return &FabaoStatsDTO{
 		MaxHP:            base.MaxHP,
+		MaxHPPercent:     base.MaxHPPercent + ap.MaxHPPercent,
 		PhysPenetrate:    base.PhysPenetrate + ap.PhysPenetrate,
 		MagPenetrate:     base.MagPenetrate + ap.MagPenetrate,
 		DefenseEnhance:   base.DefenseEnhance + ap.DefenseEnhance,

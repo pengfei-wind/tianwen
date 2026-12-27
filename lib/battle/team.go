@@ -3,6 +3,7 @@ package battle
 import (
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -202,6 +203,7 @@ func (e *Env) startTeamBattleWithEnemiesAndHook(s Session, npcDef *npc.Definitio
 			break
 		}
 		if member.IsClosed() || !member.IsInWorld() || member.Player() == nil ||
+			!member.IsBattleJoinReadyLocked() ||
 			(member.BattleState().Battle != nil && member.BattleState().Battle.active) || member.BattleState().Spectating != nil {
 			continue
 		}
@@ -712,6 +714,7 @@ func (tb *TeamBattle) handleManualTurnTimeout(expectedRound int32) {
 	type timeoutEntry struct {
 		sess       Session
 		charID     int32
+		name       string
 		needPlayer bool
 		needPet    bool
 		playerCmd  BattleCommand
@@ -743,6 +746,7 @@ func (tb *TeamBattle) handleManualTurnTimeout(expectedRound int32) {
 		entry := timeoutEntry{
 			sess:       f.session,
 			charID:     f.charID,
+			name:       f.name,
 			needPlayer: needPlayer,
 			needPet:    needPet,
 		}
@@ -789,6 +793,14 @@ func (tb *TeamBattle) handleManualTurnTimeout(expectedRound int32) {
 		entries = append(entries, entry)
 	}
 	tb.mu.Unlock()
+
+	if len(entries) > 0 {
+		waiting := make([]string, 0, len(entries))
+		for _, ent := range entries {
+			waiting = append(waiting, fmt.Sprintf("%s(%d)", ent.name, ent.charID))
+		}
+		log.Printf("[Battle] 组队战指令超时(第%d回合): %s", expectedRound, strings.Join(waiting, ", "))
+	}
 
 	for _, ent := range entries {
 		if ent.needPlayer {
@@ -1869,7 +1881,7 @@ func (tb *TeamBattle) ApplyGuardedMultiHitSkillLocked(
 			}
 			if healAmt, healName, healVis, triggered := tryTriggerMagicDamageHeal(defender.player, nil, defender.buffs, &defender.hp, defender.maxHP); triggered {
 				tb.emitActionWithEffectsLocked(
-					out, defender.charID, battleActionClientInstant, 0, defender.charID, healVis, healName, healingBattleEffect(defender.charID, healAmt),
+					out, defender.charID, battleActionSkill, 0, defender.charID, healVis, healName, healingBattleEffect(defender.charID, healAmt),
 				)
 			}
 		}
@@ -1921,7 +1933,7 @@ func (tb *TeamBattle) applyGuardedMultiHitSkillOnPetLocked(
 			}
 			if healAmt, healName, healVis, triggered := tryTriggerMagicDamageHeal(defender.player, nil, defender.buffs, &defender.hp, defender.maxHP); triggered {
 				tb.emitActionWithEffectsLocked(
-					out, defender.charID, battleActionClientInstant, 0, defender.charID, healVis, healName, healingBattleEffect(defender.charID, healAmt),
+					out, defender.charID, battleActionSkill, 0, defender.charID, healVis, healName, healingBattleEffect(defender.charID, healAmt),
 				)
 			}
 		}
@@ -2084,7 +2096,7 @@ func (tb *TeamBattle) applyEnemyGroupOrSingleSkillLocked(
 		}
 		if healAmt, healName, healVis, triggered := tryTriggerMagicDamageHeal(defender.player, nil, defender.buffs, &defender.hp, defender.maxHP); triggered {
 			tb.emitActionWithEffectsLocked(
-				out, defender.charID, battleActionClientInstant, 0, defender.charID, healVis, healName, healingBattleEffect(defender.charID, healAmt),
+				out, defender.charID, battleActionSkill, 0, defender.charID, healVis, healName, healingBattleEffect(defender.charID, healAmt),
 			)
 		}
 	}
@@ -3263,21 +3275,32 @@ func (tb *TeamBattle) handleAckTimeout(expectedRound int32) {
 	}
 	tb.stopAckTimerLocked()
 	tb.awaitingAck = false
+	actionCount := tb.roundActionCount
+	var missing []string
+	for _, af := range tb.activeFightersLocked() {
+		if !af.ackReceived {
+			missing = append(missing, fmt.Sprintf("%s(%d)", af.name, af.charID))
+			if !tb.pendingEnd {
+				af.needTurnReopen = true
+			}
+		}
+	}
 	if tb.pendingEnd {
 		finishedOutcome = tb.outcome
 		participants = tb.finishLocked(&out, finishedOutcome)
 		tb.mu.Unlock()
+		if len(missing) > 0 {
+			log.Printf("[Battle] 组队战动画确认超时(第%d回合, 动作数=%d, 结束阶段): %s", expectedRound, actionCount, strings.Join(missing, ", "))
+		}
 		flushBattleOutboundPackets(out)
 		tb.postFinishRewardAndCleanup(finishedOutcome, participants)
 		return
 	}
-	for _, af := range tb.activeFightersLocked() {
-		if !af.ackReceived {
-			af.needTurnReopen = true
-		}
-	}
 	tb.advanceRoundLocked(&out)
 	tb.mu.Unlock()
+	if len(missing) > 0 {
+		log.Printf("[Battle] 组队战动画确认超时(第%d回合, 动作数=%d): %s", expectedRound, actionCount, strings.Join(missing, ", "))
+	}
 	flushBattleOutboundPackets(out)
 }
 
