@@ -242,7 +242,8 @@ func (h *SceneHub[S]) GetSession(charID int32) (S, bool) {
 
 	entry, ok := h.entries[charID]
 	if !ok || entry.session.IsNil() {
-		var zero S; return zero, false
+		var zero S
+		return zero, false
 	}
 	return entry.session, true
 }

@@ -13,7 +13,6 @@ import (
 	"tw_wind/lib/ui"
 )
 
-
 const (
 	equipCraftDialogNone int8 = 0
 	equipCraftDialogMain int8 = 1

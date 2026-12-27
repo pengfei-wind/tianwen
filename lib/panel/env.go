@@ -1,8 +1,6 @@
 package panel
 
 import (
-	"sort"
-
 	"tw_wind/config"
 	"tw_wind/lib/npc"
 	"tw_wind/lib/player"
@@ -15,10 +13,7 @@ import (
 // Session 各业务 UI 面板依赖的在线会话接口
 type Session interface {
 	comparable
-	IsNil() bool
-	SessionPtrID() uintptr
-	SessionLock()
-	SessionUnlock()
+	social.OrderedLockable
 	IsClosed() bool
 	IsInWorld() bool
 	Player() *player.Player
@@ -92,32 +87,11 @@ type Env[S Session] struct {
 }
 
 func lockSessionsInOrderSlice[S Session](sessions []S) []S {
-	unique := make([]S, 0, len(sessions))
-	seen := make(map[uintptr]bool, len(sessions))
-	for _, s := range sessions {
-		if s.IsNil() {
-			continue
-		}
-		ptr := s.SessionPtrID()
-		if seen[ptr] {
-			continue
-		}
-		seen[ptr] = true
-		unique = append(unique, s)
-	}
-	sort.Slice(unique, func(i, j int) bool {
-		return unique[i].SessionPtrID() < unique[j].SessionPtrID()
-	})
-	for _, s := range unique {
-		s.SessionLock()
-	}
-	return unique
+	return social.LockSessionsInOrder(sessions)
 }
 
 func unlockSessionsInOrderSlice[S Session](locked []S) {
-	for i := len(locked) - 1; i >= 0; i-- {
-		locked[i].SessionUnlock()
-	}
+	social.UnlockSessionsInOrder(locked)
 }
 
 // NewEnv 创建面板运行时环境

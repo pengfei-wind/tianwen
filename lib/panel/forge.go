@@ -13,7 +13,6 @@ import (
 	"tw_wind/lib/ui"
 )
 
-
 const (
 	forgeDialogNone int8 = 0
 	forgeDialogMain int8 = 1

@@ -48,11 +48,11 @@ func (st *PanelState) Close() {
 
 // MasterPanelState 法宝大师菜单与升级、追加、洗炼、制造、兑换界面状态
 type MasterPanelState struct {
-	PageOpen             bool
-	ActiveForm           int32
-	PendingDialog        int8
-	NpcID                int32
-	TargetID             int64
+	PageOpen               bool
+	ActiveForm             int32
+	PendingDialog          int8
+	NpcID                  int32
+	TargetID               int64
 	CraftFabaoTemplateID   int32
 	ExchangeSandTier       int8
 	ChangeSourceID         int64

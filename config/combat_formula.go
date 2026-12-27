@@ -3,21 +3,39 @@ package config
 import (
 	"math"
 	"math/rand"
+	"sync"
 )
 
-var skillRandFloat = rand.Float64
+var (
+	skillRandMu    sync.RWMutex
+	skillRandFloat = rand.Float64
+)
 
 // SetSkillRandFloatForTest 替换技能随机源并返回恢复函数，供单元测试使用
 func SetSkillRandFloatForTest(fn func() float64) func() {
+	skillRandMu.Lock()
 	prev := skillRandFloat
 	if fn != nil {
 		skillRandFloat = fn
 	} else {
 		skillRandFloat = rand.Float64
 	}
+	skillRandMu.Unlock()
 	return func() {
+		skillRandMu.Lock()
 		skillRandFloat = prev
+		skillRandMu.Unlock()
 	}
+}
+
+func rollSkillRandFloat() float64 {
+	skillRandMu.RLock()
+	fn := skillRandFloat
+	skillRandMu.RUnlock()
+	if fn == nil {
+		return rand.Float64()
+	}
+	return fn()
 }
 
 // BattleStats 技能与战斗结算用的单位属性
@@ -337,12 +355,12 @@ func ResolveDamageHit(caster, target BattleStats, spec HitSpec) SkillHitResult {
 			}
 		}
 		if spec.Variance > 0 {
-			factor := 1.0 - spec.Variance + skillRandFloat()*(2*spec.Variance)
+			factor := 1.0 - spec.Variance + rollSkillRandFloat()*(2*spec.Variance)
 			raw *= factor
 		}
 		if spec.EffectType == EffectTypeHealHP {
 			effCrit := EffectiveCritRate(caster.CritRate, 0)
-			if spec.CanCrit && effCrit > 0 && skillRandFloat() < effCrit {
+			if spec.CanCrit && effCrit > 0 && rollSkillRandFloat() < effCrit {
 				res.IsCrit = true
 				critDmgBonus := caster.CritDamageBonus
 				if caster.MagicCritDamageBonus > 0 {
@@ -379,7 +397,7 @@ func ResolveDamageHit(caster, target BattleStats, spec HitSpec) SkillHitResult {
 		return res
 	}
 
-	if !caster.MustHit && target.DodgeRate > 0 && skillRandFloat() < target.DodgeRate {
+	if !caster.MustHit && target.DodgeRate > 0 && rollSkillRandFloat() < target.DodgeRate {
 		res.IsDodged = true
 		return res
 	}
@@ -419,7 +437,7 @@ func ResolveDamageHit(caster, target BattleStats, spec HitSpec) SkillHitResult {
 
 	varianceFactor := 1.0
 	if spec.Variance > 0 {
-		varianceFactor = 1.0 - spec.Variance + skillRandFloat()*(2*spec.Variance)
+		varianceFactor = 1.0 - spec.Variance + rollSkillRandFloat()*(2*spec.Variance)
 	}
 
 	evalNonCrit := func(pen, enhBonus, incomingDmgBonus float64) float64 {
@@ -481,7 +499,7 @@ func ResolveDamageHit(caster, target BattleStats, spec HitSpec) SkillHitResult {
 	raw := rawFull
 
 	effCrit := EffectiveCritRate(caster.CritRate, target.CritResist)
-	if spec.CanCrit && effCrit > 0 && skillRandFloat() < effCrit {
+	if spec.CanCrit && effCrit > 0 && rollSkillRandFloat() < effCrit {
 		res.IsCrit = true
 		critDmgBonus := caster.CritDamageBonus
 		if spec.EffectType == EffectTypeMagicalDamage && caster.MagicCritDamageBonus > 0 {

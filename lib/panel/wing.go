@@ -12,7 +12,6 @@ import (
 	"tw_wind/lib/ui"
 )
 
-
 const (
 	wingExpertDialogNone int8 = 0
 	wingExpertDialogMain int8 = 1

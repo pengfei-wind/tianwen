@@ -902,20 +902,24 @@ func (e *Env[S]) syncMembersTeamInfo(memberIDs ...int32) {
 
 func (e *Env[S]) teamSessionSnapshot(charID int32) (sess S, snap ScenePlayerSnapshot, hp, maxHP, mp, maxMP int32, gender int8, ok bool) {
 	if charID <= 0 {
-		var zero S; return zero, ScenePlayerSnapshot{}, 0, 0, 0, 0, 0, false
+		var zero S
+		return zero, ScenePlayerSnapshot{}, 0, 0, 0, 0, 0, false
 	}
 	sess, found := e.Scene.GetSession(charID)
 	if !found || sess.IsNil() || sess.IsClosed() {
-		var zero S; return zero, ScenePlayerSnapshot{}, 0, 0, 0, 0, 0, false
+		var zero S
+		return zero, ScenePlayerSnapshot{}, 0, 0, 0, 0, 0, false
 	}
 	sess.SessionLock()
 	defer sess.SessionUnlock()
 	if !sess.IsInWorld() || sess.Player() == nil {
-		var zero S; return zero, ScenePlayerSnapshot{}, 0, 0, 0, 0, 0, false
+		var zero S
+		return zero, ScenePlayerSnapshot{}, 0, 0, 0, 0, 0, false
 	}
 	snap, hasSnap := e.snapshotFromPlayer(sess)
 	if !hasSnap {
-		var zero S; return zero, ScenePlayerSnapshot{}, 0, 0, 0, 0, 0, false
+		var zero S
+		return zero, ScenePlayerSnapshot{}, 0, 0, 0, 0, 0, false
 	}
 	return sess, snap, sess.Player().HP, sess.Player().TotalStats.MaxHP, sess.Player().MP, sess.Player().TotalStats.MaxMP, sess.Player().Gender, true
 }

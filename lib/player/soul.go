@@ -25,14 +25,8 @@ const (
 	WuhunBatchUpgradeCount         = wuhun.BatchUpgradeCount
 )
 
-// WuhunUpgradeRollFunc 武魂强化随机钩子（默认 rand.Intn(100)），测试用
-var WuhunUpgradeRollFunc func() int
-
 // RollWuhunChance 返回一次武魂强化的 0~99 随机值
 func RollWuhunChance() int {
-	if WuhunUpgradeRollFunc != nil {
-		return WuhunUpgradeRollFunc()
-	}
 	return wuhun.RollChance()
 }
 
@@ -78,10 +72,6 @@ type WuhunUpgradeResult struct {
 
 // ToWuhunStatVector 将 CombatStats 转为武魂计算向量
 func ToWuhunStatVector(c CombatStats) wuhun.StatVector {
-	return toWuhunStatVector(c)
-}
-
-func toWuhunStatVector(c CombatStats) wuhun.StatVector {
 	return wuhun.StatVector{
 		MaxHP:         c.MaxHP,
 		MaxMP:         c.MaxMP,
@@ -151,7 +141,7 @@ func WuhunSlotEquipmentBonus(equip *Inventory, slot int, level int16) CombatStat
 	if item == nil {
 		return CombatStats{}
 	}
-	return fromWuhunStatVector(wuhun.SlotBonusFromStats(toWuhunStatVector(item.GetTotalStats()), level))
+	return fromWuhunStatVector(wuhun.SlotBonusFromStats(ToWuhunStatVector(item.GetTotalStats()), level))
 }
 
 // ComputeWuhunEquipmentBonus 汇总 13 个武魂槽位对穿戴装备的增幅属性
@@ -181,7 +171,7 @@ func ApplyWuhunSetBonus(stats *CombatStats, setTier int16) {
 	if stats == nil || setTier < WuhunSetStep {
 		return
 	}
-	v := toWuhunStatVector(*stats)
+	v := ToWuhunStatVector(*stats)
 	wuhun.ApplySetBonus(&v, setTier)
 	stats.PhysAtk = v.PhysAtk
 	stats.MagAtk = v.MagAtk

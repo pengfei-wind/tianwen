@@ -6,6 +6,7 @@ import (
 	"log"
 	"time"
 	tw_map "tw_wind/lib/map"
+	"tw_wind/lib/player"
 	"tw_wind/lib/protocol"
 	"tw_wind/lib/storage"
 	"tw_wind/lib/ui"
@@ -42,7 +43,7 @@ func (s *GameSession) handleSectDescription(pkt *protocol.Packet) {
 	}
 
 	sectID := int(sectIDVal)
-	desc := SectDescription(sectID)
+	desc := player.SectDescription(sectID)
 
 	resp := protocol.NewPacket(protocol.OpSectDescription)
 	resp.AddByte(1)
@@ -96,7 +97,7 @@ func (s *GameSession) handleTicketAuth(pkt *protocol.Packet) {
 
 	s.accountID = acc.AccountID
 	s.accountStatus = acc.Status
-	s.vipLevel = ClampVipLevel(acc.VipLevel)
+	s.vipLevel = player.ClampVipLevel(acc.VipLevel)
 	s.username = acc.Username
 	s.stage = StageRoleSelect
 
@@ -122,7 +123,7 @@ func (s *GameSession) sendCharacterList() {
 	hasMixedListSprites := false
 	var firstListSprite int32
 	for i, sm := range summaries {
-		sp := ResolveCharacterListSpriteID(sm.SpriteID)
+		sp := player.ResolveCharacterListSpriteID(sm.SpriteID)
 		if i == 0 {
 			firstListSprite = sp
 		} else if sp != firstListSprite {
@@ -135,11 +136,11 @@ func (s *GameSession) sendCharacterList() {
 	resp.AddByte(int8(len(summaries)))
 
 	for _, sm := range summaries {
-		listSpriteID := ResolveCharacterListSpriteID(sm.SpriteID)
-		appearance := defaultCharacterListAppearance(sm.SpriteID, sm.Gender)
+		listSpriteID := player.ResolveCharacterListSpriteID(sm.SpriteID)
+		appearance := player.DefaultCharacterListAppearance(sm.SpriteID, sm.Gender)
 		if rec, err := store.GetCharacter(sm.CharID); err == nil && rec != nil {
 			if loaded, loadErr := NewPlayerFromRecord(rec); loadErr == nil && loaded != nil {
-				appearance = resolvePlayerCharacterListAppearance(loaded)
+				appearance = player.ResolvePlayerCharacterListAppearance(loaded)
 			}
 		}
 		if hasMixedListSprites {
@@ -239,7 +240,7 @@ func (s *GameSession) handleCreateCharacter(pkt *protocol.Packet) {
 				gender = 1
 			}
 		}
-		avatarID = ResolveAvatarID(spriteID, gender)
+		avatarID = player.ResolveAvatarID(spriteID, gender)
 	} else {
 		// 默认蜀山人族剑侠
 		spriteID = 100411
@@ -356,73 +357,73 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 		return
 	}
 
-	player, err := NewPlayerFromRecord(rec)
+	p, err := NewPlayerFromRecord(rec)
 	if err != nil {
 		s.SendSystemNotice("加载角色属性失败。")
 		s.mu.Unlock()
 		return
 	}
-	if player.NeedsPersistenceFlush() {
-		if cleanedRec, recErr := player.ToRecord(); recErr == nil && cleanedRec != nil {
+	if p.NeedsPersistenceFlush() {
+		if cleanedRec, recErr := p.ToRecord(); recErr == nil && cleanedRec != nil {
 			if saveErr := store.SaveCharacter(cleanedRec); saveErr == nil {
-				player.Revision = cleanedRec.Revision
-				player.ClearPersistenceFlush()
+				p.Revision = cleanedRec.Revision
+				p.ClearPersistenceFlush()
 			}
 		}
 	}
 
-	vipLevel := ClampVipLevel(s.vipLevel)
+	vipLevel := player.ClampVipLevel(s.vipLevel)
 	if acc, accErr := store.GetAccountByID(s.accountID); accErr == nil && acc != nil {
-		vipLevel = ClampVipLevel(acc.VipLevel)
+		vipLevel = player.ClampVipLevel(acc.VipLevel)
 		s.vipLevel = vipLevel
 	}
-	player.VipLevel = vipLevel
-	player.AccrueOfflineMinutes(time.Now())
-	player.Username = s.username
-	player.Conn = s.conn
+	p.VipLevel = vipLevel
+	p.AccrueOfflineMinutes(time.Now())
+	p.Username = s.username
+	p.Conn = s.conn
 
-	targetMapID := player.MapID
+	targetMapID := p.MapID
 	if targetMapID <= 0 {
 		targetMapID = tw_map.ChanganMapID
 	}
 
-	alreadyInTeam := GlobalTeamHub.InTeam(player.CharID)
+	alreadyInTeam := GlobalTeamHub.InTeam(p.CharID)
 	rejoiningTeam := false
 	spawnedOnTeamMap := false
 	if alreadyInTeam {
-		teamID := GlobalTeamHub.TeamID(player.CharID)
-		leaderID := GlobalTeamHub.Leader(player.CharID)
+		teamID := GlobalTeamHub.TeamID(p.CharID)
+		leaderID := GlobalTeamHub.Leader(p.CharID)
 		if mapID, x, y, okSpawn := resolveTeamReconnectSpawn(teamID, leaderID); okSpawn {
 			targetMapID = mapID
-			player.MapID = mapID
-			player.X = x
-			player.Y = y
+			p.MapID = mapID
+			p.X = x
+			p.Y = y
 			spawnedOnTeamMap = true
 		}
-	} else if teamID, leaderID, canRejoin := GlobalTeamHub.PeekReconnectTarget(player.CharID, time.Now()); canRejoin {
+	} else if teamID, leaderID, canRejoin := GlobalTeamHub.PeekReconnectTarget(p.CharID, time.Now()); canRejoin {
 		rejoiningTeam = true
 		if mapID, x, y, okSpawn := resolveTeamReconnectSpawn(teamID, leaderID); okSpawn {
 			targetMapID = mapID
-			player.MapID = mapID
-			player.X = x
-			player.Y = y
+			p.MapID = mapID
+			p.X = x
+			p.Y = y
 			spawnedOnTeamMap = true
 		}
 	}
 
 	if !spawnedOnTeamMap && tw_map.IsTowerMapID(targetMapID) {
 		targetMapID = tw_map.ChanganMapID
-		player.MapID = tw_map.ChanganMapID
-		player.X = 24
-		player.Y = 21
+		p.MapID = tw_map.ChanganMapID
+		p.X = 24
+		p.Y = 21
 	}
 	scene, ok := GlobalMaps.GetMap(targetMapID)
 	if !ok {
 		scene, _ = GlobalMaps.GetMap(tw_map.ChanganMapID)
 	}
 
-	s.player = player
-	s.logCharID.Store(player.CharID)
+	s.player = p
+	s.logCharID.Store(p.CharID)
 	s.scene = scene
 	s.sceneReady = false
 	s.loginNoticeSent = false
@@ -436,49 +437,49 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 		s.reconnectLoadingUntil = time.Time{}
 	}
 	s.stage = StageInWorld
-	OnlinePlayers.RegisterSession(s.accountID, s, player)
+	OnlinePlayers.RegisterSession(s.accountID, s, p)
 
 	// 进图前清理历史装备强化等级并重算属性
-	if player.ClearAllEquipmentEnhancements() {
-		player.RecalculateStats()
+	if p.ClearAllEquipmentEnhancements() {
+		p.RecalculateStats()
 		_ = s.SavePlayer()
 	}
 
 	// 存档坐标若落入阻挡或界外，自动移至最近可通行点并写回存档
-	if scene != nil && (player.MapID != scene.MapID || scene.IsObstacle(player.X, player.Y)) {
-		oldX, oldY := player.X, player.Y
-		safeX, safeY := scene.FindNearestWalkable(player.X, player.Y)
-		player.MapID = scene.MapID
-		player.X = safeX
-		player.Y = safeY
+	if scene != nil && (p.MapID != scene.MapID || scene.IsObstacle(p.X, p.Y)) {
+		oldX, oldY := p.X, p.Y
+		safeX, safeY := scene.FindNearestWalkable(p.X, p.Y)
+		p.MapID = scene.MapID
+		p.X = safeX
+		p.Y = safeY
 		_ = s.SavePlayer()
 		log.Printf("[auth] 玩家 %s (ID:%d) 坐标 (%d,%d) 不可通行，校正至 (%d,%d)",
-			player.Name, player.CharID, oldX, oldY, safeX, safeY)
+			p.Name, p.CharID, oldX, oldY, safeX, safeY)
 	}
 
 	log.Printf("[auth] 玩家 %s (ID:%d) 进入场景 %s (MapID:%d, %d,%d)",
-		player.Name, player.CharID, scene.MapName, scene.MapID, player.X, player.Y)
+		p.Name, p.CharID, scene.MapName, scene.MapID, p.X, p.Y)
 
 	s.sendMapInfo(scene.MapID, scene.MapName)
 	_ = s.SendPacket(ui.DynamicMenuPacket("0_0_社交关系@排行榜", ""))
 	_ = s.SendPacket(ui.LineSyncPacket(0))
 	s.ensureCharacterSkills()
-	s.sendPlayerBaseData(player)
+	s.sendPlayerBaseData(p)
 	s.sendCharacterSkillList()
 	s.sendMapNPCs()
 	s.sendPlayerEquips()
 	s.syncShopBuybackOnce()
 	s.sendPlayerAppearance()
-	player.EnsureDefaultPet()
+	p.EnsureDefaultPet()
 	s.sendPlayerPets()
-	s.sendMovement(player.CharID, player.X, player.Y, scene.MapID)
+	s.sendMovement(p.CharID, p.X, p.Y, scene.MapID)
 
 	snap, hasSnap := s.snapshotFromPlayer()
 	if hasSnap {
 		GlobalSceneHub.RegisterOrUpdate(s, snap)
 	}
-	charIDForTeam := player.CharID
-	charNameForTeam := player.Name
+	charIDForTeam := p.CharID
+	charNameForTeam := p.Name
 	s.mu.Unlock()
 
 	if hasSnap {
@@ -542,11 +543,11 @@ func (s *GameSession) sendPlayerAppearance(extraClearClasses ...int8) {
 	charID := s.player.CharID
 
 	// 先发羽翼图层（未穿戴时下发恢复地面姿态包），再发防具与武器图层
-	wingEquipped, wingMainID, wingMirrorID, wingAccentID := resolvePlayerWingAppearance(s.player)
+	wingEquipped, wingMainID, wingMirrorID, wingAccentID := player.ResolvePlayerWingAppearance(s.player)
 	_ = s.SendPacket(newPlayerWingAppearancePacket(charID, wingEquipped, wingMainID, wingMirrorID, wingAccentID))
-	_ = s.SendPacket(newPlayerArmorAppearancePacket(charID, resolvePlayerArmorAppearance(s.player), wingEquipped))
+	_ = s.SendPacket(newPlayerArmorAppearancePacket(charID, player.ResolvePlayerArmorAppearance(s.player), wingEquipped))
 
-	weaponClass, weaponImageID, weaponEffectID := resolvePlayerWeaponAppearance(s.player)
+	weaponClass, weaponImageID, weaponEffectID := player.ResolvePlayerWeaponAppearance(s.player)
 	for _, pkt := range buildPlayerWeaponAppearancePackets(charID, s.player.SpriteID, weaponClass, weaponImageID, weaponEffectID, wingEquipped, extraClearClasses...) {
 		_ = s.SendPacket(pkt)
 	}

@@ -114,15 +114,15 @@ var nextGameSessionID uint64
 
 // GameSession 单个客户端 TCP 会话
 type GameSession struct {
-	id                uint64
-	conn              net.Conn
-	stage             SessionStage
-	accountID         int64
-	accountStatus     int8
-	vipLevel          int8
-	username          string
-	player            *Player
-	scene             *tw_map.MapScene
+	id                       uint64
+	conn                     net.Conn
+	stage                    SessionStage
+	accountID                int64
+	accountStatus            int8
+	vipLevel                 int8
+	username                 string
+	player                   *Player
+	scene                    *tw_map.MapScene
 	sceneReady               bool
 	loginNoticeSent          bool
 	loginBulletinSent        bool
@@ -131,20 +131,20 @@ type GameSession struct {
 	pendingTeamReconnectSync bool
 	reconnectLoadingUntil    time.Time
 	deferredSceneReadySync   bool
-	mu                sync.Mutex
-	writeMu           sync.Mutex
-	sendMu            sync.RWMutex
-	sendCh            chan []byte
-	sendClosed        bool
-	writeLoopWG       sync.WaitGroup
-	slowAborted       atomic.Bool
-	closed            atomic.Bool
-	skipSaveOnClose   atomic.Bool
-	logCharID         atomic.Int32
-	closeOnce         sync.Once
-	closeDone         chan struct{}
-	lastWorldChatAt   time.Time
-	mutedChatChannels map[int16]bool
+	mu                       sync.Mutex
+	writeMu                  sync.Mutex
+	sendMu                   sync.RWMutex
+	sendCh                   chan []byte
+	sendClosed               bool
+	writeLoopWG              sync.WaitGroup
+	slowAborted              atomic.Bool
+	closed                   atomic.Bool
+	skipSaveOnClose          atomic.Bool
+	logCharID                atomic.Int32
+	closeOnce                sync.Once
+	closeDone                chan struct{}
+	lastWorldChatAt          time.Time
+	mutedChatChannels        map[int16]bool
 
 	sessionPanels
 

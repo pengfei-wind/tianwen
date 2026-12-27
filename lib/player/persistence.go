@@ -238,7 +238,7 @@ func NewPlayerFromRecord(rec *storage.CharacterRecord) (*Player, error) {
 				continue
 			}
 			it.SyncMetaFromTemplate()
-			normalizeItemLegacyGems(it)
+			NormalizeItemLegacyGems(it)
 			if !it.CanAppraise() {
 				it.IsIdentified = false
 				it.Qualifications = nil
@@ -272,7 +272,7 @@ func NewPlayerFromRecord(rec *storage.CharacterRecord) (*Player, error) {
 					it.Qualifications = nil
 				}
 			}
-			normalizeItemLegacyGems(it)
+			NormalizeItemLegacyGems(it)
 		}
 		p.Bag.mu.RUnlock()
 	}
@@ -285,7 +285,7 @@ func NewPlayerFromRecord(rec *storage.CharacterRecord) (*Player, error) {
 			if it.Type == ItemTypeEquip {
 				it.SyncMetaFromTemplate()
 			}
-			normalizeItemLegacyGems(it)
+			NormalizeItemLegacyGems(it)
 		}
 		p.Storage.mu.RUnlock()
 	}
@@ -295,13 +295,13 @@ func NewPlayerFromRecord(rec *storage.CharacterRecord) (*Player, error) {
 			if it == nil {
 				continue
 			}
-			normalizeItemLegacyGems(it)
+			NormalizeItemLegacyGems(it)
 			if matTpl, ok := config.GetMaterialTemplate(it.TemplateID); ok && matTpl != nil {
 				if it.Name == "" {
 					it.Name = matTpl.Name
 				}
 				if it.MaxStack <= 0 {
-					it.MaxStack = defaultSynthMaxStack
+					it.MaxStack = DefaultSynthMaxStack
 				}
 			}
 		}
@@ -317,7 +317,7 @@ func NewPlayerFromRecord(rec *storage.CharacterRecord) (*Player, error) {
 			if entry.Item.Type == ItemTypeEquip {
 				entry.Item.SyncMetaFromTemplate()
 			}
-			normalizeItemLegacyGems(entry.Item)
+			NormalizeItemLegacyGems(entry.Item)
 			valid = append(valid, entry)
 		}
 		if len(valid) > MaxShopBuybackItems {
@@ -361,7 +361,7 @@ func NewPlayerFromRecord(rec *storage.CharacterRecord) (*Player, error) {
 				continue
 			}
 			it.SyncMetaFromTemplate()
-			normalizeItemLegacyGems(it)
+			NormalizeItemLegacyGems(it)
 		}
 		if p.EnforceFabaoSameKindLimit() > 0 {
 			p.needsPersistenceFlush = true

@@ -353,15 +353,15 @@ type Player struct {
 	Fabao        *FabaoSystem `json:"fabao,omitempty"`
 	Wing         *Wing
 
-	Wealth          Wealth
-	Skills          SkillBook
-	LifeSkills      map[int32]int16
-	Cultivations    CultivationLevel
-	PetCultivations CultivationLevel
-	Quests          map[string]*PlayerQuest
-	AutoHeal        AutoHealConfig
-	AutoBattle      bool
-	Config          ClientGameConfig
+	Wealth           Wealth
+	Skills           SkillBook
+	LifeSkills       map[int32]int16
+	Cultivations     CultivationLevel
+	PetCultivations  CultivationLevel
+	Quests           map[string]*PlayerQuest
+	AutoHeal         AutoHealConfig
+	AutoBattle       bool
+	Config           ClientGameConfig
 	PK               PKSystem
 	Team             TeamInfo
 	Social           SocialInfo
@@ -1635,7 +1635,7 @@ func (p *Player) AddPetByModel(modelID int32) *Pet {
 		}
 	}
 	petID := pet.NextUnitID(p.CharID, used)
-	active := p.activePetLocked() == nil
+	active := p.ActivePetLocked() == nil
 	created := NewPetByModel(p.CharID, petID, modelID, active, p.Mohun)
 	p.Pets = append(p.Pets, created)
 	p.recalculatePetsLocked()
@@ -1668,7 +1668,8 @@ func (p *Pet) RecalculateStats(ms *MohunSystem) {
 	p.HP, p.MP = pet.ResolveHPMP(oldMaxHP, p.HP, oldMaxMP, p.MP, p.MaxHP, p.MaxMP, wasFullHP, wasFullMP)
 }
 
-func (p *Pet) toInfo(ownerCharID int32) pet.Info {
+// ToInfo 转换宠物基础信息用于协议下发
+func (p *Pet) ToInfo(ownerCharID int32) pet.Info {
 	if p == nil {
 		return pet.Info{OwnerID: ownerCharID}
 	}
@@ -1691,10 +1692,11 @@ func (p *Pet) toInfo(ownerCharID int32) pet.Info {
 	}
 }
 
-func (p *Pet) toAttrSummary(ownerCharID int32) pet.AttrSummary {
+// ToAttrSummary 转换宠物属性面板摘要用于协议下发
+func (p *Pet) ToAttrSummary(ownerCharID int32) pet.AttrSummary {
 	st := p.TotalStats
 	return pet.AttrSummary{
-		Info:         p.toInfo(ownerCharID),
+		Info:         p.ToInfo(ownerCharID),
 		PhysAtk:      st.PhysAtk,
 		MagAtk:       st.MagAtk,
 		PhysDef:      st.PhysDef,
@@ -1724,7 +1726,7 @@ func (p *Player) EnsureDefaultPet() *Pet {
 		return created
 	}
 	p.recalculatePetsLocked()
-	return p.activePetLocked()
+	return p.ActivePetLocked()
 }
 
 // ActivePet 返回角色当前处于出战状态的宠物
@@ -1734,10 +1736,11 @@ func (p *Player) ActivePet() *Pet {
 	}
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	return p.activePetLocked()
+	return p.ActivePetLocked()
 }
 
-func (p *Player) activePetLocked() *Pet {
+// ActivePetLocked 在已持锁上下文中获取当前出战宠物
+func (p *Player) ActivePetLocked() *Pet {
 	for _, entry := range p.Pets {
 		if entry != nil && entry.Active {
 			return entry
@@ -1832,7 +1835,7 @@ func (p *Player) RestoreActivePetVitalsAfterBattle(battleHP, battleMP int32, ful
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	entry := p.activePetLocked()
+	entry := p.ActivePetLocked()
 	if entry == nil {
 		return
 	}
@@ -1989,7 +1992,8 @@ func ResolveWeaponEffectAppearance(sectCode int8, quality int8) int32 {
 	return 125000000 + int32(sectCode)*1000000
 }
 
-func defaultSpriteWeaponClass(spriteID int32) int8 {
+// DefaultSpriteWeaponClass 根据模型 ID 推导默认武器类别
+func DefaultSpriteWeaponClass(spriteID int32) int8 {
 	cls := int8((spriteID % 100000) / 100)
 	if cls < SectWushuang || cls > SectTianxuan {
 		return SectShushan
@@ -2005,7 +2009,8 @@ func weaponClassFromTemplateTail(templateID int32) int8 {
 	return int8(tail/10) + 1
 }
 
-func resolveWeaponVisualByItem(item *Item, fallbackSect int8) (weaponClass int8, imageID int32, effectID int32) {
+// ResolveWeaponVisualByItem 根据武器物品解析武器类别、外观与光效
+func ResolveWeaponVisualByItem(item *Item, fallbackSect int8) (weaponClass int8, imageID int32, effectID int32) {
 	if item == nil {
 		return 0, 0, 0
 	}
@@ -2033,14 +2038,15 @@ func resolveWeaponVisualByItem(item *Item, fallbackSect int8) (weaponClass int8,
 	return weaponClass, imageID, effectID
 }
 
-func resolvePlayerWeaponAppearance(p *Player) (weaponClass int8, imageID int32, effectID int32) {
+// ResolvePlayerWeaponAppearance 解析玩家主手武器外观
+func ResolvePlayerWeaponAppearance(p *Player) (weaponClass int8, imageID int32, effectID int32) {
 	if p == nil || p.Equipment == nil {
 		return 0, 0, 0
 	}
 	p.Equipment.mu.RLock()
 	weapon := p.Equipment.Slots[int16(EquipSlotWeapon)]
 	if weapon != nil {
-		weaponClass, imageID, effectID = resolveWeaponVisualByItem(weapon, p.SectCode)
+		weaponClass, imageID, effectID = ResolveWeaponVisualByItem(weapon, p.SectCode)
 	}
 	p.Equipment.mu.RUnlock()
 	return weaponClass, imageID, effectID
@@ -2153,7 +2159,8 @@ func isFemaleAppearance(spriteID int32, gender int8) bool {
 	return gender == 0
 }
 
-func isVisualEquipSlot(slot EquipSlot) bool {
+// IsVisualEquipSlot 判断装备槽位是否影响地图外显
+func IsVisualEquipSlot(slot EquipSlot) bool {
 	if slot == EquipSlotWeapon || slot == EquipSlotWing {
 		return true
 	}
@@ -2205,7 +2212,8 @@ func resolveEquipmentRequiredLevel(item *Item) int16 {
 	return reqLevel
 }
 
-func resolvePlayerArmorAppearance(p *Player) PlayerArmorAppearance {
+// ResolvePlayerArmorAppearance 解析玩家防具外观
+func ResolvePlayerArmorAppearance(p *Player) PlayerArmorAppearance {
 	if p == nil || p.Equipment == nil {
 		return PlayerArmorAppearance{}
 	}
@@ -2247,17 +2255,18 @@ type CharacterListAppearance struct {
 	WingAccentID   int32
 }
 
-func resolvePlayerCharacterListAppearance(p *Player) CharacterListAppearance {
+// ResolvePlayerCharacterListAppearance 供跨包选角列表解析角色外观
+func ResolvePlayerCharacterListAppearance(p *Player) CharacterListAppearance {
 	if p == nil {
 		return CharacterListAppearance{}
 	}
-	_, weaponImageID, weaponEffectID := resolvePlayerWeaponAppearance(p)
+	_, weaponImageID, weaponEffectID := ResolvePlayerWeaponAppearance(p)
 	wingEquipped, wingMainID, wingMirrorID, wingAccentID := resolvePlayerWingAppearance(p)
 	if !wingEquipped {
 		wingMainID, wingMirrorID, wingAccentID = 0, 0, 0
 	}
 	return CharacterListAppearance{
-		Armor:          resolvePlayerArmorAppearance(p),
+		Armor:          ResolvePlayerArmorAppearance(p),
 		WeaponImageID:  weaponImageID,
 		WeaponEffectID: weaponEffectID,
 		WingMainID:     wingMainID,
@@ -2266,7 +2275,8 @@ func resolvePlayerCharacterListAppearance(p *Player) CharacterListAppearance {
 	}
 }
 
-func defaultCharacterListAppearance(spriteID int32, gender int8) CharacterListAppearance {
+// DefaultCharacterListAppearance 供跨包选角列表构建默认外观
+func DefaultCharacterListAppearance(spriteID int32, gender int8) CharacterListAppearance {
 	return CharacterListAppearance{
 		Armor: PlayerArmorAppearance{
 			ArmorID:  ResolveArmorAppearance(EquipSlotArmor, spriteID, gender, false, 0),
@@ -2278,8 +2288,8 @@ func defaultCharacterListAppearance(spriteID int32, gender int8) CharacterListAp
 	}
 }
 
-// resolveBattleSpriteID 按当前手持武器类别（未持武时按门派）切换骨骼百位，匹配八大门派普攻与施法动画
-func resolveBattleSpriteID(spriteID int32, weaponClass, sectCode int8) int32 {
+// ResolveBattleSpriteID 按当前手持武器类别（未持武时按门派）切换骨骼百位，匹配八大门派普攻与施法动画
+func ResolveBattleSpriteID(spriteID int32, weaponClass, sectCode int8) int32 {
 	if spriteID < 100000 || spriteID >= 300000 {
 		return spriteID
 	}

@@ -28,9 +28,9 @@ type MaintenanceConfig struct {
 
 // FubenResetConfig 副本手动重置基准时间配置
 type FubenResetConfig struct {
-	ResetAt            int64 `json:"reset_at"`
-	EffectiveBoundary  int64 `json:"effective_boundary"`
-	UpdatedAt          int64 `json:"updated_at"`
+	ResetAt           int64 `json:"reset_at"`
+	EffectiveBoundary int64 `json:"effective_boundary"`
+	UpdatedAt         int64 `json:"updated_at"`
 }
 
 // ItemPurgeFilter 全服清理物品条件别名

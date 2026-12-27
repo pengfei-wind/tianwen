@@ -132,7 +132,7 @@ func (e *Env[S]) broadcastWorldChat(s S, senderID int32, senderName string, send
 	s.SetLastWorldChatAt(now)
 	s.SessionUnlock()
 
-	e.deliverBroadcastChat(s, 
+	e.deliverBroadcastChat(s,
 		chatChannelWorld,
 		senderID,
 		senderName,
@@ -148,7 +148,7 @@ func (e *Env[S]) broadcastWorldChat(s S, senderID int32, senderName string, send
 
 // broadcastGeneralChat 发送同图综合频道消息
 func (e *Env[S]) broadcastGeneralChat(s S, senderID int32, senderName string, senderVip int8, mapID int32, targetName, message string) {
-	e.deliverBroadcastChat(s, 
+	e.deliverBroadcastChat(s,
 		chatChannelGeneral,
 		senderID,
 		senderName,
@@ -169,7 +169,7 @@ func (e *Env[S]) broadcastTeamChat(s S, senderID int32, senderName string, sende
 		return
 	}
 
-	e.deliverBroadcastChat(s, 
+	e.deliverBroadcastChat(s,
 		chatChannelTeam,
 		senderID,
 		senderName,

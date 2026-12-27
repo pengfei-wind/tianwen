@@ -214,7 +214,8 @@ const (
 	BagTabTemp     int8 = 8
 )
 
-func (p *Player) expectedMaterialBagCapacity() int16 {
+// ExpectedMaterialBagCapacity 返回角色当前扩容次数对应的材料背包容量
+func (p *Player) ExpectedMaterialBagCapacity() int16 {
 	if p == nil {
 		return DefaultMaterialCapacity
 	}
@@ -232,7 +233,7 @@ func (p *Player) EnsureMaterialBag() *Inventory {
 	if p == nil {
 		return nil
 	}
-	expectedCap := p.expectedMaterialBagCapacity()
+	expectedCap := p.ExpectedMaterialBagCapacity()
 	if p.MaterialBag == nil {
 		p.MaterialBag = NewInventory("材料背包", expectedCap)
 		return p.MaterialBag
@@ -363,7 +364,7 @@ func CloneItem(src *Item, newInstanceID int64, count int32) *Item {
 	if count > 0 {
 		dup.Count = count
 	}
-	dup.MaxStack = effectiveMaxStack(src)
+	dup.MaxStack = EffectiveMaxStack(src)
 
 	if len(src.Qualifications) > 0 {
 		dup.Qualifications = make([]config.QualificationEntry, len(src.Qualifications))
@@ -444,7 +445,7 @@ func (p *Player) SplitBagItem(instanceID int64, splitCount int32, targetGridSlot
 				inv = matBag
 				srcSlot = slot
 				gridOffset = MaterialBagGridSlotOffset
-				defaultCap = p.expectedMaterialBagCapacity()
+				defaultCap = p.ExpectedMaterialBagCapacity()
 				bagName = "材料背包"
 				isMatBag = true
 			}
@@ -476,7 +477,7 @@ func (p *Player) SplitBagItem(instanceID int64, splitCount int32, targetGridSlot
 		}
 	}
 
-	if !isStackableItem(srcItem) {
+	if !IsStackableItem(srcItem) {
 		return SplitBagItemResult{}, fmt.Errorf("该物品不可拆分")
 	}
 	if srcItem.Count <= 1 {
@@ -510,7 +511,7 @@ func (p *Player) SplitBagItem(instanceID int64, splitCount int32, targetGridSlot
 		}
 	}
 
-	maxStack := effectiveMaxStack(srcItem)
+	maxStack := EffectiveMaxStack(srcItem)
 	srcItem.MaxStack = maxStack
 	srcItem.Count -= splitCount
 	newItem := cloneItemForSplit(srcItem, NextItemInstanceID(), splitCount)
@@ -589,7 +590,7 @@ func buildInventoryItemSortKey(item *Item) inventoryItemSortKey {
 	if item == nil {
 		return inventoryItemSortKey{category: 999}
 	}
-	normID := normalizeStackTemplateID(item.TemplateID)
+	normID := NormalizeStackTemplateID(item.TemplateID)
 	cnt := item.Count
 	if cnt <= 0 {
 		cnt = 1
@@ -675,11 +676,11 @@ func buildInventoryItemSortKey(item *Item) inventoryItemSortKey {
 		return key
 	}
 
-	if isEquipmentItem(item) {
+	if IsEquipmentItem(item) {
 		key.category = 6
 		key.subGroup = int(item.Slot)
 		key.tier = int32(item.RequiredLevel)
-		key.subTier = int32(effectiveEquipQuality(item))*10000 + int32(item.EnhanceLevel)*100 + int32(item.AppendLevel)
+		key.subTier = int32(EffectiveEquipQuality(item))*10000 + int32(item.EnhanceLevel)*100 + int32(item.AppendLevel)
 		return key
 	}
 
@@ -724,7 +725,8 @@ type OrganizeInventoryResult struct {
 	RemovedIDs []int64
 }
 
-func isStackableItem(item *Item) bool {
+// IsStackableItem 判断物品是否允许堆叠
+func IsStackableItem(item *Item) bool {
 	if item == nil {
 		return false
 	}
@@ -737,9 +739,10 @@ func isStackableItem(item *Item) bool {
 	return item.MaxStack != 1
 }
 
-func effectiveMaxStack(item *Item) int32 {
-	if item == nil || item.MaxStack <= 0 || item.MaxStack > defaultSynthMaxStack {
-		return defaultSynthMaxStack
+// EffectiveMaxStack 返回物品有效单格最大堆叠数
+func EffectiveMaxStack(item *Item) int32 {
+	if item == nil || item.MaxStack <= 0 || item.MaxStack > DefaultSynthMaxStack {
+		return DefaultSynthMaxStack
 	}
 	return item.MaxStack
 }
@@ -765,7 +768,7 @@ func (p *Player) MoveOrMergeBagItem(fromSlot, toSlot int16, id1, id2 int64) Move
 		isMatBag = true
 		inv = p.EnsureMaterialBag()
 		gridOffset = MaterialBagGridSlotOffset
-		defaultCap = p.expectedMaterialBagCapacity()
+		defaultCap = p.ExpectedMaterialBagCapacity()
 	} else {
 		inv = p.Bag
 		defaultCap = DefaultBagCapacity
@@ -826,10 +829,10 @@ func (p *Player) MoveOrMergeBagItem(fromSlot, toSlot int16, id1, id2 int64) Move
 	}
 
 	// 同模板且同绑定的可堆叠物品拖放到一起时优先合并堆叠
-	if item2 != nil && isStackableItem(item1) && isStackableItem(item2) &&
+	if item2 != nil && IsStackableItem(item1) && IsStackableItem(item2) &&
 		item1.IsBind == item2.IsBind &&
-		normalizeStackTemplateID(item1.TemplateID) == normalizeStackTemplateID(item2.TemplateID) {
-		maxStack := effectiveMaxStack(item2)
+		NormalizeStackTemplateID(item1.TemplateID) == NormalizeStackTemplateID(item2.TemplateID) {
+		maxStack := EffectiveMaxStack(item2)
 		if item1.Count <= 0 {
 			item1.Count = 1
 		}
@@ -920,7 +923,7 @@ func organizeInventoryToEndWithMerge(inv *Inventory, defaultCap int16, gridOffse
 
 	for _, slot := range slots {
 		it := inv.Slots[slot]
-		if !isStackableItem(it) {
+		if !IsStackableItem(it) {
 			ordered = append(ordered, orderEntry{single: it})
 			continue
 		}
@@ -928,14 +931,14 @@ func organizeInventoryToEndWithMerge(inv *Inventory, defaultCap int16, gridOffse
 			it.Count = 1
 		}
 		key := stackMergeKey{
-			normTemplateID: normalizeStackTemplateID(it.TemplateID),
+			normTemplateID: NormalizeStackTemplateID(it.TemplateID),
 			isBind:         it.IsBind,
 		}
 		grp, exists := groups[key]
 		if !exists {
 			grp = &stackGroup{
 				key:      key,
-				maxStack: effectiveMaxStack(it),
+				maxStack: EffectiveMaxStack(it),
 				items:    []*Item{it},
 			}
 			groups[key] = grp
@@ -963,7 +966,7 @@ func organizeInventoryToEndWithMerge(inv *Inventory, defaultCap int16, gridOffse
 		}
 		maxStack := grp.maxStack
 		if maxStack <= 0 {
-			maxStack = defaultSynthMaxStack
+			maxStack = DefaultSynthMaxStack
 		}
 
 		sort.Slice(grp.items, func(i, j int) bool {
@@ -1040,7 +1043,7 @@ func (p *Player) OrganizeBagTabWithResult(tabType int8) OrganizeInventoryResult 
 	}
 	if tabType == BagTabMaterial {
 		matBag := p.EnsureMaterialBag()
-		return organizeInventoryToEndWithMerge(matBag, p.expectedMaterialBagCapacity(), MaterialBagGridSlotOffset)
+		return organizeInventoryToEndWithMerge(matBag, p.ExpectedMaterialBagCapacity(), MaterialBagGridSlotOffset)
 	}
 	return organizeInventoryToEndWithMerge(p.Bag, DefaultBagCapacity, 0)
 }
@@ -1265,7 +1268,7 @@ func (p *Player) CheckBagCapacityForPurchase(prototypeID int32, isGear bool, qua
 	defaultCap := DefaultBagCapacity
 	if !isGear && config.IsMaterialTemplateID(prototypeID) {
 		inv = p.EnsureMaterialBag()
-		defaultCap = p.expectedMaterialBagCapacity()
+		defaultCap = p.ExpectedMaterialBagCapacity()
 	}
 	if inv == nil {
 		return false, 0, 0, 0
@@ -1333,7 +1336,7 @@ func (p *Player) AddMaterialStack(templateID int32, name string, count int32, bi
 		return nil, fmt.Errorf("材料背包尚未就绪")
 	}
 	matBag := p.EnsureMaterialBag()
-	return addStackWithBind(matBag, p.expectedMaterialBagCapacity(), MaterialBagGridSlotOffset, "材料背包", templateID, name, count, bind)
+	return addStackWithBind(matBag, p.ExpectedMaterialBagCapacity(), MaterialBagGridSlotOffset, "材料背包", templateID, name, count, bind)
 }
 
 // AddBagStackWithBind 按绑定状态向随身背包堆叠写入物品
@@ -1387,7 +1390,7 @@ func (p *Player) CountSynthMaterials(templateID int32, isMaterialBag bool, bind 
 		return 0
 	}
 
-	normID := normalizeStackTemplateID(templateID)
+	normID := NormalizeStackTemplateID(templateID)
 	inv.mu.RLock()
 	defer inv.mu.RUnlock()
 
@@ -1399,7 +1402,7 @@ func (p *Player) CountSynthMaterials(templateID int32, isMaterialBag bool, bind 
 		if it.IsBind != bind {
 			continue
 		}
-		if normalizeStackTemplateID(it.TemplateID) == normID {
+		if NormalizeStackTemplateID(it.TemplateID) == normID {
 			total += int64(it.Count)
 		}
 	}
@@ -1423,7 +1426,7 @@ func (p *Player) CanFitSynthOutput(templateID int32, isMaterialBag bool, count i
 	)
 	if isMaterialBag {
 		inv = p.EnsureMaterialBag()
-		defaultCap = p.expectedMaterialBagCapacity()
+		defaultCap = p.ExpectedMaterialBagCapacity()
 	} else {
 		inv = p.Bag
 		defaultCap = DefaultBagCapacity
@@ -1432,7 +1435,7 @@ func (p *Player) CanFitSynthOutput(templateID int32, isMaterialBag bool, count i
 		return false
 	}
 
-	normID := normalizeStackTemplateID(templateID)
+	normID := NormalizeStackTemplateID(templateID)
 	inv.mu.RLock()
 	defer inv.mu.RUnlock()
 
@@ -1444,18 +1447,18 @@ func (p *Player) CanFitSynthOutput(templateID int32, isMaterialBag bool, count i
 	for slot := int16(1); slot <= capacity; slot++ {
 		it, exists := inv.Slots[slot]
 		if !exists || it == nil {
-			freeRoom += int64(defaultSynthMaxStack)
+			freeRoom += int64(DefaultSynthMaxStack)
 			continue
 		}
 		if it.Type == ItemTypeEquip || it.Slot != EquipSlotNone || it.IsBind != bind {
 			continue
 		}
-		if normalizeStackTemplateID(it.TemplateID) != normID {
+		if NormalizeStackTemplateID(it.TemplateID) != normID {
 			continue
 		}
 		maxStack := it.MaxStack
 		if maxStack <= 0 {
-			maxStack = defaultSynthMaxStack
+			maxStack = DefaultSynthMaxStack
 		}
 		if it.Count < maxStack {
 			freeRoom += int64(maxStack - it.Count)
@@ -1490,7 +1493,7 @@ func (p *Player) ConsumeSynthMaterials(primaryInstanceID int64, templateID int32
 		return nil, nil, fmt.Errorf("%s尚未就绪", bagName)
 	}
 
-	normID := normalizeStackTemplateID(templateID)
+	normID := NormalizeStackTemplateID(templateID)
 	inv.mu.Lock()
 	defer inv.mu.Unlock()
 
@@ -1509,7 +1512,7 @@ func (p *Player) ConsumeSynthMaterials(primaryInstanceID int64, templateID int32
 		if it.IsBind != bind {
 			continue
 		}
-		if normalizeStackTemplateID(it.TemplateID) != normID {
+		if NormalizeStackTemplateID(it.TemplateID) != normID {
 			continue
 		}
 		totalAvailable += int64(it.Count)
@@ -1674,8 +1677,8 @@ func (p *Player) AddBagConsumable(prototypeID int32, name string, count int32, d
 	return nil
 }
 
-// resolveConsumableRestore 返回消耗品单次恢复的气血与法力
-func resolveConsumableRestore(item *Item) (hpGain, mpGain int32) {
+// ResolveConsumableRestore 返回消耗品单次恢复的气血与法力
+func ResolveConsumableRestore(item *Item) (hpGain, mpGain int32) {
 	if item == nil {
 		return 0, 0
 	}
@@ -1812,9 +1815,10 @@ type ConsumableSlotSync struct {
 	GridSlot int16
 }
 
-const defaultSynthMaxStack int32 = 99
+const DefaultSynthMaxStack int32 = 99
 
-func normalizeStackTemplateID(templateID int32) int32 {
+// NormalizeStackTemplateID 返回用于堆叠判定的归一化模板 ID
+func NormalizeStackTemplateID(templateID int32) int32 {
 	return config.NormalizeItemTemplateID(templateID)
 }
 
@@ -1845,7 +1849,7 @@ func addStackWithBind(inv *Inventory, defaultCap int16, gridOffset int16, bagNam
 		return nil, fmt.Errorf("%s尚未就绪", bagName)
 	}
 
-	normID := normalizeStackTemplateID(templateID)
+	normID := NormalizeStackTemplateID(templateID)
 	resolvedName := resolveSynthStackName(normID, name)
 
 	inv.mu.Lock()
@@ -1871,18 +1875,18 @@ func addStackWithBind(inv *Inventory, defaultCap int16, gridOffset int16, bagNam
 		it, exists := inv.Slots[slot]
 		if !exists || it == nil {
 			emptySlots = append(emptySlots, slot)
-			freeRoom += int64(defaultSynthMaxStack)
+			freeRoom += int64(DefaultSynthMaxStack)
 			continue
 		}
 		if it.Type == ItemTypeEquip || it.Slot != EquipSlotNone || it.IsBind != bind {
 			continue
 		}
-		if normalizeStackTemplateID(it.TemplateID) != normID {
+		if NormalizeStackTemplateID(it.TemplateID) != normID {
 			continue
 		}
 		maxStack := it.MaxStack
 		if maxStack <= 0 {
-			maxStack = defaultSynthMaxStack
+			maxStack = DefaultSynthMaxStack
 		}
 		if it.Count < maxStack {
 			partialSlots = append(partialSlots, partialEntry{slot: slot, item: it})
@@ -1908,7 +1912,7 @@ func addStackWithBind(inv *Inventory, defaultCap int16, gridOffset int16, bagNam
 		}
 		maxStack := it.MaxStack
 		if maxStack <= 0 {
-			maxStack = defaultSynthMaxStack
+			maxStack = DefaultSynthMaxStack
 			it.MaxStack = maxStack
 		}
 		add := maxStack - it.Count
@@ -1933,8 +1937,8 @@ func addStackWithBind(inv *Inventory, defaultCap int16, gridOffset int16, bagNam
 			break
 		}
 		stackCnt := remain
-		if stackCnt > defaultSynthMaxStack {
-			stackCnt = defaultSynthMaxStack
+		if stackCnt > DefaultSynthMaxStack {
+			stackCnt = DefaultSynthMaxStack
 		}
 		item := &Item{
 			InstanceID: NextItemInstanceID(),
@@ -1943,7 +1947,7 @@ func addStackWithBind(inv *Inventory, defaultCap int16, gridOffset int16, bagNam
 			Type:       itemType,
 			Slot:       EquipSlotNone,
 			Count:      stackCnt,
-			MaxStack:   defaultSynthMaxStack,
+			MaxStack:   DefaultSynthMaxStack,
 			IsBind:     bind,
 		}
 		inv.Slots[slot] = item
@@ -2050,7 +2054,7 @@ func (p *Player) ApplyPostBattleAutoRestore() PostBattleAutoRestoreResult {
 		res.MPExhausted = p.AutoHeal.AutoMPPool <= 0
 	}
 
-	if activePet := p.activePetLocked(); activePet != nil {
+	if activePet := p.ActivePetLocked(); activePet != nil {
 		if p.AutoHeal.AutoHPPool > 0 && activePet.MaxHP > activePet.HP {
 			restored := consumeAutoRestorePool(activePet.HP, activePet.MaxHP, &p.AutoHeal.AutoHPPool, &p.AutoHeal.AutoHPUsed, hasShenNong)
 			activePet.HP += restored
@@ -2232,7 +2236,7 @@ func (p *Player) UseBagConsumableCount(instanceID int64, count int32) (Consumabl
 		return res, fmt.Errorf("【%s】暂不支持批量使用", targetItem.Name)
 	}
 	if spec, ok := config.GetPotionSpec(targetItem.TemplateID); ok && spec != nil && (spec.AutoHPPool > 0 || spec.AutoMPPool > 0) {
-		activePet := p.activePetLocked()
+		activePet := p.ActivePetLocked()
 		if spec.AutoHPPool > 0 {
 			if p.AutoHeal.AutoHPPool <= 0 {
 				p.AutoHeal.AutoHPUsed = 0
@@ -2292,7 +2296,7 @@ func (p *Player) UseBagConsumableCount(instanceID int64, count int32) (Consumabl
 	if spec, ok := config.GetPotionSpec(targetItem.TemplateID); ok && spec != nil && spec.IsRevive {
 		return res, fmt.Errorf("【%s】仅可在战斗中对倒地目标使用", targetItem.Name)
 	}
-	hpGain, mpGain := resolveConsumableRestore(targetItem)
+	hpGain, mpGain := ResolveConsumableRestore(targetItem)
 	if hpGain <= 0 && mpGain <= 0 {
 		return res, fmt.Errorf("【%s】无法直接使用", targetItem.Name)
 	}

@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	_ "embed"
 	"encoding/csv"
 	"fmt"
 	"log"
@@ -13,6 +14,9 @@ import (
 	"sync"
 	"time"
 )
+
+//go:embed skills.csv
+var embeddedSkillsCSV []byte
 
 // SkillScope 技能作用阵营
 type SkillScope int
@@ -202,26 +206,29 @@ type SkillLogic struct {
 	MinHPRate               float64 // 施放所需最低当前生命值比例，低于该比例时置灰不可用并回退普攻
 	RestAfterCastTurns      int     // 施放后自身进入休息状态的回合数
 	CooldownTurns           int     // 冷却回合数，0 为无冷却
-	AutoCastWithoutTarget   bool // 免选目标直接施放
-	TargetKindOverride      int8 // 覆盖客户端目标交互模式 Kind
+	AutoCastWithoutTarget   bool    // 免选目标直接施放
+	TargetKindOverride      int8    // 覆盖客户端目标交互模式 Kind
 	Element                 string
 	Formula                 SkillFormula
-	HitRates                []float64 // 多段连击每段攻击系数，如双龙之箭为 [0.60, 0.45]
-	HitBaseAmounts          []int32   // 多段连击每段基础威力，不足时取 Formula.BaseAmount
-	HitLevelScalings        []int32   // 多段连击每段成长，不足时取 Formula.LevelScaling
-	HitEffects              []int32   // 多段连击每段目标特效，未配置时取 Visuals.TargetEffect
-	ContinuousMeleeCombo    bool      // 冲刺至目标身前原地连续普攻多段后再返回
-	BreakGuardAfterFirstHit bool      // 多段连击首段后是否无视减伤与护卫
-	SelectLowestHPPercent   bool      // 优先按当前生命值百分比升序选取目标（如冰心诀）
-	IsRevive                bool            // 复活技能，允许选取倒地友方并触发起身复活
-	ConsumeAllSP            bool            // 施放时消耗自身全部怒气（如乾坤妙法、明镜止水）
-	IsDispel                bool            // 净化技能，清除友方目标身上的负面状态（如甘泽心法、如沐春风、自在逍遥）
-	DispelMode              SkillDispelMode // 净化清除策略
+	HitRates                []float64        // 多段连击每段攻击系数，如双龙之箭为 [0.60, 0.45]
+	HitBaseAmounts          []int32          // 多段连击每段基础威力，不足时取 Formula.BaseAmount
+	HitLevelScalings        []int32          // 多段连击每段成长，不足时取 Formula.LevelScaling
+	HitEffects              []int32          // 多段连击每段目标特效，未配置时取 Visuals.TargetEffect
+	ContinuousMeleeCombo    bool             // 冲刺至目标身前原地连续普攻多段后再返回
+	BreakGuardAfterFirstHit bool             // 多段连击首段后是否无视减伤与护卫
+	SelectLowestHPPercent   bool             // 优先按当前生命值百分比升序选取目标（如冰心诀）
+	IsRevive                bool             // 复活技能，允许选取倒地友方并触发起身复活
+	ConsumeAllSP            bool             // 施放时消耗自身全部怒气（如乾坤妙法、明镜止水）
+	IsDispel                bool             // 净化技能，清除友方目标身上的负面状态（如甘泽心法、如沐春风、自在逍遥）
+	DispelMode              SkillDispelMode  // 净化清除策略
 	IsPassive               bool             // 纯被动技能（战斗主动列表隐藏，入战或受击生效）
 	PassivePanelEffects     []BuffEffectStat // 纯被动技能习得后直接叠加到人物面板的属性项
 	FallbackToNormalAttack  bool             // 配置未识别或无有效战斗效果，战斗中统一回退为普通攻击
 	Buff                    *SkillBuffConfig
 	ExtraBuffs              []*SkillBuffConfig // 除主状态外附加的独立持续状态
+	PostCastSelfDebuff      *SkillBuffConfig   // 完整连击施放后对施法者自身附加的不可叠加疲惫减益
+	PostHitMaxHPWeaken      *SkillBuffConfig   // 命中存活目标后按最大生命比例扣除真伤（最低留1血）并施加虚弱
+	DispelPositiveRate      float64            // 命中存活目标后随机驱散一个正面增益的触发几率
 	Visuals                 SkillVisuals
 }
 
@@ -880,24 +887,6 @@ func parseSkillEffectType(r SkillConfigRow) (effectType SkillEffectType, recogni
 	}
 }
 
-// inferDefaultSkillElement 根据技能名称推导默认五行元素属性
-func inferDefaultSkillElement(name string) string {
-	switch name {
-	case "天霜落", "玄晶斩":
-		return "水"
-	case "苍云之刃", "风卷残云", "烈风舞":
-		return "风"
-	case "三昧真火", "天火燎原", "火海刀山", "火神护体", "离火攻心":
-		return "火"
-	case "雷霆万钧", "九天神雷", "唤雷咒", "雷神护体":
-		return "雷"
-	case "裂地咒", "飞沙走石":
-		return "土"
-	default:
-		return ""
-	}
-}
-
 // ToSkillLogic 将单行 CSV 配置转为 SkillLogic
 func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 	logic := &SkillLogic{
@@ -905,7 +894,6 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 		Name:          r.Name,
 		CostMP:        r.CostMP,
 		CooldownTurns: r.CooldownTurns,
-		Element:       inferDefaultSkillElement(r.Name),
 	}
 
 	scopeStr := strings.TrimSpace(r.Scope)
@@ -939,32 +927,10 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 
 	logic.IsPassive = modeIsPassive || strings.TrimSpace(r.EffectType) == "被动"
 
-	if r.Name == "万剑归宗" {
-		logic.TargetCountFunc = func(level int32) int {
-			if level < 5 {
-				return 3
-			} else if level < 10 {
-				return 4
-			}
-			return 5
-		}
-	}
-	if r.Name == "冰心诀" {
-		logic.SelectLowestHPPercent = true
-	}
-	if strings.Contains(strings.TrimSpace(r.EffectType), "复活") || r.Name == "轮回决" {
+	if strings.Contains(strings.TrimSpace(r.EffectType), "复活") {
 		logic.IsRevive = true
 	}
-	if r.Name == "乾坤妙法" || r.Name == "明镜止水" {
-		logic.ConsumeAllSP = true
-	}
-	if r.Name == "如沐春风" {
-		logic.IsDispel = true
-		logic.DispelMode = DispelModeCategorizedOneEach
-	} else if r.Name == "自在逍遥" {
-		logic.IsDispel = true
-		logic.DispelMode = DispelModeSealOnly
-	} else if strings.Contains(strings.TrimSpace(r.EffectType), "净化") || strings.Contains(strings.TrimSpace(r.EffectType), "驱散") || r.Name == "甘泽心法" {
+	if strings.Contains(strings.TrimSpace(r.EffectType), "净化") || strings.Contains(strings.TrimSpace(r.EffectType), "驱散") {
 		logic.IsDispel = true
 		logic.DispelMode = DispelModeAll
 	}
@@ -993,14 +959,10 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 		TargetEffect:   NormalizeBattleEffectID(r.TargetEffect),
 	}
 
-	if r.SecondAttackRate > 0 || r.HasSecondBaseAmount || r.HasSecondLevelScaling || r.SecondTargetEffect > 0 || r.Name == "双龙之箭" {
+	if r.SecondAttackRate > 0 || r.HasSecondBaseAmount || r.HasSecondLevelScaling || r.SecondTargetEffect > 0 {
 		firstRate := r.AttackRate
 		if firstRate <= 0 {
-			if r.Name == "双龙之箭" {
-				firstRate = 0.60
-			} else {
-				firstRate = atkRate
-			}
+			firstRate = atkRate
 		}
 		secondRate := r.SecondAttackRate
 		if secondRate <= 0 {
@@ -1024,26 +986,6 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 		logic.HitLevelScalings = []int32{r.LevelScaling, secondScale}
 		logic.HitEffects = []int32{firstEff, secondEff}
 		logic.BreakGuardAfterFirstHit = true
-	}
-	if r.Name == "万岳朝宗" {
-		hitRate := r.AttackRate
-		if hitRate <= 0 {
-			hitRate = 0.55
-		}
-		logic.HitRates = []float64{hitRate, hitRate, hitRate}
-		logic.ContinuousMeleeCombo = true
-		logic.RestAfterCastTurns = 1
-	}
-	if r.Name == "横扫千军" {
-		hitRate := r.AttackRate
-		if hitRate <= 0 {
-			hitRate = 0.60
-		}
-		logic.HitRates = []float64{hitRate, hitRate, hitRate, hitRate}
-		logic.ContinuousMeleeCombo = true
-		logic.CostMaxHPRate = 0.30
-		logic.MinHPRate = 0.50
-		logic.RestAfterCastTurns = 1
 	}
 
 	rate, val := parseRateOrValue(r.BuffRateStr)
@@ -1083,26 +1025,6 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 		}
 		logic.Formula.Variance = 0
 		logic.Formula.CanCrit = false
-	}
-
-	if r.Name == "海纳百川" {
-		logic.Formula.TargetMaxHPRate = 1.0
-		logic.Formula.Variance = 0
-		logic.Formula.CanCrit = false
-		logic.ConsumeAllSP = false
-		logic.ExtraBuffs = []*SkillBuffConfig{
-			{
-				TargetSelf:    true,
-				Name:          "海纳百川回春",
-				BuffType:      BuffTypeRegenHP,
-				Duration:      3,
-				DisplayText:   "回春",
-				DisplayVisual: 10,
-				Effects: []BuffEffectStat{
-					{EffectKey: "回血", BaseValue: 0.25, IsPercent: true},
-				},
-			},
-		}
 	}
 
 	undispellable := strings.Contains(targetSkillsStr, "不可清除") || strings.Contains(targetSkillsStr, "无法清除")
@@ -1502,14 +1424,16 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 			Rate:          rate,
 			Value:         val,
 			Duration:      duration,
-			SkipFirstTick: r.Name == "无懈可击" || bType == BuffTypeDefenseMod,
+			SkipFirstTick: bType == BuffTypeDefenseMod,
 			IsPermanent:   isPermanent,
-			Undispellable: undispellable || r.Name == "海纳百川",
+			Undispellable: undispellable,
 			DisplayText:   dispText,
 			DisplayVisual: displayVisual,
 			Effects:       compositeEffects,
 		}
 	}
+
+	applySkillSpecialTraits(logic, r)
 
 	if !logic.IsPassive && logic.Visuals.TargetEffect == 0 && (logic.Scope == SkillScopeSelf || logic.Scope == SkillScopeAlly) && (strings.Contains(r.EffectType, "增益") || (logic.Buff != nil && logic.Formula.EffectType == 0)) {
 		logic.Visuals.TargetEffect = VisualCrescent
@@ -1666,7 +1590,6 @@ func RegisterSkillRow(row SkillConfigRow) {
 }
 
 func registerSkillRowLocked(row SkillConfigRow) {
-
 	if IsNormalAttackRow(row) {
 		rCopy := row
 		registeredNormalAttacksBySect[strings.TrimSpace(row.Sect)] = &rCopy
@@ -1676,136 +1599,14 @@ func registerSkillRowLocked(row SkillConfigRow) {
 	rCopy := row
 	registeredSkillsByName[row.Name] = &rCopy
 
-	hasCombatConfig := row.TargetMode != "" ||
-		row.EffectType != "" ||
-		row.BaseAmount > 0 ||
-		row.AttackRate > 0 ||
-		row.BuffRateStr != "" ||
-		row.TargetSkills != "" ||
-		row.BuffText != "" ||
-		row.TargetEffect > 0 ||
-		row.CasterEffect > 0
-	hasDetailConfig := row.BaseAmount > 0 ||
-		row.AttackRate > 0 ||
-		row.LevelScaling > 0 ||
-		row.HasSecondBaseAmount ||
-		row.SecondAttackRate > 0 ||
-		row.HasSecondLevelScaling ||
-		row.SecondTargetEffect > 0 ||
-		row.BuffRateStr != "" ||
-		row.TargetSkills != "" ||
-		row.BuffText != "" ||
-		row.TargetEffect > 0 ||
-		row.CasterEffect > 0
-
 	existingLogic := registeredSkillLogics[row.Name]
-	if existingLogic != nil && !hasDetailConfig {
-		// 表中未填具体数值与增益字段时，保留内置战斗逻辑并同步法力消耗、冷却及表格作用域/未识别标记
-		kept := *existingLogic
-		if row.CostMP > 0 {
-			kept.CostMP = row.CostMP
-		}
-		if row.HasCooldownTurns {
-			kept.CooldownTurns = row.CooldownTurns
-		}
-
-		scopeStr := strings.TrimSpace(row.Scope)
-		modeStr := strings.TrimSpace(row.TargetMode)
-		effectStr := strings.TrimSpace(row.EffectType)
-		parsedScope, parsedTargetOwnPet, parsedTargetEnemyPet, scopeRecognized := parseSkillScope(scopeStr)
-		_, modeIsPassive, modeRecognized := parseSkillTargetMode(modeStr, row.TargetCount)
-		parsedEffect, effectRecognized := parseSkillEffectType(row)
-
-		if modeIsPassive || effectStr == "被动" {
-			kept.IsPassive = true
-		}
-
-		hasUnrecognized := (scopeStr != "" && !scopeRecognized) ||
-			(modeStr != "" && !modeRecognized) ||
-			(effectStr != "" && !effectRecognized)
-
-		if !kept.IsPassive && hasUnrecognized {
-			kept.FallbackToNormalAttack = true
-			kept.Scope = SkillScopeEnemy
-			kept.TargetOwnPet = false
-			kept.TargetEnemyPet = false
-			kept.AutoCastWithoutTarget = false
-			kept.Formula.EffectType = 0
-			kept.Buff = nil
-		} else if scopeRecognized {
-			if parsedTargetOwnPet {
-				kept.TargetOwnPet = true
-				kept.AutoCastWithoutTarget = true
-			}
-			if parsedTargetEnemyPet {
-				kept.TargetEnemyPet = true
-			}
-			if parsedScope != kept.Scope {
-				kept.Scope = parsedScope
-				kept.TargetOwnPet = parsedTargetOwnPet
-				kept.TargetEnemyPet = parsedTargetEnemyPet
-				if effectStr != "" && parsedEffect == 0 && kept.Buff == nil {
-					kept.Formula.EffectType = 0
-					if !kept.IsPassive {
-						kept.FallbackToNormalAttack = true
-						kept.Scope = SkillScopeEnemy
-						kept.TargetOwnPet = false
-						kept.TargetEnemyPet = false
-						kept.AutoCastWithoutTarget = false
-					}
-				}
-			}
-		}
-
-		registeredSkillLogics[row.Name] = &kept
-		if kept.ClientID != 0 {
-			registeredSkillLogicsByID[kept.ClientID] = &kept
-		}
-	} else if hasCombatConfig || existingLogic == nil {
-		newLogic := row.ToSkillLogic()
-		if existingLogic != nil && existingLogic.ClientID != 0 && newLogic.ClientID == 0 {
-			newLogic.ClientID = existingLogic.ClientID
-		}
-		if newLogic.Element == "" && existingLogic != nil && existingLogic.Element != "" {
-			newLogic.Element = existingLogic.Element
-		}
-		if newLogic.Buff == nil && existingLogic != nil && existingLogic.Buff != nil {
-			newLogic.Buff = existingLogic.Buff
-		}
-		if newLogic.Buff != nil && !newLogic.Buff.SkipFirstTick && existingLogic != nil && existingLogic.Buff != nil && existingLogic.Buff.SkipFirstTick {
-			copied := *newLogic.Buff
-			copied.SkipFirstTick = true
-			newLogic.Buff = &copied
-		}
-		if len(newLogic.PassivePanelEffects) == 0 && existingLogic != nil && len(existingLogic.PassivePanelEffects) > 0 {
-			newLogic.PassivePanelEffects = existingLogic.PassivePanelEffects
-		}
-		if len(newLogic.ExtraBuffs) == 0 && existingLogic != nil && len(existingLogic.ExtraBuffs) > 0 {
-			newLogic.ExtraBuffs = existingLogic.ExtraBuffs
-		}
-		if len(newLogic.HitRates) == 0 && existingLogic != nil && len(existingLogic.HitRates) > 0 {
-			newLogic.HitRates = existingLogic.HitRates
-			newLogic.HitBaseAmounts = existingLogic.HitBaseAmounts
-			newLogic.HitLevelScalings = existingLogic.HitLevelScalings
-			newLogic.HitEffects = existingLogic.HitEffects
-			newLogic.BreakGuardAfterFirstHit = existingLogic.BreakGuardAfterFirstHit
-		}
-		if !newLogic.ContinuousMeleeCombo && existingLogic != nil && existingLogic.ContinuousMeleeCombo {
-			newLogic.ContinuousMeleeCombo = true
-		}
-		if newLogic.CostMaxHPRate == 0 && existingLogic != nil && existingLogic.CostMaxHPRate > 0 {
-			newLogic.CostMaxHPRate = existingLogic.CostMaxHPRate
-		}
-		if newLogic.MinHPRate == 0 && existingLogic != nil && existingLogic.MinHPRate > 0 {
-			newLogic.MinHPRate = existingLogic.MinHPRate
-		}
-		if newLogic.RestAfterCastTurns == 0 && existingLogic != nil && existingLogic.RestAfterCastTurns > 0 {
-			newLogic.RestAfterCastTurns = existingLogic.RestAfterCastTurns
-		}
-		registeredSkillLogics[row.Name] = newLogic
-		if newLogic.ClientID != 0 {
-			registeredSkillLogicsByID[newLogic.ClientID] = newLogic
-		}
+	newLogic := row.ToSkillLogic()
+	if existingLogic != nil && existingLogic.ClientID != 0 && newLogic.ClientID == 0 {
+		newLogic.ClientID = existingLogic.ClientID
+	}
+	registeredSkillLogics[row.Name] = newLogic
+	if newLogic.ClientID != 0 {
+		registeredSkillLogicsByID[newLogic.ClientID] = newLogic
 	}
 
 	found := false
@@ -1924,64 +1725,6 @@ func ClearSkills() {
 	registeredSkillLogics = make(map[string]*SkillLogic)
 	registeredSkillLogicsByID = make(map[int32]*SkillLogic)
 	registeredSkillsList = nil
-}
-
-// DefaultSectSkillRows 门派默认技能配置，无外部文件时使用
-var DefaultSectSkillRows = []SkillConfigRow{
-	{Sect: "昆仑", Name: "三昧真火", TargetMode: "单体", TargetCount: 1, Scope: "敌方", EffectType: "法术", CostMP: 20, BaseAmount: 260, AttackRate: 1.40, LevelScaling: 25, TargetEffect: 206003, ActionType: "原地"},
-	{Sect: "昆仑", Name: "天火燎原", TargetMode: "全体", TargetCount: 10, Scope: "敌方", EffectType: "法术", CostMP: 25, BaseAmount: 180, AttackRate: 1.05, LevelScaling: 18, TargetEffect: 206002, ActionType: "原地"},
-	{Sect: "昆仑", Name: "唤雷咒", TargetMode: "单体", TargetCount: 1, Scope: "自身", EffectType: "纯增益", CostMP: 20, BaseAmount: 220, AttackRate: 1.25, LevelScaling: 20, TargetEffect: 208000, ActionType: "原地", BuffTarget: "自身", TargetSkills: "九天神雷-雷霆万钧", BuffRateStr: "30%", BuffDuration: 4, BuffText: "雷"},
-	{Sect: "昆仑", Name: "雷霆万钧", TargetMode: "单体", TargetCount: 1, Scope: "敌方", EffectType: "法术", CostMP: 20, BaseAmount: 300, AttackRate: 1.50, LevelScaling: 30, TargetEffect: 208000, ActionType: "原地"},
-	{Sect: "昆仑", Name: "九天神雷", TargetMode: "多目标", TargetCount: 5, Scope: "敌方", EffectType: "法术", CostMP: 25, BaseAmount: 210, AttackRate: 1.15, LevelScaling: 22, TargetEffect: 208000, ActionType: "原地"},
-	{Sect: "昆仑", Name: "火神护体", TargetMode: "单体", TargetCount: 1, Scope: "自身", EffectType: "治疗", CostMP: 120, BaseAmount: 150, AttackRate: 0.00, LevelScaling: 20, TargetEffect: 216001, ActionType: "原地"},
-	{Sect: "昆仑", Name: "飞仙护体", TargetMode: "全体", TargetCount: 10, Scope: "友方", EffectType: "纯增益", CostMP: 0, BaseAmount: 0, AttackRate: 0.00, LevelScaling: 0, TargetEffect: 207010, TargetEffectStr: "207010-10", BuffDisplayVisual: 10, ActionType: "原地", BuffTarget: "友方", TargetSkills: "复合", BuffRateStr: "减伤:5%+0.2%*级-回血:50+5*级", BuffDurationStr: "永久", BuffText: "仙"},
-	{Sect: "昆仑", Name: "雷神护体", TargetMode: "全体", TargetCount: 10, Scope: "友方", EffectType: "纯增益", CostMP: 0, BaseAmount: 0, AttackRate: 0.00, LevelScaling: 0, TargetEffect: 207010, TargetEffectStr: "207010-10", BuffDisplayVisual: 10, ActionType: "原地", BuffTarget: "友方", TargetSkills: "复合", BuffRateStr: "法攻:50+2*级-法暴:10%+0.2%*级", BuffDurationStr: "永久", BuffText: "雷"},
-	{Sect: "昆仑", Name: "火海刀山", TargetMode: "全体", TargetCount: 10, Scope: "敌方", EffectType: "法术", CostMP: 30, BaseAmount: 150, AttackRate: 0.90, LevelScaling: 15, TargetEffect: 206004, ActionType: "原地"},
-
-	{Sect: "蜀山", Name: "御剑诀", TargetMode: "单体", TargetCount: 1, Scope: "敌方", EffectType: "物理", CostMP: 15, BaseAmount: 200, AttackRate: 1.30, LevelScaling: 20, TargetEffect: 201002, ActionType: "冲刺"},
-	{Sect: "蜀山", Name: "万剑归宗", TargetMode: "多目标", TargetCount: 5, Scope: "敌方", EffectType: "物理", CostMP: 25, BaseAmount: 160, AttackRate: 1.10, LevelScaling: 16, TargetEffect: 207005, ActionType: "原地"},
-
-	{Sect: "蓬莱", Name: "海纳百川", TargetMode: "单体", TargetCount: 1, Scope: "自身", EffectType: "治疗", CostMP: 35, BaseAmount: 0, AttackRate: 0.00, LevelScaling: 0, TargetEffect: 207002, ActionType: "原地", BuffTarget: "自身", TargetSkills: "不可清除", BuffRateStr: "双防:-50%", BuffDuration: 5, BuffDurationStr: "5", BuffText: "破防", CooldownTurns: 5, HasCooldownTurns: true},
-	{Sect: "蓬莱", Name: "明镜止水", TargetMode: "单体", TargetCount: 1, Scope: "自身", EffectType: "回蓝", CostMP: 0, BaseAmount: 0, AttackRate: 0.00, LevelScaling: 0, TargetEffect: 207010, ActionType: "原地", BuffRateStr: "30%+5%*(级-1)"},
-	{Sect: "蓬莱", Name: "烈风舞", TargetMode: "多目标", TargetCount: 5, Scope: "敌方", EffectType: "法术", CostMP: 22, BaseAmount: 12, AttackRate: 0.85, LevelScaling: 12, TargetEffect: 207011, ActionType: "原地", BuffTarget: "敌方", TargetSkills: "持续伤害", BuffRateStr: "持续伤害:4*级", BuffDuration: 3, BuffDurationStr: "3", BuffText: "风蚀"},
-	{Sect: "蓬莱", Name: "自在逍遥", TargetMode: "单体", TargetCount: 1, Scope: "友方", EffectType: "净化", CostMP: 30, BaseAmount: 0, AttackRate: 0.00, LevelScaling: 0, TargetEffect: 207010, ActionType: "原地"},
-	{Sect: "蓬莱", Name: "乙木仙遁", TargetMode: "被动", TargetCount: 0, Scope: "", EffectType: "无", CostMP: 0},
-	{Sect: "蓬莱", Name: "回魂咒", TargetMode: "单体", TargetCount: 1, Scope: "友方", EffectType: "复活", CostMP: 25, BaseAmount: 100, AttackRate: 0.15, LevelScaling: 50, TargetEffect: 207010, ActionType: "原地"},
-	{Sect: "蓬莱", Name: "如沐春风", TargetMode: "全体", TargetCount: 10, Scope: "友方", EffectType: "净化", CostMP: 30, BaseAmount: 0, AttackRate: 0.00, LevelScaling: 0, TargetEffect: 207010, ActionType: "原地"},
-	{Sect: "蓬莱", Name: "三花聚顶", TargetMode: "全体", TargetCount: 10, Scope: "友方", EffectType: "治疗", CostMP: 36, BaseAmount: 200, AttackRate: 0.075, LevelScaling: 80, TargetEffect: 207002, ActionType: "原地", BuffTarget: "友方", TargetSkills: "回血", BuffRateStr: "回血:50+20*(级-1)", BuffDuration: 3, BuffDurationStr: "3", BuffText: "回春"},
-	{Sect: "蓬莱", Name: "甘露咒", TargetMode: "单体", TargetCount: 1, Scope: "友方", EffectType: "治疗", CostMP: 15, BaseAmount: 400, AttackRate: 1.80, LevelScaling: 40, TargetEffect: 207002, ActionType: "原地"},
-	{Sect: "蓬莱", Name: "梦境缠绕", TargetMode: "单体", TargetCount: 1, Scope: "敌方", EffectType: "减益", CostMP: 26, BaseAmount: 0, AttackRate: 0.00, LevelScaling: 0, TargetEffect: 209004, ActionType: "原地", BuffTarget: "敌方", TargetSkills: "昏睡", BuffRateStr: "昏睡率:55%+3%*级", BuffDuration: 2, BuffDurationStr: "2", BuffText: "昏睡"},
-	{Sect: "蓬莱", Name: "五朝元气", TargetMode: "全体", TargetCount: 10, Scope: "友方", EffectType: "纯增益", CostMP: 0, BaseAmount: 0, AttackRate: 0.00, LevelScaling: 0, TargetEffect: 207010, TargetEffectStr: "207010-10", BuffDisplayVisual: 10, ActionType: "原地", BuffTarget: "友方", TargetSkills: "复合", BuffRateStr: "生命上限:50*级-回血:50*级", BuffDurationStr: "永久", BuffText: "气", CanToggle: true},
-	{Sect: "蓬莱", Name: "醍醐灌顶", TargetMode: "单体", TargetCount: 1, Scope: "自身", EffectType: "治疗", CostMP: 40, BaseAmount: 1000, AttackRate: 0.15, LevelScaling: 150, TargetEffect: 207002, ActionType: "原地", BuffTarget: "自身", TargetSkills: "回血", BuffRateStr: "回血:300+30*(级-1)", BuffDuration: 10, BuffDurationStr: "10", BuffText: "醍醐"},
-
-	{Sect: "无双", Name: "无懈可击", TargetMode: "单体", TargetCount: 1, Scope: "自身", EffectType: "纯增益", CostMP: 45, TargetEffect: 207010, ActionType: "原地", BuffTarget: "自身", TargetSkills: "复合", BuffRateStr: "减伤:32%+3.6666667%*(级-1)-全攻:-48%", BuffDuration: 5, BuffDurationStr: "5", BuffText: "无懈", CooldownTurns: 5, HasCooldownTurns: true},
-	{Sect: "无双", Name: "东风破", TargetMode: "单体", TargetCount: 1, Scope: "敌方", EffectType: "物理", CostMP: 22, BaseAmount: 20, AttackRate: 1.00, LevelScaling: 20, TargetEffect: 0, ActionType: "原地", BuffTarget: "敌方", TargetSkills: "物防", BuffRateStr: "物防:-1%*级", BuffDuration: 3, BuffDurationStr: "3", BuffText: "破防"},
-	{Sect: "无双", Name: "无双突", TargetMode: "单体", TargetCount: 1, Scope: "敌方", EffectType: "物理", CostMP: 15, BaseAmount: 280, AttackRate: 1.45, LevelScaling: 26, TargetEffect: 207004, ActionType: "冲刺"},
-	{Sect: "无双", Name: "万岳朝宗", TargetMode: "单体", TargetCount: 1, Scope: "敌方", EffectType: "物理", CostMP: 30, BaseAmount: 160, AttackRate: 0.55, LevelScaling: 16, TargetEffect: 0, ActionType: "冲刺"},
-	{Sect: "无双", Name: "横扫千军", TargetMode: "单体", TargetCount: 1, Scope: "敌方", EffectType: "物理", CostMP: 0, BaseAmount: 190, AttackRate: 0.60, LevelScaling: 18, TargetEffect: 0, ActionType: "冲刺"},
-	{Sect: "无双", Name: "威震四方", TargetMode: "多目标", TargetCount: 5, Scope: "敌方", EffectType: "物理", CostMP: 25, BaseAmount: 170, AttackRate: 1.05, LevelScaling: 16, TargetEffect: 306000, ActionType: "原地"},
-	{Sect: "无双", Name: "勇者无惧", TargetMode: "被动", TargetCount: 0, Scope: "自身", EffectType: "被动", CostMP: 0, TargetEffect: 0, ActionType: "原地", BuffTarget: "自身", TargetSkills: "面板", BuffRateStr: "物攻:20*级", BuffDurationStr: "永久"},
-	{Sect: "无双", Name: "热血沸腾", TargetMode: "被动", TargetCount: 0, Scope: "自身", EffectType: "被动", CostMP: 0, TargetEffect: 0, ActionType: "原地", BuffTarget: "自身", TargetSkills: "面板", BuffRateStr: "生命上限:50*级", BuffDurationStr: "永久"},
-
-	{Sect: "碧云", Name: "暴雨梨花", TargetMode: "多目标", TargetCount: 4, Scope: "敌方", EffectType: "物理", CostMP: 20, BaseAmount: 150, AttackRate: 1.00, LevelScaling: 15, TargetEffect: 209019, ActionType: "原地"},
-	{Sect: "碧云", Name: "金钟罩", TargetMode: "单体", TargetCount: 1, Scope: "自身", EffectType: "治疗", CostMP: 15, BaseAmount: 200, AttackRate: 0.00, LevelScaling: 25, TargetEffect: 216000, ActionType: "原地"},
-
-	{Sect: "影舞", Name: "百步穿杨", TargetMode: "单体", TargetCount: 1, Scope: "敌方", EffectType: "物理", CostMP: 15, BaseAmount: 250, AttackRate: 1.50, LevelScaling: 28, TargetEffect: 207011, ActionType: "冲刺"},
-	{Sect: "影舞", Name: "乘风破浪", TargetMode: "多目标", TargetCount: 3, Scope: "敌方", EffectType: "物理", CostMP: 20, BaseAmount: 180, AttackRate: 1.10, LevelScaling: 18, TargetEffect: 208001, ActionType: "冲刺"},
-	{Sect: "影舞", Name: "漫天星雨", TargetMode: "多目标", TargetCount: 5, Scope: "敌方", EffectType: "物理", CostMP: 25, BaseAmount: 160, AttackRate: 1.05, LevelScaling: 16, TargetEffect: 209004, ActionType: "原地"},
-	{Sect: "碧云", Name: "龙啸九天", TargetMode: "单体", TargetCount: 1, Scope: "敌方宠物", EffectType: "减益", CostMP: 40, TargetEffect: 3050000, TargetEffectStr: "3050000", ActionType: "原地", BuffTarget: "敌方宠物", TargetSkills: "魅惑", BuffRateStr: "魅惑率:55%+3%*级", BuffDuration: 3, BuffDurationStr: "3", BuffText: "魅惑"},
-
-	{Sect: "星魂", Name: "丧魂斩", TargetMode: "单体", TargetCount: 1, Scope: "敌方", EffectType: "法术", CostMP: 15, BaseAmount: 240, AttackRate: 1.35, LevelScaling: 24, TargetEffect: 207011, ActionType: "冲刺"},
-	{Sect: "星魂", Name: "无影催命", TargetMode: "多目标", TargetCount: 3, Scope: "敌方", EffectType: "法术", CostMP: 20, BaseAmount: 170, AttackRate: 1.10, LevelScaling: 17, TargetEffect: 207010, ActionType: "原地"},
-	{Sect: "星魂", Name: "疾影索魂", TargetMode: "多目标", TargetCount: 5, Scope: "敌方", EffectType: "法术", CostMP: 25, BaseAmount: 160, AttackRate: 1.00, LevelScaling: 16, TargetEffect: 207017, ActionType: "原地"},
-
-	{Sect: "天玄", Name: "裂地咒", TargetMode: "单体", TargetCount: 1, Scope: "敌方", EffectType: "法术", CostMP: 15, BaseAmount: 250, AttackRate: 1.35, LevelScaling: 25, TargetEffect: 201004, ActionType: "原地"},
-	{Sect: "天玄", Name: "飞沙走石", TargetMode: "多目标", TargetCount: 4, Scope: "敌方", EffectType: "法术", CostMP: 20, BaseAmount: 175, AttackRate: 1.10, LevelScaling: 18, TargetEffect: 209000, ActionType: "原地"},
-	{Sect: "天玄", Name: "冥王暴杀", TargetMode: "多目标", TargetCount: 5, Scope: "敌方", EffectType: "法术", CostMP: 25, BaseAmount: 210, AttackRate: 1.25, LevelScaling: 22, TargetEffect: 209003, ActionType: "原地"},
-	{Sect: "天玄", Name: "气冲霄汉", TargetMode: "单体", TargetCount: 1, Scope: "敌方", EffectType: "法术", CostMP: 15, BaseAmount: 230, AttackRate: 1.30, LevelScaling: 22, TargetEffect: 206005, ActionType: "原地"},
-	{Sect: "天玄", Name: "风卷残云", TargetMode: "多目标", TargetCount: 3, Scope: "敌方", EffectType: "法术", CostMP: 20, BaseAmount: 180, AttackRate: 1.15, LevelScaling: 19, TargetEffect: 208001, ActionType: "原地"},
-	{Sect: "天玄", Name: "莹雪追风", TargetMode: "全体", TargetCount: 10, Scope: "友方", EffectType: "纯增益", CostMP: 38, TargetEffect: 207010, TargetEffectStr: "207010-10", BuffDisplayVisual: 10, ActionType: "原地", BuffTarget: "友方", TargetSkills: "速度", BuffRateStr: "速度:20*级", BuffDurationStr: "3", BuffText: "速"},
-	{Sect: "天玄", Name: "苍云之刃", TargetMode: "单体", TargetCount: 1, Scope: "敌方", EffectType: "法术", CostMP: 22, BaseAmount: 500, AttackRate: 1.10, LevelScaling: 40, TargetEffect: 206006, ActionType: "冲刺"},
 }
 
 var csvHeaders = []string{
@@ -2204,13 +1947,16 @@ func readSkillRowsWithMeta(filePath string) ([]SkillConfigRow, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
+	return parseSkillRowsFromBytes(data, filePath)
+}
 
+func parseSkillRowsFromBytes(data []byte, sourceLabel string) ([]SkillConfigRow, bool, error) {
 	records, _, isCanonical, err := readTabularRecords(data)
 	if err != nil {
 		return nil, false, fmt.Errorf("parse skills csv: %w", err)
 	}
 	if len(records) == 0 {
-		return nil, false, fmt.Errorf("skills csv is empty: %s", filePath)
+		return nil, false, fmt.Errorf("skills csv is empty: %s", sourceLabel)
 	}
 
 	colMap := make(map[string]int)
@@ -2229,7 +1975,7 @@ func readSkillRowsWithMeta(filePath string) ([]SkillConfigRow, bool, error) {
 		}
 	}
 	if !hasNameCol {
-		return nil, false, fmt.Errorf("skills csv missing required header 技能名称: %s", filePath)
+		return nil, false, fmt.Errorf("skills csv missing required header 技能名称: %s", sourceLabel)
 	}
 
 	var rows []SkillConfigRow
@@ -2469,9 +2215,22 @@ func CheckAndReloadIfModified() bool {
 	return true
 }
 
-// InitSkills 初始化技能配置表
+func loadEmbeddedSkills() int {
+	rows, _, err := parseSkillRowsFromBytes(embeddedSkillsCSV, "embedded:skills.csv")
+	if err != nil {
+		return 0
+	}
+	skillMu.Lock()
+	for _, row := range rows {
+		registerSkillRowLocked(row)
+	}
+	skillMu.Unlock()
+	return len(rows)
+}
+
+// InitSkills 初始化技能配置表，优先读取外部 skills.csv，缺失或异常时回退到编译期嵌入的 skills.csv
 func InitSkills() error {
-	registerDefaultSectBattleSkillLogics()
+	registerFabaoBattleSkills()
 	path := FindSkillsCSVPath()
 	if _, err := os.Stat(path); err == nil {
 		count, err := LoadSkillsFromCSV(path)
@@ -2479,27 +2238,27 @@ func InitSkills() error {
 			log.Printf("[SkillConfig] loaded %s (%d skills)", path, count)
 			return nil
 		}
-		log.Printf("[SkillConfig] load csv failed, using defaults: %v", err)
-	} else {
-		if err := SaveSkillsToCSV(path, DefaultSectSkillRows); err == nil {
-			log.Printf("[SkillConfig] wrote default csv: %s", path)
+		log.Printf("[SkillConfig] load csv failed, falling back to embedded table: %v", err)
+	} else if len(embeddedSkillsCSV) > 0 {
+		if dir := filepath.Dir(path); dir == "" || dir == "." || os.MkdirAll(dir, 0755) == nil {
+			if err := atomicWriteFile(path, embeddedSkillsCSV); err == nil {
+				log.Printf("[SkillConfig] wrote embedded skills.csv: %s", path)
+			}
 		}
 	}
 
-	for _, row := range DefaultSectSkillRows {
-		RegisterSkillRow(row)
-	}
-	log.Printf("[SkillConfig] loaded %d built-in skills", len(DefaultSectSkillRows))
+	count := loadEmbeddedSkills()
+	log.Printf("[SkillConfig] loaded %d embedded skills", count)
 	return nil
 }
 
 func init() {
-	registerDefaultSectBattleSkillLogics()
-	for _, row := range DefaultSectSkillRows {
-		RegisterSkillRow(row)
-	}
+	registerFabaoBattleSkills()
 	path := FindSkillsCSVPath()
 	if _, err := os.Stat(path); err == nil {
-		LoadSkillsFromCSV(path)
+		if _, loadErr := LoadSkillsFromCSV(path); loadErr == nil {
+			return
+		}
 	}
+	loadEmbeddedSkills()
 }

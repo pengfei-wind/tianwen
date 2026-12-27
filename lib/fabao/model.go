@@ -5,6 +5,7 @@ import (
 	"math"
 	"math/rand"
 	"strings"
+	"sync"
 
 	"tw_wind/config"
 )
@@ -14,7 +15,7 @@ const (
 	ProtoIDMinU32 uint32 = 2700000000
 	ProtoIDMaxU32 uint32 = 2799999999
 
-	IconAtlas         byte = 36
+	IconAtlas          byte = 36
 	IconAtlasLianYaoHu byte = 34
 
 	TemplateHaoTianTaID   int32 = -1594773693 // 无符号 2700193603，昊天塔（5361616 第 3 帧）
@@ -40,8 +41,8 @@ const (
 	MaxHPPercentBaseMultiplier   int32 = 2  // 生命百分比法宝基础倍率（相对攻击向核心百分比）
 	MaxHPPercentAppendMultiplier int32 = 4  // 生命百分比法宝追加倍率（基础与加强两条合并计算）
 	AppendCoinStep               int64 = 3000
-	AppendSafeSuccessMaxLevel int16 = 40 // 0-40 级 100% 成功，之后每级降 1%
-	AppendProtectStep         int16 = 5  // 每 5 级一道保级保护线
+	AppendSafeSuccessMaxLevel    int16 = 40 // 0-40 级 100% 成功，之后每级降 1%
+	AppendProtectStep            int16 = 5  // 每 5 级一道保级保护线
 
 	ReforgeAuraCost int32 = 500
 	ReforgeCoinCost int64 = 10000
@@ -664,13 +665,31 @@ func AppendCost(currentLevel int16) (stoneTier int8, stoneCount int32, coinCost 
 	}
 }
 
-// AppendRollFunc 法宝追加随机钩子（默认 rand.Intn(100)），供测试注入确定性随机值
-var AppendRollFunc func() int
+var (
+	appendRollMu   sync.RWMutex
+	appendRollFunc func() int
+)
+
+// SetAppendRollForTest 替换法宝追加随机源并返回恢复函数，供测试注入确定性随机值
+func SetAppendRollForTest(fn func() int) func() {
+	appendRollMu.Lock()
+	prev := appendRollFunc
+	appendRollFunc = fn
+	appendRollMu.Unlock()
+	return func() {
+		appendRollMu.Lock()
+		appendRollFunc = prev
+		appendRollMu.Unlock()
+	}
+}
 
 // RollAppendChance 生成单次法宝追加随机判定值（0 至 99）
 func RollAppendChance() int {
-	if AppendRollFunc != nil {
-		return AppendRollFunc()
+	appendRollMu.RLock()
+	fn := appendRollFunc
+	appendRollMu.RUnlock()
+	if fn != nil {
+		return fn()
 	}
 	return rand.Intn(100)
 }

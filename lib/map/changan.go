@@ -420,9 +420,9 @@ func NewChanganCityMap() *MapScene {
 	scene.placeSceneryPreservingDecor(0, 58, 1, 4, swRedHousePieces()...)
 
 	houseA1, houseA2, houseA3 := redHallSections()
-	scene.placeSceneryPreservingDecorWithDepth(changanEastHouseAnchors[0][0], changanEastHouseAnchors[0][1], 3, 3, 3, houseA1...)
-	scene.placeSceneryPreservingDecorWithDepth(changanEastHouseAnchors[1][0], changanEastHouseAnchors[1][1], 3, 3, 3, houseA2...)
-	scene.placeSceneryPreservingDecorWithDepth(changanEastHouseAnchors[2][0], changanEastHouseAnchors[2][1], 3, 3, 3, houseA3...)
+	scene.placeSceneryKeepDecorDepth(changanEastHouseAnchors[0][0], changanEastHouseAnchors[0][1], 3, 3, 3, houseA1...)
+	scene.placeSceneryKeepDecorDepth(changanEastHouseAnchors[1][0], changanEastHouseAnchors[1][1], 3, 3, 3, houseA2...)
+	scene.placeSceneryKeepDecorDepth(changanEastHouseAnchors[2][0], changanEastHouseAnchors[2][1], 3, 3, 3, houseA3...)
 	scene.setObstacleRect(61, 0, 70, 2, true)
 
 	for _, s := range changanScenery() {
@@ -747,11 +747,11 @@ func (m *MapScene) placeScenery(x, y, footW, footH int16, pieces ...SpritePiece)
 
 // placeSceneryPreservingDecor 放置纵深建筑并保留该格已有地表装饰，避免北沿地面缺口
 func (m *MapScene) placeSceneryPreservingDecor(x, y, footW, footH int16, pieces ...SpritePiece) {
-	m.placeSceneryPreservingDecorWithDepth(x, y, footW, footH, footH, pieces...)
+	m.placeSceneryKeepDecorDepth(x, y, footW, footH, footH, pieces...)
 }
 
-// placeSceneryPreservingDecorWithDepth 放置带遮挡纵深 sortH 的建筑，碰撞仅作用于 footW*footH
-func (m *MapScene) placeSceneryPreservingDecorWithDepth(x, y, footW, footH, sortH int16, pieces ...SpritePiece) {
+// placeSceneryKeepDecorDepth 放置带遮挡纵深 sortH 的建筑，碰撞仅作用于 footW*footH
+func (m *MapScene) placeSceneryKeepDecorDepth(x, y, footW, footH, sortH int16, pieces ...SpritePiece) {
 	var base []SpritePiece
 	if m.InBounds(x, y) {
 		if idx := m.TerrainMatrix[y][x]; idx >= 0 && int(idx) < len(m.Palette) && len(m.Palette[idx].Pieces) > 0 {

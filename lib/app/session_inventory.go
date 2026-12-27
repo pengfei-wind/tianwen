@@ -11,6 +11,7 @@ import (
 	"tw_wind/lib/economy"
 	"tw_wind/lib/fabao"
 	"tw_wind/lib/pet"
+	"tw_wind/lib/player"
 	"tw_wind/lib/protocol"
 )
 
@@ -20,10 +21,10 @@ func (s *GameSession) buildItemSyncPacket(subCmd int8, item *Item, slot int8, gr
 	if s.player == nil || item == nil {
 		return nil
 	}
-	isEquip := isEquipmentItem(item)
+	isEquip := player.IsEquipmentItem(item)
 	shortDur := item.Durability
 	shortMaxDur := item.MaxDurability
-	protoID := config.ClientPrototypeID(item.TemplateID, effectiveEquipQuality(item))
+	protoID := config.ClientPrototypeID(item.TemplateID, player.EffectiveEquipQuality(item))
 	identifiedShort := int16(0)
 	levelByte := int8(0)
 	ucMonopoly := int16(0)
@@ -86,7 +87,7 @@ func (s *GameSession) buildItemSyncPacket(subCmd int8, item *Item, slot int8, gr
 
 	priceVal := priceOverride
 	if priceVal < 0 {
-		priceVal = ResolveItemBasePrice(item)
+		priceVal = player.ResolveItemBasePrice(item)
 	}
 
 	pkt := protocol.NewPacket(protocol.OpInventorySync)
@@ -515,7 +516,7 @@ func (s *GameSession) handleOpenInlayPanel(equipInstanceID int64) {
 		return
 	}
 	equip.SyncMetaFromTemplate()
-	normalizeItemLegacyGems(equip)
+	player.NormalizeItemLegacyGems(equip)
 	if !equip.IsWing() && equip.SocketCount <= 0 {
 		if equip.IsFabao() {
 			s.SendNotice(fmt.Sprintf("【%s】尚未开启凹槽，请先前往长安法宝大师处开启凹槽", equip.Name))
@@ -542,12 +543,12 @@ func (s *GameSession) sendInlayPanelData(equip *Item) {
 		return
 	}
 	equip.SyncMetaFromTemplate()
-	normalizeItemLegacyGems(equip)
+	player.NormalizeItemLegacyGems(equip)
 
 	isWing := equip.IsWing()
 	if isWing {
 		equip.SocketCount = config.MaxEquipmentSockets
-		EnsureWingInlaidFeatherIDs(equip)
+		player.EnsureWingInlaidFeatherIDs(equip)
 	}
 
 	openPkt := protocol.NewPacket(protocol.OpInventoryAction)
@@ -851,10 +852,10 @@ func (s *GameSession) handleEquipItem(instanceID int64) {
 		s.sendItemSyncPacket(oldItem, 0, gridSlot)
 	}
 
-	if isVisualEquipSlot(equippedItem.Slot) {
+	if player.IsVisualEquipSlot(equippedItem.Slot) {
 		var extraClear []int8
 		if oldItem != nil && oldItem.Slot == EquipSlotWeapon {
-			if oldClass, _, _ := resolveWeaponVisualByItem(oldItem, s.player.SectCode); oldClass > 0 {
+			if oldClass, _, _ := player.ResolveWeaponVisualByItem(oldItem, s.player.SectCode); oldClass > 0 {
 				extraClear = append(extraClear, oldClass)
 			}
 		}
@@ -867,7 +868,7 @@ func (s *GameSession) handleEquipItem(instanceID int64) {
 	_ = s.SavePlayer()
 
 	afterSets := EvaluateEquipmentSets(s.player.Equipment)
-	if hasNewEquipSetActivated(beforeSets, afterSets) {
+	if player.HasNewEquipSetActivated(beforeSets, afterSets) {
 		s.sendActiveSetActivationNotice()
 	}
 
@@ -897,10 +898,10 @@ func (s *GameSession) handleUnequipItem(slot int8, instanceID int64) {
 	ackPkt.AddInt(int32(unequippedItem.InstanceID))
 	_ = s.SendPacket(ackPkt)
 
-	if isVisualEquipSlot(unequippedItem.Slot) {
+	if player.IsVisualEquipSlot(unequippedItem.Slot) {
 		var extraClear []int8
 		if unequippedItem.Slot == EquipSlotWeapon {
-			if oldClass, _, _ := resolveWeaponVisualByItem(unequippedItem, s.player.SectCode); oldClass > 0 {
+			if oldClass, _, _ := player.ResolveWeaponVisualByItem(unequippedItem, s.player.SectCode); oldClass > 0 {
 				extraClear = append(extraClear, oldClass)
 			}
 		}

@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"tw_wind/lib/player"
 )
 
 // OnlinePlayerSnapshot 在线玩家状态只读快照
@@ -305,7 +306,7 @@ func buildOnlineSnapshot(ref onlineEntryRef) (OnlinePlayerSnapshot, bool) {
 		snap.AccountID = p.AccountID
 	}
 	snap.Username = p.Username
-	snap.VipLevel = ClampVipLevel(p.VipLevel)
+	snap.VipLevel = player.ClampVipLevel(p.VipLevel)
 	snap.CharID = p.CharID
 	snap.CharName = p.Name
 	snap.SlotIndex = p.SlotIndex
@@ -329,7 +330,7 @@ func buildOnlineSnapshot(ref onlineEntryRef) (OnlinePlayerSnapshot, bool) {
 			snap.Username = ref.session.username
 		}
 		if snap.VipLevel == 0 && ref.session.vipLevel > 0 {
-			snap.VipLevel = ClampVipLevel(ref.session.vipLevel)
+			snap.VipLevel = player.ClampVipLevel(ref.session.vipLevel)
 		}
 		if snap.RemoteAddr == "" && ref.session.conn != nil && ref.session.conn.RemoteAddr() != nil {
 			snap.RemoteAddr = ref.session.conn.RemoteAddr().String()
@@ -446,7 +447,7 @@ func (pm *PlayerManager) UpdateAccountVipLevel(accountID int64, vipLevel int8) {
 	if pm == nil || accountID <= 0 {
 		return
 	}
-	clamped := ClampVipLevel(vipLevel)
+	clamped := player.ClampVipLevel(vipLevel)
 	pm.mu.RLock()
 	p := pm.players[accountID]
 	sess := pm.sessions[accountID]

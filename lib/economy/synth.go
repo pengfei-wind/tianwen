@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand"
 	"sort"
+	"sync"
 	"time"
 
 	"tw_wind/config"
@@ -11,14 +12,64 @@ import (
 	"tw_wind/lib/protocol"
 )
 
-// SynthStepInterval 批量合成每轮间隔，确保先展示结果弹窗再露出下一轮进度条
-var SynthStepInterval = 2 * time.Second
+const (
+	// DefaultSynthStepInterval 批量合成默认每轮间隔，确保先展示结果弹窗再露出下一轮进度条
+	DefaultSynthStepInterval = 2 * time.Second
+	// DefaultSynthUnlockDelay 末尾结果下发后默认延迟解锁合成面板的时长
+	DefaultSynthUnlockDelay = 1100 * time.Millisecond
+)
 
-// SynthUnlockDelay 末尾结果下发后延迟解锁合成面板的时长
-var SynthUnlockDelay = 1100 * time.Millisecond
+var (
+	synthConfigMu     sync.RWMutex
+	synthStepInterval = DefaultSynthStepInterval
+	synthUnlockDelay  = DefaultSynthUnlockDelay
+	synthRollFunc     func() int
+)
 
-// SynthRollFunc 材料合成成功率随机钩子（0 至 99）
-var SynthRollFunc func() int
+// GetSynthStepInterval 返回当前生效的批量合成单步间隔
+func GetSynthStepInterval() time.Duration {
+	synthConfigMu.RLock()
+	d := synthStepInterval
+	synthConfigMu.RUnlock()
+	return d
+}
+
+// GetSynthUnlockDelay 返回当前生效的合成完成面板解锁延迟
+func GetSynthUnlockDelay() time.Duration {
+	synthConfigMu.RLock()
+	d := synthUnlockDelay
+	synthConfigMu.RUnlock()
+	return d
+}
+
+// SetSynthTimingForTest 替换材料合成节拍参数并返回恢复函数（测试用）
+func SetSynthTimingForTest(stepInterval, unlockDelay time.Duration) func() {
+	synthConfigMu.Lock()
+	prevStep := synthStepInterval
+	prevDelay := synthUnlockDelay
+	synthStepInterval = stepInterval
+	synthUnlockDelay = unlockDelay
+	synthConfigMu.Unlock()
+	return func() {
+		synthConfigMu.Lock()
+		synthStepInterval = prevStep
+		synthUnlockDelay = prevDelay
+		synthConfigMu.Unlock()
+	}
+}
+
+// SetSynthRollForTest 替换材料合成成功率随机源并返回恢复函数（测试用）
+func SetSynthRollForTest(fn func() int) func() {
+	synthConfigMu.Lock()
+	prev := synthRollFunc
+	synthRollFunc = fn
+	synthConfigMu.Unlock()
+	return func() {
+		synthConfigMu.Lock()
+		synthRollFunc = prev
+		synthConfigMu.Unlock()
+	}
+}
 
 const (
 	materialSynthFormID      int32 = 51
@@ -38,8 +89,11 @@ const (
 )
 
 func rollMaterialSynthChance() int {
-	if SynthRollFunc != nil {
-		return SynthRollFunc()
+	synthConfigMu.RLock()
+	fn := synthRollFunc
+	synthConfigMu.RUnlock()
+	if fn != nil {
+		return fn()
 	}
 	return rand.Intn(100)
 }
@@ -240,8 +294,8 @@ func handleMaterialSynthCraft(s SessionBridge, pkt *protocol.Packet, bindOnly bo
 		return
 	}
 
-	stepInterval := SynthStepInterval
-	unlockDelay := SynthUnlockDelay
+	stepInterval := GetSynthStepInterval()
+	unlockDelay := GetSynthUnlockDelay()
 	cancelCh := s.SynthState().ResetCancelChannel()
 
 	if s.SynthState().QuickMode {

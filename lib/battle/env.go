@@ -1,8 +1,6 @@
 package battle
 
 import (
-	"sort"
-
 	"tw_wind/lib/fuben"
 	"tw_wind/lib/player"
 	"tw_wind/lib/protocol"
@@ -11,10 +9,7 @@ import (
 
 // Session 回合制战斗与观战子系统依赖的在线会话接口
 type Session interface {
-	IsNil() bool
-	SessionPtrID() uintptr
-	SessionLock()
-	SessionUnlock()
+	social.OrderedLockable
 	IsClosed() bool
 	IsInWorld() bool
 	Player() *player.Player
@@ -64,7 +59,7 @@ func (st *SessionState) ResetForTest() {
 	if st == nil || st.Battle == nil {
 		return
 	}
-	st.Battle.stopAutoTurnTimer()
+	st.Battle.stopAutoTimer()
 	st.Battle.stopManualTurnTimer()
 	st.Battle.ackCtrl.stopLocked()
 	st.Battle.active = false
@@ -179,30 +174,15 @@ func (e *Env) updateScenePosition(charID, mapID int32, x, y int16) {
 }
 
 func lockSessionsInOrderSlice(sessions []Session) []Session {
-	unique := make([]Session, 0, len(sessions))
-	seen := make(map[uintptr]bool, len(sessions))
+	nonNil := make([]Session, 0, len(sessions))
 	for _, s := range sessions {
-		if isNilSession(s) {
-			continue
+		if !isNilSession(s) {
+			nonNil = append(nonNil, s)
 		}
-		ptr := s.SessionPtrID()
-		if seen[ptr] {
-			continue
-		}
-		seen[ptr] = true
-		unique = append(unique, s)
 	}
-	sort.Slice(unique, func(i, j int) bool {
-		return unique[i].SessionPtrID() < unique[j].SessionPtrID()
-	})
-	for _, s := range unique {
-		s.SessionLock()
-	}
-	return unique
+	return social.LockSessionsInOrder(nonNil)
 }
 
 func unlockSessionsInOrderSlice(locked []Session) {
-	for i := len(locked) - 1; i >= 0; i-- {
-		locked[i].SessionUnlock()
-	}
+	social.UnlockSessionsInOrder(locked)
 }

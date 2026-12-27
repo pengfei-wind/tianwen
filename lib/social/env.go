@@ -11,13 +11,18 @@ import (
 
 const trialPlayerModelID int32 = 100411
 
+// OrderedLockable 支持按唯一递增序号顺序加锁的会话抽象
+type OrderedLockable interface {
+	IsNil() bool
+	SessionOrderID() uint64
+	SessionLock()
+	SessionUnlock()
+}
+
 // Session 社交与场景广播子系统依赖的在线会话接口
 type Session interface {
 	comparable
-	IsNil() bool
-	SessionPtrID() uintptr
-	SessionLock()
-	SessionUnlock()
+	OrderedLockable
 	IsClosed() bool
 	IsInWorld() bool
 	Player() *player.Player
@@ -88,22 +93,23 @@ func (e *Env[S]) notifyTeamMembershipChanged(removed, remaining []int32, disband
 	}
 }
 
-func lockSessionsInOrderSlice[S Session](sessions []S) []S {
+// LockSessionsInOrder 按会话序号升序去重加锁，避免多会话并发交叉加锁导致死锁
+func LockSessionsInOrder[S OrderedLockable](sessions []S) []S {
 	unique := make([]S, 0, len(sessions))
-	seen := make(map[uintptr]bool, len(sessions))
+	seen := make(map[uint64]bool, len(sessions))
 	for _, s := range sessions {
 		if s.IsNil() {
 			continue
 		}
-		ptr := s.SessionPtrID()
-		if seen[ptr] {
+		id := s.SessionOrderID()
+		if seen[id] {
 			continue
 		}
-		seen[ptr] = true
+		seen[id] = true
 		unique = append(unique, s)
 	}
 	sort.Slice(unique, func(i, j int) bool {
-		return unique[i].SessionPtrID() < unique[j].SessionPtrID()
+		return unique[i].SessionOrderID() < unique[j].SessionOrderID()
 	})
 	for _, s := range unique {
 		s.SessionLock()
@@ -111,8 +117,17 @@ func lockSessionsInOrderSlice[S Session](sessions []S) []S {
 	return unique
 }
 
-func unlockSessionsInOrderSlice[S Session](locked []S) {
+// UnlockSessionsInOrder 按加锁逆序释放会话锁
+func UnlockSessionsInOrder[S OrderedLockable](locked []S) {
 	for i := len(locked) - 1; i >= 0; i-- {
 		locked[i].SessionUnlock()
 	}
+}
+
+func lockSessionsInOrderSlice[S Session](sessions []S) []S {
+	return LockSessionsInOrder(sessions)
+}
+
+func unlockSessionsInOrderSlice[S Session](locked []S) {
+	UnlockSessionsInOrder(locked)
 }

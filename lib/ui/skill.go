@@ -10,24 +10,24 @@ import (
 
 // Form 187 技能面板及组件编号
 const (
-	SkillListFormID    int32 = 187
-	SkillListFormBase  int32 = 187000
-	SkillTabMenJi      int32 = 187016
-	SkillTabMenXiu     int32 = 187001
-	SkillPagePrev      int32 = 187003
-	SkillPageNext      int32 = 187004
-	SkillListTable     int32 = 187005
-	SkillTabTongXiu    int32 = 187006
-	SkillTabLife       int32 = 187007
-	SkillTabFabao      int32 = 187017
-	SkillPageLabel     int32 = 187008
-	SkillTitleWidget   int32 = 187010
-	SkillColName       int32 = 187011
-	SkillSoftLeft      int32 = 187012
-	SkillSoftRight     int32 = 187013
-	SkillColLevel      int32 = 187014
-	SkillColStatus     int32 = 187015
-	SkillChromeReturn  int32 = 187020
+	SkillListFormID   int32 = 187
+	SkillListFormBase int32 = 187000
+	SkillTabMenJi     int32 = 187016
+	SkillTabMenXiu    int32 = 187001
+	SkillPagePrev     int32 = 187003
+	SkillPageNext     int32 = 187004
+	SkillListTable    int32 = 187005
+	SkillTabTongXiu   int32 = 187006
+	SkillTabLife      int32 = 187007
+	SkillTabFabao     int32 = 187017
+	SkillPageLabel    int32 = 187008
+	SkillTitleWidget  int32 = 187010
+	SkillColName      int32 = 187011
+	SkillSoftLeft     int32 = 187012
+	SkillSoftRight    int32 = 187013
+	SkillColLevel     int32 = 187014
+	SkillColStatus    int32 = 187015
+	SkillChromeReturn int32 = 187020
 
 	SkillDetailIcon       int32 = 187030
 	SkillDetailName       int32 = 187031

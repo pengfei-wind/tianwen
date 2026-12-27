@@ -26,7 +26,7 @@ func (e *Env) DetachOnCloseLocked(s Session) CloseCleanup {
 	c.activeSpectating = st.Spectating
 	st.Spectating = nil
 	if st.Battle != nil {
-		st.Battle.stopAutoTurnTimer()
+		st.Battle.stopAutoTimer()
 		if st.Battle.spar != nil {
 			c.activeSpar = st.Battle.spar
 		}

@@ -86,14 +86,14 @@ type EquippedItemInfo struct {
 
 // BattleConfig 战斗试炼配置
 type BattleConfig struct {
-	BattleType    string      `json:"battle_type"`
-	EnemyStats    CombatStats `json:"enemy_stats"`
-	Prompt        string      `json:"prompt"`
-	WinExp         int64  `json:"win_exp"`
-	WinSilver      int64  `json:"win_silver"`
-	WinCultivation int32  `json:"win_cultivation"`
-	IntroMessage   string `json:"intro"`
-	DefeatMessage string      `json:"defeat"`
+	BattleType     string      `json:"battle_type"`
+	EnemyStats     CombatStats `json:"enemy_stats"`
+	Prompt         string      `json:"prompt"`
+	WinExp         int64       `json:"win_exp"`
+	WinSilver      int64       `json:"win_silver"`
+	WinCultivation int32       `json:"win_cultivation"`
+	IntroMessage   string      `json:"intro"`
+	DefeatMessage  string      `json:"defeat"`
 }
 
 // RealmConfig 秘境传送配置

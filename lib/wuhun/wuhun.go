@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"sync"
 )
 
 // 人物武魂消耗、等级与概率常量
@@ -18,13 +19,31 @@ const (
 	BatchUpgradeCount         = 10
 )
 
-// UpgradeRollFunc 武魂强化随机钩子（默认 rand.Intn(100)），供测试注入确定性随机值
-var UpgradeRollFunc func() int
+var (
+	upgradeRollMu   sync.RWMutex
+	upgradeRollFunc func() int
+)
+
+// SetUpgradeRollForTest 替换武魂强化随机源并返回恢复函数，供测试注入确定性随机值
+func SetUpgradeRollForTest(fn func() int) func() {
+	upgradeRollMu.Lock()
+	prev := upgradeRollFunc
+	upgradeRollFunc = fn
+	upgradeRollMu.Unlock()
+	return func() {
+		upgradeRollMu.Lock()
+		upgradeRollFunc = prev
+		upgradeRollMu.Unlock()
+	}
+}
 
 // RollChance 生成单次武魂强化随机判定值（0 至 99）
 func RollChance() int {
-	if UpgradeRollFunc != nil {
-		return UpgradeRollFunc()
+	upgradeRollMu.RLock()
+	fn := upgradeRollFunc
+	upgradeRollMu.RUnlock()
+	if fn != nil {
+		return fn()
 	}
 	return rand.Intn(100)
 }

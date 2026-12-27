@@ -35,8 +35,8 @@ const (
 	MaxFriends              = 100
 	MaxBlacklist            = 50
 	friendRequestTTL        = 2 * time.Minute
-	friendGiftIntimacyDelta       = int32(5)
-	quickMatchMaxResults          = 3
+	friendGiftIntimacyDelta = int32(5)
+	quickMatchMaxResults    = 3
 )
 
 type friendRequest struct {
@@ -619,7 +619,8 @@ func (e *Env[S]) handleFriendAccept(s S, requesterID int32, requesterName string
 		}
 		if reqSess.IsClosed() || !reqSess.IsInWorld() || reqSess.Player() == nil || reqSess.Player().CharID != req.requesterID {
 			unlockSessionsInOrderSlice(locked)
-			var zeroS S; reqSess = zeroS
+			var zeroS S
+			reqSess = zeroS
 		} else {
 			selfPlayer := s.Player()
 			reqPlayer := reqSess.Player()
@@ -1082,5 +1083,5 @@ func (e *Env[S]) handleQuickMatchFriends(s S) {
 		e.sendFriendNotice(s, "当前暂无可推荐的在线仙友")
 		return
 	}
-	e.sendFriendNotice(s, "推荐仙友：" + strings.Join(candidates, "、"))
+	e.sendFriendNotice(s, "推荐仙友："+strings.Join(candidates, "、"))
 }

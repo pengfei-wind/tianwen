@@ -1212,7 +1212,9 @@ func (e *Env[S]) handleSeePlayerAddBlacklist(s S, target *player.Player) {
 	_ = s.SavePlayer()
 	if removedSelf {
 		_ = s.SendPacket(newFriendRemovePacket(targetID))
-		if e.RemoveOfflineFriend != nil { e.RemoveOfflineFriend(targetID, selfID) }
+		if e.RemoveOfflineFriend != nil {
+			e.RemoveOfflineFriend(targetID, selfID)
+		}
 	}
 	_ = s.SendPacket(newFriendSyncPacket(friendPushAddBlack, []friendSyncEntry{
 		buildFriendEntryForPlayer(target, false, 0),
