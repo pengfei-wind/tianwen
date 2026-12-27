@@ -267,6 +267,7 @@ func (s *Server) registerGameRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/system/fuben-reset", s.guard.Protect(RoleReadOnly, s.handleGetFubenReset))
 	mux.Handle("POST /api/system/fuben-reset", s.guard.Protect(RoleOperator, s.handleFubenReset))
 	mux.Handle("POST /api/system/items/purge", s.guard.Protect(RoleSuperAdmin, s.handleGlobalItemPurge))
+	mux.Handle("POST /api/system/items/unbind", s.guard.Protect(RoleSuperAdmin, s.handleGlobalItemUnbind))
 
 	mux.Handle("GET /api/transfers", s.guard.Protect(RoleReadOnly, s.handleListTransfers))
 }

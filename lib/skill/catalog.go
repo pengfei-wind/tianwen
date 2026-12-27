@@ -2,6 +2,7 @@ package skill
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"sync"
 
@@ -235,10 +236,13 @@ func registerWushuangCatalog() {
 	})
 	setCatalogPage(int(SectWushuang), TabMenJi, 1, []CatalogEntry{
 		{Name: "千里神行", MaxLevel: 1, IconID: IconID(5871616, 1)},
-		{Name: "回马枪", MaxLevel: 1, IconID: IconID(5511616, 12)},
+		{Name: "回马枪", MaxLevel: 20, IconID: IconID(5511616, 12)},
 		{Name: "威震四方", MaxLevel: 10, IconID: IconID(5511616, 20)},
 		{Name: "勇者无惧", MaxLevel: 10, IconID: IconID(5511616, 24)},
 		{Name: "暴雨梨花", MaxLevel: 10, IconID: IconID(5871616, 24)},
+	})
+	setCatalogPage(int(SectWushuang), TabMenJi, 2, []CatalogEntry{
+		{Name: "热血沸腾", MaxLevel: 10, IconID: IconID(5511616, 21)},
 	})
 	setCatalogPage(int(SectWushuang), TabMenXiu, 0, []CatalogEntry{
 		{Name: "十方无敌", MaxLevel: 150, IconID: IconID(5511616, 12)},
@@ -651,15 +655,24 @@ func DefaultTemplatesForSect(sectCode int) []DefaultTemplate {
 		rows := ListRows(sectCode, TabMenJi, page)
 		for idx, row := range rows {
 			clientID := ResolveClientID(sectCode, TabMenJi, page, idx, row.Name)
+			costType := int8(0)
 			costVal := int32(15)
-			if logic := config.GetSkillLogic(row.Name); logic != nil && logic.CostMP > 0 {
-				costVal = logic.CostMP
+			if logic := config.GetSkillLogic(row.Name); logic != nil {
+				if logic.CostMaxHPRate > 0 {
+					costType = 1
+					costVal = int32(math.Round(logic.CostMaxHPRate * 100))
+					if costVal < 1 {
+						costVal = 1
+					}
+				} else if logic.CostMP > 0 {
+					costVal = logic.CostMP
+				}
 			}
 			out = append(out, DefaultTemplate{
 				SkillID:   clientID,
 				Name:      row.Name,
 				Level:     1,
-				CostType:  0,
+				CostType:  costType,
 				CostValue: costVal,
 			})
 		}

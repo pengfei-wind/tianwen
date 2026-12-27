@@ -1093,9 +1093,15 @@ func (p *Player) computeTotalStatsLocked() CombatStats {
 	total.Add(p.TitleBonus)
 	total.Add(p.Cultivations.GetBonusStats())
 
-	for _, skill := range p.Skills.Skills {
-		if skill != nil {
-			total.Add(skill.BonusStats)
+	for _, sk := range p.Skills.Skills {
+		if sk != nil {
+			total.Add(sk.BonusStats)
+			if sk.Level > 0 {
+				physAtk, magAtk, maxHP := config.CalcPassivePanelBonus(sk.Name, sk.Level)
+				total.PhysAtk += physAtk
+				total.MagAtk += magAtk
+				total.MaxHP += maxHP
+			}
 		}
 	}
 
@@ -2272,15 +2278,19 @@ func defaultCharacterListAppearance(spriteID int32, gender int8) CharacterListAp
 	}
 }
 
-// resolveBattleSpriteID 碧云门派或持弓进战时将骨骼百位切为 3，以匹配拉弓/举弓动画
+// resolveBattleSpriteID 按当前手持武器类别（未持武时按门派）切换骨骼百位，匹配八大门派普攻与施法动画
 func resolveBattleSpriteID(spriteID int32, weaponClass, sectCode int8) int32 {
 	if spriteID < 100000 || spriteID >= 300000 {
 		return spriteID
 	}
-	if sectCode != SectBiyun && weaponClass != SectBiyun {
+	targetClass := weaponClass
+	if targetClass < SectWushuang || targetClass > SectTianxuan {
+		targetClass = sectCode
+	}
+	if targetClass < SectWushuang || targetClass > SectTianxuan {
 		return spriteID
 	}
-	return (spriteID/100000)*100000 + int32(SectBiyun)*100 + (spriteID % 100)
+	return (spriteID/100000)*100000 + int32(targetClass)*100 + (spriteID % 100)
 }
 
 // sectCodeToName 门派编码转中文名

@@ -462,6 +462,7 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 	s.sendMapInfo(scene.MapID, scene.MapName)
 	_ = s.SendPacket(ui.DynamicMenuPacket("0_0_社交关系@排行榜", ""))
 	_ = s.SendPacket(ui.LineSyncPacket(0))
+	s.ensureCharacterSkills()
 	s.sendPlayerBaseData(player)
 	s.sendCharacterSkillList()
 	s.sendMapNPCs()

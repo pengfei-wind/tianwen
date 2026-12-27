@@ -198,3 +198,74 @@ func (p *Player) PurgeItems(filter ItemPurgeFilter, dryRun bool) ItemPurgeStats 
 	}
 	return st
 }
+
+func unbindInventoryItems(inv *Inventory, filter ItemPurgeFilter, dryRun bool) int {
+	if inv == nil {
+		return 0
+	}
+	inv.mu.Lock()
+	defer inv.mu.Unlock()
+	if len(inv.Slots) == 0 {
+		return 0
+	}
+	unbound := 0
+	for _, it := range inv.Slots {
+		if it == nil || !it.IsBind || !MatchItemForPurge(it, filter) {
+			continue
+		}
+		unbound++
+		if !dryRun {
+			it.IsBind = false
+		}
+	}
+	return unbound
+}
+
+// UnbindItems 扫描并可选解除角色背包、材料背包、装备栏、法宝栏、仓库、精魄槽与商店回购中命中且已绑定物品的绑定状态
+func (p *Player) UnbindItems(filter ItemPurgeFilter, dryRun bool) ItemPurgeStats {
+	var st ItemPurgeStats
+	if p == nil {
+		return st
+	}
+	mode := strings.ToLower(strings.TrimSpace(filter.Mode))
+
+	st.Bag = unbindInventoryItems(p.Bag, filter, dryRun)
+	st.MaterialBag = unbindInventoryItems(p.MaterialBag, filter, dryRun)
+	st.Equipment = unbindInventoryItems(p.Equipment, filter, dryRun)
+	st.Storage = unbindInventoryItems(p.Storage, filter, dryRun)
+	st.EssenceSlot = unbindInventoryItems(p.EssenceSlot, filter, dryRun)
+
+	p.mu.Lock()
+	if p.Fabao != nil {
+		for i := 0; i < FabaoEquipSlotCount; i++ {
+			it := p.Fabao.Slots[i]
+			if it == nil || !it.IsBind {
+				continue
+			}
+			if mode == "all_fabao" || MatchItemForPurge(it, filter) {
+				st.Fabao++
+				if !dryRun {
+					it.IsBind = false
+				}
+			}
+		}
+	}
+
+	if len(p.ShopBuyback) > 0 {
+		for _, entry := range p.ShopBuyback {
+			if entry == nil || entry.Item == nil || !entry.Item.IsBind {
+				continue
+			}
+			if MatchItemForPurge(entry.Item, filter) {
+				st.Buyback++
+				if !dryRun {
+					entry.Item.IsBind = false
+				}
+			}
+		}
+	}
+	p.mu.Unlock()
+
+	st.Total = st.Bag + st.MaterialBag + st.Equipment + st.Fabao + st.Storage + st.EssenceSlot + st.Buyback
+	return st
+}

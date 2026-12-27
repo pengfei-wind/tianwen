@@ -580,3 +580,53 @@ func (s *Server) handleGlobalItemPurge(w http.ResponseWriter, r *http.Request) {
 		"result": result,
 	})
 }
+
+type globalItemUnbindRequest struct {
+	Mode         string `json:"mode"`
+	ItemName     string `json:"item_name"`
+	TemplateID   int32  `json:"template_id"`
+	IncludeMails bool   `json:"include_mails"`
+	DryRun       bool   `json:"dry_run"`
+	Confirm      string `json:"confirm"`
+}
+
+func (s *Server) handleGlobalItemUnbind(w http.ResponseWriter, r *http.Request) {
+	var req globalItemUnbindRequest
+	if !s.decodeJSON(w, r, &req) {
+		return
+	}
+	if !req.DryRun && strings.TrimSpace(req.Confirm) != "UNBIND_ALL_ITEMS" {
+		WriteError(w, http.StatusBadRequest, "confirm_mismatch", "二次确认口令必须填写 UNBIND_ALL_ITEMS")
+		return
+	}
+
+	result, err := app.UnbindGlobalItems(s.gameStore, app.ItemPurgeFilter{
+		Mode:       req.Mode,
+		ItemName:   req.ItemName,
+		TemplateID: req.TemplateID,
+	}, req.IncludeMails, req.DryRun)
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "item_unbind_failed", err.Error())
+		return
+	}
+
+	if !req.DryRun {
+		s.recordAudit(r, "system.items.unbind", "system", result.Mode, map[string]any{
+			"mode":                result.Mode,
+			"item_name":           result.ItemName,
+			"template_id":         result.TemplateID,
+			"include_mails":       result.IncludeMails,
+			"scanned_characters":  result.ScannedCharacters,
+			"affected_characters": result.AffectedCharacters,
+			"kicked_online":       result.KickedOnline,
+			"total_items_unbound": result.TotalItemsUnbound,
+			"mails_unbound":       result.MailsUnbound,
+			"breakdown":           result.Breakdown,
+		})
+	}
+
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"result": result,
+	})
+}

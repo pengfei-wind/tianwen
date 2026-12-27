@@ -1028,21 +1028,62 @@ func registerPenglaiBattleSkills() {
 
 func registerWushuangBattleSkills() {
 	RegisterSkillLogicByName("无懈可击", &SkillLogic{
-		Sect:       "无双",
-		Name:       "无懈可击",
-		Scope:      SkillScopeSelf,
-		TargetMode: SkillTargetSingle,
-		CostMP:     15,
-		Formula: SkillFormula{
-			EffectType:   EffectTypeHealHP,
-			BaseAmount:   210,
-			AttackRate:   0.90,
-			LevelScaling: 25,
-			CanCrit:      true,
+		Sect:          "无双",
+		Name:          "无懈可击",
+		Scope:         SkillScopeSelf,
+		TargetMode:    SkillTargetSingle,
+		TargetCount:   1,
+		CostMP:        45,
+		CooldownTurns: 5,
+		Buff: &SkillBuffConfig{
+			TargetSelf:    true,
+			Name:          "无懈可击状态",
+			BuffType:      BuffTypeDefenseBonus,
+			Duration:      5,
+			SkipFirstTick: true,
+			DisplayText:   "无懈",
+			DisplayVisual: 10,
+			Effects: []BuffEffectStat{
+				{EffectKey: "减伤", BaseValue: 0.32, LevelGrowth: 0.33 / 9.0, IsPercent: true, UsesLevelMinusOne: true},
+				{EffectKey: "全攻", BaseValue: -0.48, LevelGrowth: 0, IsPercent: true},
+			},
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
 			TargetEffect: VisualCrescent,
+		},
+	})
+
+	RegisterSkillLogicByName("东风破", &SkillLogic{
+		Sect:        "无双",
+		Name:        "东风破",
+		Scope:       SkillScopeEnemy,
+		TargetMode:  SkillTargetSingle,
+		TargetCount: 1,
+		CostMP:      22,
+		Formula: SkillFormula{
+			EffectType:   EffectTypePhysicalDamage,
+			BaseAmount:   20,
+			AttackRate:   1.00,
+			LevelScaling: 20,
+			Variance:     0.05,
+			CanCrit:      true,
+		},
+		Buff: &SkillBuffConfig{
+			TargetSelf:    false,
+			Name:          "东风破状态",
+			BuffType:      BuffTypeDefenseMod,
+			Duration:      3,
+			SkipFirstTick: true,
+			DisplayText:   "破防",
+			DisplayVisual: 20,
+			Effects: []BuffEffectStat{
+				{EffectKey: "物防", BaseValue: 0, LevelGrowth: -0.01, IsPercent: true},
+			},
+		},
+		Visuals: SkillVisuals{
+			ActionType:   SkillMotionCast,
+			TargetEffect: 0,
 		},
 	})
 
@@ -1067,44 +1108,54 @@ func registerWushuangBattleSkills() {
 	})
 
 	RegisterSkillLogicByName("万岳朝宗", &SkillLogic{
-		Sect:        "无双",
-		Name:        "万岳朝宗",
-		Scope:       SkillScopeEnemy,
-		TargetMode:  SkillTargetMulti,
-		TargetCount: 3,
-		CostMP:      22,
+		Sect:                 "无双",
+		Name:                 "万岳朝宗",
+		Scope:                SkillScopeEnemy,
+		TargetMode:           SkillTargetSingle,
+		TargetCount:          1,
+		CostMP:               30,
+		RestAfterCastTurns:   1,
+		HitRates:             []float64{0.55, 0.55, 0.55},
+		ContinuousMeleeCombo: true,
 		Formula: SkillFormula{
 			EffectType:   EffectTypePhysicalDamage,
-			BaseAmount:   200,
-			AttackRate:   1.20,
-			LevelScaling: 20,
+			BaseAmount:   160,
+			AttackRate:   0.55,
+			LevelScaling: 16,
 			Variance:     0.05,
 			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
-			ActionType:   SkillMotionCast,
-			TargetEffect: VisualBoulders,
+			ActionType:     SkillMotionDash,
+			AttackerEffect: 0,
+			TargetEffect:   0,
 		},
 	})
 
 	RegisterSkillLogicByName("横扫千军", &SkillLogic{
-		Sect:        "无双",
-		Name:        "横扫千军",
-		Scope:       SkillScopeEnemy,
-		TargetMode:  SkillTargetSingle,
-		TargetCount: 1,
-		CostMP:      20,
+		Sect:                 "无双",
+		Name:                 "横扫千军",
+		Scope:                SkillScopeEnemy,
+		TargetMode:           SkillTargetSingle,
+		TargetCount:          1,
+		CostMP:               0,
+		CostMaxHPRate:        0.30,
+		MinHPRate:            0.50,
+		RestAfterCastTurns:   1,
+		HitRates:             []float64{0.60, 0.60, 0.60, 0.60},
+		ContinuousMeleeCombo: true,
 		Formula: SkillFormula{
 			EffectType:   EffectTypePhysicalDamage,
 			BaseAmount:   190,
-			AttackRate:   1.15,
+			AttackRate:   0.60,
 			LevelScaling: 18,
 			Variance:     0.05,
 			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
-			ActionType:   SkillMotionDash,
-			TargetEffect: VisualYellowSlash,
+			ActionType:     SkillMotionDash,
+			AttackerEffect: 0,
+			TargetEffect:   0,
 		},
 	})
 
@@ -1130,20 +1181,28 @@ func registerWushuangBattleSkills() {
 	RegisterSkillLogicByName("回马枪", &SkillLogic{
 		Sect:       "无双",
 		Name:       "回马枪",
-		Scope:      SkillScopeEnemy,
+		Scope:      SkillScopeSelf,
 		TargetMode: SkillTargetSingle,
-		CostMP:     18,
-		Formula: SkillFormula{
-			EffectType:   EffectTypePhysicalDamage,
-			BaseAmount:   260,
-			AttackRate:   1.50,
-			LevelScaling: 25,
-			Variance:     0.05,
-			CanCrit:      true,
+		IsPassive:  true,
+		CostMP:     0,
+		Buff: &SkillBuffConfig{
+			TargetSelf:    true,
+			Name:          "回马枪状态",
+			BuffType:      BuffTypeAttackFollowUp,
+			Duration:      99,
+			IsPermanent:   true,
+			DisplayText:   "回马枪",
+			DisplayVisual: 41,
+			Effects: []BuffEffectStat{
+				{EffectKey: "追击率", BaseValue: 0.10, LevelGrowth: 0.01, IsPercent: true},
+				{EffectKey: "追击系数", BaseValue: 0.30, LevelGrowth: 0, IsPercent: true},
+				{EffectKey: "追击提成", BaseValue: 40, LevelGrowth: 15, IsPercent: false, UsesLevelMinusOne: true},
+			},
 		},
 		Visuals: SkillVisuals{
-			ActionType:   SkillMotionDash,
-			TargetEffect: VisualIceThrust,
+			ActionType:     SkillMotionCast,
+			AttackerEffect: 0,
+			TargetEffect:   VisualWeizhen,
 		},
 	})
 
@@ -1173,42 +1232,35 @@ func registerWushuangBattleSkills() {
 		Name:       "勇者无惧",
 		Scope:      SkillScopeSelf,
 		TargetMode: SkillTargetSingle,
-		CostMP:     15,
-		Formula: SkillFormula{
-			EffectType:   EffectTypeHealHP,
-			BaseAmount:   240,
-			AttackRate:   1.00,
-			LevelScaling: 28,
-			CanCrit:      true,
+		IsPassive:  true,
+		CostMP:     0,
+		PassivePanelEffects: []BuffEffectStat{
+			{EffectKey: "物攻", BaseValue: 0, LevelGrowth: 20, IsPercent: false},
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualCrescent,
+			TargetEffect: 0,
+		},
+	})
+
+	RegisterSkillLogicByName("热血沸腾", &SkillLogic{
+		Sect:       "无双",
+		Name:       "热血沸腾",
+		Scope:      SkillScopeSelf,
+		TargetMode: SkillTargetSingle,
+		IsPassive:  true,
+		CostMP:     0,
+		PassivePanelEffects: []BuffEffectStat{
+			{EffectKey: "生命上限", BaseValue: 0, LevelGrowth: 50, IsPercent: false},
+		},
+		Visuals: SkillVisuals{
+			ActionType:   SkillMotionCast,
+			TargetEffect: 0,
 		},
 	})
 }
 
 func registerBiyunBattleSkills() {
-	RegisterSkillLogicByName("东风破", &SkillLogic{
-		Sect:       "碧云",
-		Name:       "东风破",
-		Scope:      SkillScopeEnemy,
-		TargetMode: SkillTargetSingle,
-		CostMP:     15,
-		Formula: SkillFormula{
-			EffectType:   EffectTypePhysicalDamage,
-			BaseAmount:   210,
-			AttackRate:   1.35,
-			LevelScaling: 22,
-			Variance:     0.05,
-			CanCrit:      true,
-		},
-		Visuals: SkillVisuals{
-			ActionType:   SkillMotionDash,
-			TargetEffect: VisualBoomerang,
-		},
-	})
-
 	RegisterSkillLogicByName("暴雨梨花", &SkillLogic{
 		Sect:        "碧云",
 		Name:        "暴雨梨花",

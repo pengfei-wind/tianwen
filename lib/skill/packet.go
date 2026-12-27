@@ -1,6 +1,8 @@
 package skill
 
 import (
+	"math"
+
 	"tw_wind/config"
 	"tw_wind/lib/protocol"
 	"tw_wind/lib/ui"
@@ -102,6 +104,13 @@ func BuildBattleRecords(sectCode int, lookup func(clientID int32, name string) (
 				if logic.ConsumeAllSP {
 					resourceType = 2
 					cost = 12
+				} else if logic.CostMaxHPRate > 0 {
+					resourceType = 1
+					permille := int32(math.Round(logic.CostMaxHPRate * 1000))
+					if permille < 10 {
+						permille = 10
+					}
+					cost = permille*10 + 4
 				} else if logic.CostMP > 0 {
 					cost = logic.CostMP*10 + 2
 				}

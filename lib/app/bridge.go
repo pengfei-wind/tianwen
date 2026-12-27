@@ -1550,6 +1550,10 @@ func (s *GameSession) ensureCharacterSkills() bool {
 		}
 	}
 	if changed {
+		p.RecalculateStats()
+		if s.stage == StageInWorld {
+			s.SyncVitals()
+		}
 		_ = s.SavePlayer()
 	}
 	return changed
@@ -1832,6 +1836,11 @@ func (a *skillSessionAdapter) UpgradeLearnedSkill(skillName string, addLevel, ma
 		if target.Level > maxLevel {
 			target.Level = maxLevel
 		}
+	}
+	if a.s.player != nil {
+		a.s.player.RecalculateStats()
+		a.s.SyncVitals()
+		a.s.syncSceneRealmBadge()
 	}
 	return target.Level, false
 }

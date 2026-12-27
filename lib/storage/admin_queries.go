@@ -1021,6 +1021,21 @@ func (s *SQLiteStore) ClearMailItemAttachment(mailID int64) error {
 	return err
 }
 
+// UpdateMailItemAttachmentData 更新未领取邮件的物品附件序列化数据
+func (s *SQLiteStore) UpdateMailItemAttachmentData(mailID int64, attachmentData []byte) error {
+	if s == nil || s.writeDB == nil {
+		return ErrNotFound
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.writeDB.Exec(`
+	UPDATE mails
+	SET attachment_data = ?
+	WHERE mail_id = ? AND is_claimed = 0 AND attachment_type != 0
+	`, attachmentData, mailID)
+	return err
+}
+
 // BackupToFile 执行 VACUUM INTO 生成单文件备份
 func (s *SQLiteStore) BackupToFile(destPath string) error {
 	if s == nil || s.writeDB == nil {

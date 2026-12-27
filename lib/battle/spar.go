@@ -148,8 +148,9 @@ type SparBattle struct {
 	env *Env
 	mu                 sync.Mutex
 	fighters           []*sparFighter
-	round              int32
-	nextEffectKey      int16
+	round                int32
+	nextEffectKey        int16
+	followUpHitThisRound map[int32]bool
 	turnOpenedAt       time.Time
 	awaitingAck        bool
 	ackCtrl            battleAckController
@@ -759,6 +760,8 @@ func (sb *SparBattle) start() {
 		if sb.isActiveFighter(viewer) {
 			for _, availPkt := range buildBattleSkillAvailabilityPackets(&viewer.skillAvail, battleSkillAvailContext{
 				Player:            viewer.player,
+				HP:                viewer.hp,
+				MaxHP:             effectiveBattleMaxHP(viewer.maxHP, viewer.buffs),
 				MP:                viewer.mp,
 				SP:                viewer.sp,
 				Cooldowns:         viewer.cooldowns,
@@ -1177,6 +1180,30 @@ func (sb *SparBattle) queueActionWithEffectsLocked(
 	actionName string,
 	effects ...BattleEffect,
 ) {
+	sb.queueActionWithHitsAndEffectsLocked(
+		out,
+		attackerID,
+		actionType,
+		1,
+		attackerEffect,
+		targetID,
+		targetEffect,
+		actionName,
+		effects...,
+	)
+}
+
+func (sb *SparBattle) queueActionWithHitsAndEffectsLocked(
+	out *[]battleOutboundPacket,
+	attackerID int32,
+	actionType int32,
+	hitCount int32,
+	attackerEffect int32,
+	targetID int32,
+	targetEffect int32,
+	actionName string,
+	effects ...BattleEffect,
+) {
 	actionType, actionName = normalizeBattleActionMeta(actionType, targetEffect, actionName)
 	targetID = resolveBattleActionTargetID(actionType, targetID, effects)
 	sb.roundActionCount++
@@ -1185,7 +1212,7 @@ func (sb *SparBattle) queueActionWithEffectsLocked(
 	if len(effects) > 0 {
 		effPkt = newBattleEffectsPacket(effectKey, effects...)
 	}
-	actPkt := newBattleActionPacket(sb.round, attackerID, targetID, actionType, attackerEffect, targetEffect, effectKey, actionName)
+	actPkt := newBattleActionPacketWithHits(sb.round, attackerID, targetID, actionType, hitCount, attackerEffect, targetEffect, effectKey, actionName)
 	for _, viewer := range sb.fighters {
 		if !sb.isActiveFighter(viewer) || viewer.session.IsClosed() {
 			continue
@@ -3397,10 +3424,26 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 			}
 			return false
 		}
+	} else if logic.CostMaxHPRate > 0 && logic.CostMP == 0 {
+		costMP = 0
 	} else if skill.IsToggleable(sub.skillName) && logic.CostMP == 0 {
 		costMP = 0
 	} else if logic.CostMP > 0 {
 		costMP = logic.CostMP
+	}
+	var costHP int32
+	effMaxHP := effectiveBattleMaxHP(actor.maxHP, actor.buffs)
+	if logic.CostMaxHPRate > 0 {
+		costHP = logic.CalcHPCost(effMaxHP)
+	}
+	if !logic.MeetsMinHPRequirement(actor.hp, effMaxHP) || (costHP > 0 && actor.hp <= costHP) {
+		if actor.session != nil {
+			*out = append(*out, battleOutboundPacket{
+				dst: actor.session,
+				pkt: newSystemNoticePacket(fmt.Sprintf("气血不足，无法施放%s，改用普通攻击。", sub.skillName)),
+			})
+		}
+		return false
 	}
 	if actor.mp < costMP {
 		return false
@@ -3413,6 +3456,9 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 	} else {
 		actor.mp -= costMP
 		actor.sp = clampInt16(int32(actor.sp)+int32(defaultBattleSkillSPGain), 0, int32(actor.maxSP))
+	}
+	if costHP > 0 {
+		actor.hp -= costHP
 	}
 
 	isMagical := logic.Formula.EffectType != config.EffectTypePhysicalDamage
@@ -3531,8 +3577,144 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 		skillLevel = 1
 	}
 	if len(logic.HitRates) > 1 && logic.Scope == config.SkillScopeEnemy {
+		if logic.ContinuousMeleeCombo {
+			type comboGuardBlock struct {
+				guardID  int32
+				targetID int32
+			}
+			var guardBlocks []comboGuardBlock
+			seenGuardBlock := make(map[comboGuardBlock]bool)
+			var magicTargets []*sparFighter
+			seenMagicTarget := make(map[int32]bool)
+			steps := make([][]BattleEffect, 0, len(logic.HitRates))
+			var landedTargets []sparFollowUpTarget
+			for hitIdx := range logic.HitRates {
+				var curHP *int32
+				var curDefending bool
+				var curCamp int16
+				var defender config.BattleStats
+				if primaryTarget != nil {
+					if primaryTarget.hp <= 0 {
+						break
+					}
+					curHP = &primaryTarget.hp
+					curDefending = primaryTarget.defending
+					curCamp = primaryTarget.camp
+					defender = primaryTarget.toCombatStats(isMagical)
+					player.ApplyFabaoSectModifiers(
+						&caster, actor.player, isFabaoEffectActive(actor.fabaoEffect),
+						&defender, primaryTarget.player, isFabaoEffectActive(primaryTarget.fabaoEffect),
+					)
+					player.ApplyFabaoRandomAttackModifiers(&defender, actor.player, isMagical, true, isBackRowBattlePos(primaryTarget.position))
+					player.ApplyFabaoRandomDefendModifiers(&defender, primaryTarget.player, isMagical, true, isBackRowBattlePos(actor.position))
+				} else if primaryPet != nil {
+					if primaryPet.HP <= 0 {
+						break
+					}
+					curHP = &primaryPet.HP
+					curDefending = primaryPet.defending
+					curCamp = primaryPet.Camp
+					defender = buildPetConfigBattleStats(primaryPet, isMagical)
+					player.ApplyFabaoAttackPetModifiers(&defender, actor.player, isFabaoEffectActive(actor.fabaoEffect))
+					player.ApplyFabaoRandomAttackModifiers(&defender, actor.player, isMagical, false, isBackRowBattlePos(primaryPet.Position))
+				} else {
+					break
+				}
+				hit, _ := calcMultiHitStepDamage(logic, hitIdx, caster, defender, int32(skillLevel))
+				var stepEffects []BattleEffect
+				if hit.IsDodged {
+					stepEffects = append(stepEffects, textBattleEffect(primaryID, "闪避"))
+				} else {
+					if primaryTarget != nil {
+						landedTargets = append(landedTargets, sparFollowUpTarget{fighter: primaryTarget})
+					} else if primaryPet != nil {
+						landedTargets = append(landedTargets, sparFollowUpTarget{pet: primaryPet})
+					}
+					ignoreDef := hitIdx > 0 && logic.BreakGuardAfterFirstHit
+					guard, guarded := sb.findActiveGuardForTargetLocked(curCamp, primaryID, hitIdx, logic.BreakGuardAfterFirstHit)
+					targetDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, curDefending, !ignoreDef && guarded && guard.hp != nil, ignoreDef)
+					if primaryTarget != nil {
+						stepEffects = append(stepEffects, sb.applySparFighterDamageLocked(primaryTarget, targetDmg, false, true)...)
+						if isMagical && !seenMagicTarget[primaryTarget.unitID] {
+							seenMagicTarget[primaryTarget.unitID] = true
+							magicTargets = append(magicTargets, primaryTarget)
+						}
+					} else if primaryPet != nil {
+						stepEffects = append(stepEffects, applyBattleDamageToPetWithBuffs(primaryPet, targetDmg)...)
+					} else {
+						stepEffects = append(stepEffects, applyBattleDamageToPet(primaryID, curHP, targetDmg)...)
+					}
+					if !ignoreDef && guarded && guard.hp != nil {
+						pair := comboGuardBlock{guardID: guard.unitID, targetID: primaryID}
+						if !seenGuardBlock[pair] {
+							seenGuardBlock[pair] = true
+							guardBlocks = append(guardBlocks, pair)
+						}
+						stepEffects = append(stepEffects, sb.applySparGuardDamageLocked(guard, guardDmg)...)
+						if isMagical && guard.fighter != nil && !seenMagicTarget[guard.fighter.unitID] {
+							seenMagicTarget[guard.fighter.unitID] = true
+							magicTargets = append(magicTargets, guard.fighter)
+						}
+					}
+				}
+				steps = append(steps, stepEffects)
+			}
+			applySkillCooldown(&actor.cooldowns, logic)
+			recordFabaoSkillCast(&actor.fabaoCastCounts, &actor.fabaoEffect, logic)
+
+			var costEffects []BattleEffect
+			hpEff, hasHP := resourceBattleEffect(actor.unitID, "HP", costHP)
+			mpEff, hasMP := resourceBattleEffect(actor.unitID, "MP", costMP)
+			if hasHP || hasMP {
+				// 先置 caster.h=true，使紧随其后的扣血或扣蓝效果立刻同步刷新头顶状态条
+				costEffects = append(costEffects, battleBusyUnlockEffect(actor.unitID))
+				if hasHP {
+					costEffects = append(costEffects, hpEff)
+				}
+				if hasMP {
+					costEffects = append(costEffects, mpEff)
+				}
+				appendSkillCooldownApplyEffect(&costEffects, actor.unitID, logic)
+				sb.queueActionWithHitsAndEffectsLocked(
+					out, actor.unitID, battleActionClientFloat, 0, 0, 0, 0, sub.skillName, costEffects...,
+				)
+			}
+			for _, pair := range guardBlocks {
+				sb.queueGuardInterceptLocked(out, pair.guardID, pair.targetID)
+			}
+			if len(steps) > 0 {
+				firstEffects := steps[0]
+				if !hasHP && !hasMP {
+					appendSkillCooldownApplyEffect(&firstEffects, actor.unitID, logic)
+				}
+				sb.queueActionWithHitsAndEffectsLocked(
+					out, actor.unitID, battleActionNormal, continuousComboHitCount(len(steps)), 0, primaryID, 0, sub.skillName, firstEffects...,
+				)
+				for i := 1; i < len(steps); i++ {
+					sb.queueActionWithHitsAndEffectsLocked(
+						out, 0, battleActionClientFloat, 0, 0, primaryID, 0, sub.skillName, steps[i]...,
+					)
+				}
+			}
+			if restEff, ok := applyRestAfterCastIfNeeded(&actor.buffs, actor.unitID, logic, int32(skillLevel)); ok {
+				sb.queueActionWithHitsAndEffectsLocked(
+					out, actor.unitID, battleActionClientFloat, 0, 0, 0, 0, "休息", restEff,
+				)
+			}
+			for _, defender := range magicTargets {
+				sb.maybeTriggerSparMagicDamageHealLocked(out, defender)
+			}
+			anyHitLanded := len(landedTargets) > 0
+			if anyHitLanded {
+				sb.maybeTriggerSparAttackFollowUpLocked(out, actor, landedTargets, false)
+			}
+			if anyHitLanded && primaryTarget != nil && primaryTarget.hp > 0 && !isIncapacitatedBuffs(primaryTarget.buffs) {
+				sb.maybeTriggerSparCounterLocked(out, primaryTarget, actor)
+			}
+			return true
+		}
 		hitsExecuted := 0
-		anyHitLanded := false
+		var landedTargets []sparFollowUpTarget
 		for hitIdx := range logic.HitRates {
 			var curHP *int32
 			var curDefending bool
@@ -3572,7 +3754,11 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 			if hit.IsDodged {
 				stepEffects = append(stepEffects, textBattleEffect(primaryID, "闪避"))
 			} else {
-				anyHitLanded = true
+				if primaryTarget != nil {
+					landedTargets = append(landedTargets, sparFollowUpTarget{fighter: primaryTarget})
+				} else if primaryPet != nil {
+					landedTargets = append(landedTargets, sparFollowUpTarget{pet: primaryPet})
+				}
 				ignoreDef := hitIdx > 0 && logic.BreakGuardAfterFirstHit
 				guard, guarded := sb.findActiveGuardForTargetLocked(curCamp, primaryID, hitIdx, logic.BreakGuardAfterFirstHit)
 				targetDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, curDefending, !ignoreDef && guarded && guard.hp != nil, ignoreDef)
@@ -3595,6 +3781,9 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 				}
 			}
 			if hitIdx == 0 {
+				if hpEffect, ok := resourceBattleEffect(actor.unitID, "HP", costHP); ok {
+					stepEffects = append(stepEffects, hpEffect)
+				}
 				if mpEffect, ok := resourceBattleEffect(actor.unitID, "MP", costMP); ok {
 					stepEffects = append(stepEffects, mpEffect)
 				}
@@ -3605,6 +3794,12 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 			if hitIdx == len(logic.HitRates)-1 && hitsExecuted == len(logic.HitRates) {
 				if fatigueEff, ok := applyShuanglongFatigueIfNeeded(&actor.buffs, actor.unitID, logic, int32(skillLevel)); ok {
 					stepEffects = append(stepEffects, fatigueEff)
+				}
+			}
+			targetDead := (primaryTarget != nil && primaryTarget.hp <= 0) || (primaryPet != nil && primaryPet.HP <= 0)
+			if hitIdx == len(logic.HitRates)-1 || targetDead {
+				if restEff, ok := applyRestAfterCastIfNeeded(&actor.buffs, actor.unitID, logic, int32(skillLevel)); ok {
+					stepEffects = append(stepEffects, restEff)
 				}
 			}
 			sb.queueActionWithEffectsLocked(
@@ -3620,6 +3815,10 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 			for _, defender := range stepMagicTargets {
 				sb.maybeTriggerSparMagicDamageHealLocked(out, defender)
 			}
+		}
+		anyHitLanded := len(landedTargets) > 0
+		if anyHitLanded {
+			sb.maybeTriggerSparAttackFollowUpLocked(out, actor, landedTargets, false)
 		}
 		if anyHitLanded && primaryTarget != nil && primaryTarget.hp > 0 && !isIncapacitatedBuffs(primaryTarget.buffs) {
 			sb.maybeTriggerSparCounterLocked(out, primaryTarget, actor)
@@ -3898,6 +4097,23 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 					effects = append(effects, spdEff)
 				}
 			}
+		} else if logic.Buff.BuffType == config.BuffTypeDefenseMod && logic.Scope == config.SkillScopeEnemy {
+			for _, bt := range affectedTargets {
+				if bt == nil || bt.hp <= 0 || dodgedTargets[bt.unitID] {
+					continue
+				}
+				if defEff, ok := applyDefenseDebuffToTarget(bt.unitID, &bt.buffs, logic, sub.skillName, skillLevel); ok {
+					effects = append(effects, defEff)
+				}
+			}
+			for _, pt := range affectedPets {
+				if pt == nil || pt.HP <= 0 || dodgedTargets[pt.ID] {
+					continue
+				}
+				if defEff, ok := applyDefenseDebuffToTarget(pt.ID, &pt.Buffs, logic, sub.skillName, skillLevel); ok {
+					effects = append(effects, defEff)
+				}
+			}
 		} else if logic.Scope == config.SkillScopeAlly && !logic.Buff.IsPermanent && (logic.Buff.BuffType == config.BuffTypeSpeedMod || logic.Buff.BuffType == config.BuffTypeDamageBonus) {
 			buffTargets := affectedTargets
 			if len(buffTargets) == 0 && primaryTarget != nil {
@@ -3944,6 +4160,12 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 	}
 
 	appendSelfExtraBuffEffects(&effects, actor.unitID, &actor.buffs, logic, sub.skillName, skillLevel)
+	if restEff, ok := applyRestAfterCastIfNeeded(&actor.buffs, actor.unitID, logic, int32(skillLevel)); ok {
+		effects = append(effects, restEff)
+	}
+	if hpEffect, ok := resourceBattleEffect(actor.unitID, "HP", costHP); ok {
+		effects = append(effects, hpEffect)
+	}
 	if spEffect, ok := resourceBattleEffect(actor.unitID, "SP", spentSP); ok {
 		effects = append(effects, spEffect)
 	}
@@ -3988,10 +4210,153 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 	for _, defender := range magicHitFighters {
 		sb.maybeTriggerSparMagicDamageHealLocked(out, defender)
 	}
+	if logic.Formula.EffectType != 0 && logic.Scope == config.SkillScopeEnemy {
+		var followUpTargets []sparFollowUpTarget
+		seenFollowUp := make(map[int32]bool, len(plan.Hits))
+		for _, hit := range plan.Hits {
+			if hit.IsDodged || hit.IsHeal || seenFollowUp[hit.TargetID] {
+				continue
+			}
+			if ht := sb.findFighterByUnitIDLocked(hit.TargetID); ht != nil {
+				seenFollowUp[ht.unitID] = true
+				followUpTargets = append(followUpTargets, sparFollowUpTarget{fighter: ht})
+				continue
+			}
+			if _, pet := sb.findPetByUnitIDLocked(hit.TargetID); pet != nil {
+				seenFollowUp[pet.ID] = true
+				followUpTargets = append(followUpTargets, sparFollowUpTarget{pet: pet})
+			}
+		}
+		if len(followUpTargets) > 0 {
+			sb.maybeTriggerSparAttackFollowUpLocked(out, actor, followUpTargets, isGroupFollowUpSkill(logic))
+		}
+	}
 	if logic.Formula.EffectType != 0 && logic.Scope == config.SkillScopeEnemy && primaryTarget != nil && primaryTarget.hp > 0 && !isIncapacitatedBuffs(primaryTarget.buffs) {
 		sb.maybeTriggerSparCounterLocked(out, primaryTarget, actor)
 	}
 	return true
+}
+
+type sparFollowUpTarget struct {
+	fighter *sparFighter
+	pet     *battlePetCombatant
+}
+
+func (sb *SparBattle) maybeTriggerSparAttackFollowUpLocked(out *[]battleOutboundPacket, actor *sparFighter, targets []sparFollowUpTarget, isGroup bool) {
+	if actor == nil || actor.hp <= 0 || len(targets) == 0 {
+		return
+	}
+	ok, rate, atkRate, flatBonus, fName, fLvl, fVis := resolveEffectiveAttackFollowUpSpec(actor.player, actor.skills, actor.buffs)
+	if !ok {
+		return
+	}
+	collectEligibleLiving := func() []sparFollowUpTarget {
+		var res []sparFollowUpTarget
+		for _, opp := range sb.fighters {
+			if opp != nil && opp.camp != actor.camp && sb.canActFighter(opp) && !sb.followUpHitThisRound[opp.unitID] {
+				res = append(res, sparFollowUpTarget{fighter: opp})
+			}
+		}
+		for _, opp := range sb.fighters {
+			if opp != nil && opp.camp != actor.camp && sb.canActPet(opp) && !sb.followUpHitThisRound[opp.pet.ID] {
+				res = append(res, sparFollowUpTarget{pet: opp.pet})
+			}
+		}
+		return res
+	}
+	var fEffects []BattleEffect
+	firstTargetID := int32(0)
+	strikeTarget := func(chosen sparFollowUpTarget) {
+		if sb.followUpHitThisRound == nil {
+			sb.followUpHitThisRound = make(map[int32]bool)
+		}
+		if chosen.fighter != nil {
+			tf := chosen.fighter
+			sb.followUpHitThisRound[tf.unitID] = true
+			casterStats := actor.toCombatStats(false)
+			defStats := tf.toCombatStats(false)
+			player.ApplyFabaoSectModifiers(
+				&casterStats, actor.player, isFabaoEffectActive(actor.fabaoEffect),
+				&defStats, tf.player, isFabaoEffectActive(tf.fabaoEffect),
+			)
+			player.ApplyFabaoRandomAttackModifiers(&defStats, actor.player, false, true, isBackRowBattlePos(tf.position))
+			player.ApplyFabaoRandomDefendModifiers(&defStats, tf.player, false, true, isBackRowBattlePos(actor.position))
+			fHit := config.ResolveDamageHit(casterStats, defStats, config.CounterAttackSpec(atkRate, flatBonus, int32(fLvl)))
+			if fHit.IsDodged {
+				fEffects = append(fEffects, textBattleEffect(tf.unitID, "闪避"))
+			} else {
+				fEffects = append(fEffects, sb.applySparFighterDamageLocked(tf, fHit.Amount, false, true)...)
+			}
+			if firstTargetID == 0 {
+				firstTargetID = tf.unitID
+			}
+			return
+		}
+		tp := chosen.pet
+		sb.followUpHitThisRound[tp.ID] = true
+		casterStats := actor.toCombatStats(false)
+		petStats := buildPetConfigBattleStats(tp, false)
+		player.ApplyFabaoAttackPetModifiers(&petStats, actor.player, isFabaoEffectActive(actor.fabaoEffect))
+		player.ApplyFabaoRandomAttackModifiers(&petStats, actor.player, false, false, isBackRowBattlePos(tp.Position))
+		fHit := config.ResolveDamageHit(casterStats, petStats, config.CounterAttackSpec(atkRate, flatBonus, int32(fLvl)))
+		if fHit.IsDodged {
+			fEffects = append(fEffects, textBattleEffect(tp.ID, "闪避"))
+		} else {
+			fEffects = append(fEffects, applyBattleDamageToPetWithBuffs(tp, fHit.Amount)...)
+		}
+		if firstTargetID == 0 {
+			firstTargetID = tp.ID
+		}
+	}
+	if isGroup {
+		eligible := collectEligibleLiving()
+		if len(eligible) == 0 || battleRandFloat() >= rate {
+			return
+		}
+		for _, idx := range sampleFollowUpIndices(len(targets), len(eligible)) {
+			strikeTarget(eligible[idx])
+		}
+	} else {
+		for _, t := range targets {
+			var chosen sparFollowUpTarget
+			var aliveID int32
+			if t.fighter != nil && sb.canActFighter(t.fighter) {
+				aliveID = t.fighter.unitID
+				chosen = t
+			} else if t.pet != nil && t.pet.HP > 0 {
+				aliveID = t.pet.ID
+				chosen = t
+			}
+			if aliveID != 0 {
+				if sb.followUpHitThisRound[aliveID] {
+					continue
+				}
+			} else {
+				eligible := collectEligibleLiving()
+				if len(eligible) == 0 {
+					break
+				}
+				chosen = eligible[0]
+			}
+			if battleRandFloat() >= rate {
+				continue
+			}
+			strikeTarget(chosen)
+		}
+	}
+	if len(fEffects) == 0 || firstTargetID == 0 {
+		return
+	}
+	sb.queueActionWithEffectsLocked(
+		out,
+		actor.unitID,
+		battleActionSkill,
+		0,
+		firstTargetID,
+		fVis,
+		fName,
+		fEffects...,
+	)
 }
 
 func (sb *SparBattle) maybeTriggerSparMagicDamageHealLocked(out *[]battleOutboundPacket, defender *sparFighter) {
@@ -4108,6 +4473,9 @@ func (sb *SparBattle) executeSparNormalAttackLocked(out *[]battleOutboundPacket,
 				sb.maybeTriggerSparMagicDamageHealLocked(out, guardFighter)
 			}
 		}
+		if !hit.IsDodged {
+			sb.maybeTriggerSparAttackFollowUpLocked(out, actor, []sparFollowUpTarget{{fighter: target}}, false)
+		}
 		if !hit.IsDodged && target.hp > 0 && !isIncapacitatedBuffs(target.buffs) {
 			sb.maybeTriggerSparCounterLocked(out, target, actor)
 		}
@@ -4145,6 +4513,9 @@ func (sb *SparBattle) executeSparNormalAttackLocked(out *[]battleOutboundPacket,
 		)
 		if isMagical && !hit.IsDodged && guardFighter != nil && guardFighter.hp > 0 {
 			sb.maybeTriggerSparMagicDamageHealLocked(out, guardFighter)
+		}
+		if !hit.IsDodged {
+			sb.maybeTriggerSparAttackFollowUpLocked(out, actor, []sparFollowUpTarget{{pet: targetPet}}, false)
 		}
 	}
 }
@@ -4298,6 +4669,7 @@ func (sb *SparBattle) scheduleAckTimeoutLocked(expectedRound int32) {
 func (sb *SparBattle) advanceNextRoundLocked() []battleOutboundPacket {
 	sb.awaitingAck = false
 	sb.round++
+	sb.followUpHitThisRound = nil
 	for _, f := range sb.fighters {
 		if f != nil {
 			f.pendingCmd = nil
@@ -4329,6 +4701,8 @@ func (sb *SparBattle) advanceNextRoundLocked() []battleOutboundPacket {
 		if sb.isActiveFighter(f) && !f.session.IsClosed() {
 			for _, availPkt := range buildBattleSkillAvailabilityPackets(&f.skillAvail, battleSkillAvailContext{
 				Player:            f.player,
+				HP:                f.hp,
+				MaxHP:             effectiveBattleMaxHP(f.maxHP, f.buffs),
 				MP:                f.mp,
 				SP:                f.sp,
 				Cooldowns:         f.cooldowns,

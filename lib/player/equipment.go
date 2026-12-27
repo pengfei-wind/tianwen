@@ -3385,7 +3385,7 @@ func (p *Player) CraftFabao(fabaoTemplateID int32) (*FabaoCraftResult, error) {
 		Quality:       config.QualityGood,
 		Count:         1,
 		MaxStack:      1,
-		IsBind:        bindSand || bindPolish,
+		IsBind:        false,
 		Durability:    200,
 		MaxDurability: 200,
 	}
@@ -3438,15 +3438,12 @@ func (p *Player) UpgradeFabaoLevel(instanceID int64) (*FabaoUpgradeResult, error
 		return nil, fmt.Errorf("材料不足：法宝升级需要 法宝打磨石 x%d（当前拥有 %d）", polishCost, ownedPolish)
 	}
 
-	removedIDs, updatedMats, usedBind, err := p.ConsumeBagTemplate(fabao.PolishStoneID, polishCost)
+	removedIDs, updatedMats, _, err := p.ConsumeBagTemplate(fabao.PolishStoneID, polishCost)
 	if err != nil {
 		return nil, err
 	}
 
 	item.RequiredLevel = nextLevel
-	if usedBind {
-		item.IsBind = true
-	}
 	item.SyncMetaFromTemplate()
 	item.CalculateScore()
 	if eqSlot >= 0 {
@@ -3505,16 +3502,13 @@ func (p *Player) UpgradeFabaoQuality(instanceID int64) (*FabaoQualityUpgradeResu
 		return nil, fmt.Errorf("材料不足：法宝升品需要 %s x%d（当前拥有 %d）", sandSpec.Name, fabao.QualitySandCost, ownedSand)
 	}
 
-	rmSand, updSand, bindSand, err := p.ConsumeBagTemplate(sandSpec.TemplateID, fabao.QualitySandCost)
+	rmSand, updSand, _, err := p.ConsumeBagTemplate(sandSpec.TemplateID, fabao.QualitySandCost)
 	if err != nil {
 		return nil, err
 	}
 
 	item.Quality = sandSpec.TargetQuality
 	item.TemplateID = fabao.ClientProtoID(tpl.KindIndex, item.Quality, tpl.IconFrame)
-	if bindSand {
-		item.IsBind = true
-	}
 	item.SyncMetaFromTemplate()
 	item.CalculateScore()
 	if eqSlot >= 0 {
@@ -3565,7 +3559,7 @@ func (p *Player) ExchangePolishForSand(sandTier int8) (*FabaoSandExchangeResult,
 	if err != nil {
 		return nil, err
 	}
-	addedSand, addErr := p.AddBagStackWithBind(sandSpec.TemplateID, sandSpec.Name, 1, usedBind)
+	addedSand, addErr := p.AddBagStackWithBind(sandSpec.TemplateID, sandSpec.Name, 1, false)
 	if addErr != nil {
 		_, _ = p.AddBagStackWithBind(fabao.PolishStoneID, "法宝打磨石", sandSpec.ExchangePolishCost, usedBind)
 		return nil, addErr
@@ -3574,7 +3568,7 @@ func (p *Player) ExchangePolishForSand(sandTier int8) (*FabaoSandExchangeResult,
 		SandTier:       sandTier,
 		SandName:       sandSpec.Name,
 		PolishConsumed: sandSpec.ExchangePolishCost,
-		IsBind:         usedBind,
+		IsBind:         false,
 		RemovedMatIDs:  rmPolish,
 		UpdatedMats:    append(updPolish, addedSand...),
 	}, nil
@@ -3721,7 +3715,7 @@ func (p *Player) ChangeFabaoTemplate(instanceID int64, targetTemplateID int32) (
 		return nil, fmt.Errorf("材料不足：法宝更换需要 法宝打磨石 x%d（当前拥有 %d）", fabao.ChangeTemplatePolishCost, ownedPolish)
 	}
 
-	removedIDs, updatedMats, usedBind, err := p.ConsumeBagTemplate(fabao.PolishStoneID, fabao.ChangeTemplatePolishCost)
+	removedIDs, updatedMats, _, err := p.ConsumeBagTemplate(fabao.PolishStoneID, fabao.ChangeTemplatePolishCost)
 	if err != nil {
 		return nil, err
 	}
@@ -3729,9 +3723,6 @@ func (p *Player) ChangeFabaoTemplate(instanceID int64, targetTemplateID int32) (
 	oldName := item.Name
 	item.TemplateID = targetTpl.ProtoIDForQuality(item.Quality)
 	item.Name = targetTpl.Name
-	if usedBind {
-		item.IsBind = true
-	}
 	item.SyncMetaFromTemplate()
 	item.CalculateScore()
 	if eqSlot >= 0 {

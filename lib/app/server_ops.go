@@ -55,6 +55,23 @@ type GlobalItemPurgeResult struct {
 	SampleCharacters   []string       `json:"sample_characters,omitempty"`
 }
 
+// GlobalItemUnbindResult 全服物品解绑结果汇总
+type GlobalItemUnbindResult struct {
+	DryRun             bool           `json:"dry_run"`
+	Mode               string         `json:"mode"`
+	ItemName           string         `json:"item_name,omitempty"`
+	TemplateID         int32          `json:"template_id,omitempty"`
+	IncludeMails       bool           `json:"include_mails"`
+	ScannedCharacters  int            `json:"scanned_characters"`
+	AffectedCharacters int            `json:"affected_characters"`
+	AffectedOnline     int            `json:"affected_online"`
+	KickedOnline       int            `json:"kicked_online"`
+	TotalItemsUnbound  int            `json:"total_items_unbound"`
+	MailsUnbound       int            `json:"mails_unbound"`
+	Breakdown          ItemPurgeStats `json:"breakdown"`
+	SampleCharacters   []string       `json:"sample_characters,omitempty"`
+}
+
 var (
 	serverOpsMu       sync.RWMutex
 	maintenanceState  = MaintenanceConfig{Message: defaultMaintenanceMessage}
@@ -430,6 +447,179 @@ func PurgeGlobalItems(store *storage.SQLiteStore, filter ItemPurgeFilter, dryRun
 		if !dryRun {
 			if err := store.ClearMailItemAttachment(mail.MailID); err != nil {
 				return nil, fmt.Errorf("清理邮件 #%d 附件失败: %w", mail.MailID, err)
+			}
+		}
+	}
+
+	return res, nil
+}
+
+func unbindMailAttachmentData(mail *storage.MailRecord, filter ItemPurgeFilter) ([]byte, bool) {
+	if mail == nil || mail.IsClaimed || mail.AttachmentType == storage.MailAttachNone || len(mail.AttachmentData) == 0 {
+		return nil, false
+	}
+	var item player.Item
+	if err := json.Unmarshal(mail.AttachmentData, &item); err != nil {
+		return nil, false
+	}
+	if item.Name == "" {
+		item.Name = mail.AttachmentName
+	}
+	if !item.IsBind || !player.MatchItemForPurge(&item, filter) {
+		return nil, false
+	}
+	item.IsBind = false
+	updated, err := json.Marshal(&item)
+	if err != nil {
+		return nil, false
+	}
+	return updated, true
+}
+
+// UnbindGlobalItems 扫描并可选解除全服所有角色及可选未领邮件中匹配物品的绑定状态
+func UnbindGlobalItems(store *storage.SQLiteStore, filter ItemPurgeFilter, includeMails bool, dryRun bool) (*GlobalItemUnbindResult, error) {
+	if store == nil {
+		return nil, errors.New("游戏数据库未就绪")
+	}
+	mode := strings.ToLower(strings.TrimSpace(filter.Mode))
+	switch mode {
+	case "all_fabao":
+	case "name":
+		if strings.TrimSpace(filter.ItemName) == "" {
+			return nil, errors.New("按名称解绑时必须填写物品名称")
+		}
+	case "template_id":
+		if filter.TemplateID == 0 {
+			return nil, errors.New("按模板 ID 解绑时必须填写有效的非零模板编号")
+		}
+	default:
+		return nil, errors.New("解绑模式仅支持 all_fabao、name 或 template_id")
+	}
+	filter.Mode = mode
+	filter.ItemName = strings.TrimSpace(filter.ItemName)
+
+	records, err := store.ListAllCharacterRecords()
+	if err != nil {
+		return nil, err
+	}
+
+	res := &GlobalItemUnbindResult{
+		DryRun:            dryRun,
+		Mode:              filter.Mode,
+		ItemName:          filter.ItemName,
+		TemplateID:        filter.TemplateID,
+		IncludeMails:      includeMails,
+		ScannedCharacters: len(records),
+	}
+
+	const maxSampleNames = 20
+	addSample := func(name string, charID int32) {
+		if len(res.SampleCharacters) < maxSampleNames {
+			res.SampleCharacters = append(res.SampleCharacters, fmt.Sprintf("%s(#%d)", name, charID))
+		}
+	}
+
+	for _, rec := range records {
+		if rec == nil {
+			continue
+		}
+
+		// 在线角色先以内存态判断是否命中；实际解绑前先存档踢下线再重读最新记录写库
+		onlinePlayer, isOnline := OnlinePlayers.FindPlayerByCharID(rec.CharID)
+		if isOnline && onlinePlayer != nil {
+			hitStats := onlinePlayer.UnbindItems(filter, true)
+			if hitStats.Total == 0 {
+				continue
+			}
+			res.AffectedCharacters++
+			res.AffectedOnline++
+			addSample(rec.Name, rec.CharID)
+			if dryRun {
+				res.Breakdown.Bag += hitStats.Bag
+				res.Breakdown.MaterialBag += hitStats.MaterialBag
+				res.Breakdown.Equipment += hitStats.Equipment
+				res.Breakdown.Fabao += hitStats.Fabao
+				res.Breakdown.Storage += hitStats.Storage
+				res.Breakdown.EssenceSlot += hitStats.EssenceSlot
+				res.Breakdown.Buyback += hitStats.Buyback
+				res.Breakdown.Total += hitStats.Total
+				res.TotalItemsUnbound += hitStats.Total
+				continue
+			}
+
+			if OnlinePlayers.KickAccountWithReason(rec.AccountID, "管理员正在批量解除指定物品绑定状态，请重新登录。") {
+				res.KickedOnline++
+			}
+			latestRec, getErr := store.GetCharacter(rec.CharID)
+			if getErr != nil {
+				return nil, getErr
+			}
+			rec = latestRec
+		}
+
+		p, err := player.NewPlayerFromRecord(rec)
+		if err != nil {
+			return nil, fmt.Errorf("解析角色 %s(#%d) 存档失败: %w", rec.Name, rec.CharID, err)
+		}
+		p.Reincarnation = rec.Reincarnation
+		p.AccountStatus = rec.Status
+		p.CreateTime = rec.CreatedAt
+		p.LastSaveTime = rec.UpdatedAt
+		p.Revision = rec.Revision
+
+		stats := p.UnbindItems(filter, dryRun)
+		if stats.Total == 0 {
+			continue
+		}
+
+		if !isOnline {
+			res.AffectedCharacters++
+			addSample(rec.Name, rec.CharID)
+		}
+		res.Breakdown.Bag += stats.Bag
+		res.Breakdown.MaterialBag += stats.MaterialBag
+		res.Breakdown.Equipment += stats.Equipment
+		res.Breakdown.Fabao += stats.Fabao
+		res.Breakdown.Storage += stats.Storage
+		res.Breakdown.EssenceSlot += stats.EssenceSlot
+		res.Breakdown.Buyback += stats.Buyback
+		res.Breakdown.Total += stats.Total
+		res.TotalItemsUnbound += stats.Total
+
+		if dryRun {
+			continue
+		}
+
+		outRec, encErr := p.ToRecord()
+		if encErr != nil {
+			return nil, fmt.Errorf("序列化角色 %s(#%d) 存档失败: %w", rec.Name, rec.CharID, encErr)
+		}
+		outRec.CharID = rec.CharID
+		outRec.AccountID = rec.AccountID
+		outRec.SlotIndex = rec.SlotIndex
+		outRec.Revision = rec.Revision
+
+		if saveErr := store.UpdateCharacterAdmin(outRec); saveErr != nil {
+			return nil, fmt.Errorf("保存角色 %s(#%d) 解绑结果失败: %w", rec.Name, rec.CharID, saveErr)
+		}
+	}
+
+	if includeMails {
+		mails, mailErr := store.ListUnclaimedItemMails()
+		if mailErr != nil {
+			return nil, mailErr
+		}
+		for _, mail := range mails {
+			updatedData, matched := unbindMailAttachmentData(mail, filter)
+			if !matched {
+				continue
+			}
+			res.MailsUnbound++
+			res.TotalItemsUnbound++
+			if !dryRun {
+				if err := store.UpdateMailItemAttachmentData(mail.MailID, updatedData); err != nil {
+					return nil, fmt.Errorf("更新邮件 #%d 附件解绑状态失败: %w", mail.MailID, err)
+				}
 			}
 		}
 	}

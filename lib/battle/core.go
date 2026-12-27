@@ -1338,6 +1338,15 @@ func applyBuffsToCombatStats(buffs []ActiveBuff, base config.BattleStats, isMagi
 				} else {
 					out.MagicalAttack += int32(math.Round(v))
 				}
+			case "全攻":
+				if eff.IsPercent {
+					physAtkPct += v
+					magAtkPct += v
+				} else {
+					delta := int32(math.Round(v))
+					out.PhysicalAttack += delta
+					out.MagicalAttack += delta
+				}
 			case "物防":
 				if eff.IsPercent {
 					physDefPct += v
@@ -1418,6 +1427,12 @@ func applyBuffsToCombatStats(buffs []ActiveBuff, base config.BattleStats, isMagi
 	if magDefPct != 0 {
 		out.MagicalDefense = int32(math.Round(float64(out.MagicalDefense) * (1.0 + magDefPct)))
 	}
+	if out.PhysicalAttack < 0 {
+		out.PhysicalAttack = 0
+	}
+	if out.MagicalAttack < 0 {
+		out.MagicalAttack = 0
+	}
 	if out.PhysicalDefense < 0 {
 		out.PhysicalDefense = 0
 	}
@@ -1462,11 +1477,11 @@ func buffDisplay(buff ActiveBuff) int32 {
 		return 43
 	case config.BuffTypeCharm:
 		return 44
-	case config.BuffTypeCounter:
+	case config.BuffTypeCounter, config.BuffTypeAttackFollowUp:
 		return 41
 	case config.BuffTypeMagicDamageHeal:
 		return 44
-	case config.BuffTypeMaxHPWeaken:
+	case config.BuffTypeMaxHPWeaken, config.BuffTypeRest:
 		return 20
 	case config.BuffTypeDefenseMod:
 		if hasNegativeBuffEffect(buff) {
@@ -2253,13 +2268,17 @@ func buffBattleEffect(targetID int32, buff ActiveBuff, displayText string) Battl
 }
 
 func buffTickBattleEffect(targetID int32, buff ActiveBuff) BattleEffect {
+	text := ""
+	if buff.BuffType == config.BuffTypeRest {
+		text = "休息"
+	}
 	return BattleEffect{
 		EntityID:   targetID,
 		Display:    buffDisplay(buff),
 		Code:       buffCode(buff),
 		EffectType: battleEffectStatus,
 		Delta:      0,
-		Text:       "",
+		Text:       text,
 		Trailing:   0,
 	}
 }
@@ -2369,6 +2388,8 @@ func (st *battleSkillAvailState) reset() {
 
 type battleSkillAvailContext struct {
 	Player            *player.Player
+	HP                int32
+	MaxHP             int32
 	MP                int32
 	SP                int16
 	Cooldowns         map[int32]*skillCooldownState
@@ -2420,6 +2441,18 @@ func isBattleSkillTemporarilyUnavailable(logic *config.SkillLogic, skillName str
 	}
 	if logic.ConsumeAllSP {
 		return ctx.SP <= 0
+	}
+	if logic.MinHPRate > 0 && !logic.MeetsMinHPRequirement(ctx.HP, ctx.MaxHP) {
+		return true
+	}
+	if logic.CostMaxHPRate > 0 {
+		costHP := logic.CalcHPCost(ctx.MaxHP)
+		if costHP > 0 && ctx.HP <= costHP {
+			return true
+		}
+		if logic.CostMP == 0 {
+			return false
+		}
 	}
 	costMP := defaultBattleSkillMPCost
 	if skill.IsToggleable(skillName) && logic.CostMP == 0 {
@@ -2881,7 +2914,15 @@ func (t *battleRoundSyncTracker) recordAction(attackerID, actionType, targetEffe
 	case attackerID == 0:
 		// 同归属解锁脉冲在客户端本身等待 800ms，足以让瞬时动作抵达打击帧
 		t.pendingInstantAnimUnits = nil
-		if len(effects) > 0 && effects[0].EntityID > 0 {
+		for _, eff := range effects {
+			if eff.EntityID > 0 && (eff.Code == battleLethalEffectCode || eff.Code == 10) {
+				if t.dotKilled == nil {
+					t.dotKilled = make(map[int32]bool)
+				}
+				t.dotKilled[eff.EntityID] = true
+			}
+		}
+		if len(effects) > 0 && effects[0].EntityID > 0 && effects[0].EffectType == 0 && !t.dotKilled[effects[0].EntityID] {
 			t.lastSameOwnerVisualUnit = effects[0].EntityID
 		}
 	case actionType == battleActionNormal || actionType == battleActionSkill:
@@ -3164,6 +3205,36 @@ func newBattleActionPacket(
 	effectKey int16,
 	actionName string,
 ) *protocol.Packet {
+	return newBattleActionPacketWithHits(
+		round, attackerID, targetID, actionType, 1, attackerEffect, targetEffect, effectKey, actionName,
+	)
+}
+
+// continuousComboHitCount 计算连续近战普攻下发给客户端的挥砍次数
+// 客户端后续伤害包固定间隔 800ms，8 帧普攻约 480ms，3/4 段伤害需多 1 次挥砍覆盖末段弹伤时机，避免提前回位后才弹出伤害
+func continuousComboHitCount(executedHits int) int32 {
+	if executedHits <= 0 {
+		return 1
+	}
+	if executedHits >= 3 {
+		return int32(executedHits + 1)
+	}
+	return int32(executedHits)
+}
+
+func newBattleActionPacketWithHits(
+	round, attackerID, targetID, actionType, hitCount, attackerEffect, targetEffect int32,
+	effectKey int16,
+	actionName string,
+) *protocol.Packet {
+	if actionType == battleActionNormal || actionType == battleActionSkill {
+		if hitCount <= 0 {
+			hitCount = 1
+		}
+	} else {
+		// 非动画动作在客户端不会触发动画结束回调清零 x2.m，写入 0 可确保 m.java:927/973 主动归零，避免污染后续多段连击冲刺
+		hitCount = 0
+	}
 	return protocol.NewPacket(protocol.OpBattleAction).
 		AddInt(round).
 		AddInt(attackerID).
@@ -3172,7 +3243,7 @@ func newBattleActionPacket(
 		AddInt(0).
 		AddInt(actionType).
 		AddInt(0).
-		AddInt(1).
+		AddInt(hitCount).
 		AddInt(attackerEffect).
 		AddInt(targetEffect).
 		AddInt(int32(effectKey)).
@@ -3837,8 +3908,17 @@ func isSleepingBuffs(buffs []ActiveBuff) bool {
 	return false
 }
 
+func isRestingBuffs(buffs []ActiveBuff) bool {
+	for _, bf := range buffs {
+		if bf.BuffType == config.BuffTypeRest && bf.RemainingTurns > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func isIncapacitatedBuffs(buffs []ActiveBuff) bool {
-	return isFrozenBuffs(buffs) || isSleepingBuffs(buffs)
+	return isFrozenBuffs(buffs) || isSleepingBuffs(buffs) || isRestingBuffs(buffs)
 }
 
 func incapacitatedActionName(buffs []ActiveBuff) string {
@@ -3847,6 +3927,9 @@ func incapacitatedActionName(buffs []ActiveBuff) string {
 	}
 	if isSleepingBuffs(buffs) {
 		return "昏睡"
+	}
+	if isRestingBuffs(buffs) {
+		return "休息"
 	}
 	return "无法行动"
 }
@@ -4137,6 +4220,154 @@ func resolveCounterAttackVisuals(p *player.Player, customTargetEffect int32) (ac
 	return actionType, attackerEffect, targetEffect
 }
 
+func resolveAttackFollowUpParamsFromEffects(effects []config.BuffEffectStat, lvl int32, name string, customVisual int32) (rate, atkRate float64, flatBonus int32, skillName string, skillLevel int16, targetEffect int32) {
+	if lvl < 1 {
+		lvl = 1
+	}
+	hasRate, hasAtkRate, hasFlat := false, false, false
+	for _, eff := range effects {
+		switch eff.EffectKey {
+		case "追击率":
+			rate = eff.Calc(lvl)
+			hasRate = true
+		case "追击系数":
+			atkRate = eff.Calc(lvl)
+			hasAtkRate = true
+		case "追击提成":
+			flatBonus = int32(math.Round(eff.Calc(lvl)))
+			hasFlat = true
+		}
+	}
+	if !hasRate {
+		rate = 0.10 + 0.01*float64(lvl)
+	}
+	if rate < 0 {
+		rate = 0
+	} else if rate > 0.30 {
+		rate = 0.30
+	}
+	if !hasAtkRate {
+		atkRate = 0.30
+	}
+	if !hasFlat {
+		flatBonus = 40 + 15*int32(lvl-1)
+	}
+	if name == "" {
+		name = "回马枪"
+	}
+	targetEffect = customVisual
+	if targetEffect <= 0 {
+		if ref := config.GetSkillLogic("威震四方"); ref != nil && ref.Visuals.TargetEffect > 0 {
+			targetEffect = ref.Visuals.TargetEffect
+		}
+	}
+	if targetEffect <= 0 {
+		targetEffect = config.VisualWeizhen
+	}
+	return rate, atkRate, flatBonus, name, int16(lvl), targetEffect
+}
+
+func resolveAttackFollowUpSpec(buffs []ActiveBuff) (ok bool, rate, atkRate float64, flatBonus int32, skillName string, skillLevel int16, targetEffect int32) {
+	for _, bf := range buffs {
+		if bf.BuffType != config.BuffTypeAttackFollowUp {
+			continue
+		}
+		if bf.RemainingTurns <= 0 && !bf.IsPermanent {
+			continue
+		}
+		name := "回马枪"
+		var customVis int32
+		if bf.SkillID > 0 {
+			if logic := config.GetSkillLogicByID(bf.SkillID); logic != nil {
+				name = logic.Name
+				customVis = logic.Visuals.TargetEffect
+			}
+		} else if logic := config.GetSkillLogic(name); logic != nil {
+			customVis = logic.Visuals.TargetEffect
+		}
+		rate, atkRate, flatBonus, skillName, skillLevel, targetEffect = resolveAttackFollowUpParamsFromEffects(bf.Effects, bf.SkillLevel, name, customVis)
+		return true, rate, atkRate, flatBonus, skillName, skillLevel, targetEffect
+	}
+	return false, 0, 0, 0, "", 0, 0
+}
+
+// resolveEffectiveAttackFollowUpSpec 优先读取身上的追击状态，未挂时查找已学被动追击技能（如回马枪）
+func resolveEffectiveAttackFollowUpSpec(p *player.Player, skills map[int32]*player.LearnedSkill, buffs []ActiveBuff) (ok bool, rate, atkRate float64, flatBonus int32, skillName string, skillLevel int16, targetEffect int32) {
+	if ok, rate, atkRate, flatBonus, skillName, skillLevel, targetEffect = resolveAttackFollowUpSpec(buffs); ok {
+		return true, rate, atkRate, flatBonus, skillName, skillLevel, targetEffect
+	}
+	if skills == nil && p != nil {
+		skills = p.Skills.Skills
+	}
+	for _, sk := range skills {
+		if sk == nil || sk.Level <= 0 {
+			continue
+		}
+		logic := config.GetSkillLogic(sk.Name)
+		if logic == nil && sk.SkillID > 0 {
+			logic = config.GetSkillLogicByID(sk.SkillID)
+		}
+		if logic == nil || !logic.IsPassive || logic.Buff == nil || logic.Buff.BuffType != config.BuffTypeAttackFollowUp {
+			continue
+		}
+		name := logic.Name
+		if name == "" {
+			name = sk.Name
+		}
+		rate, atkRate, flatBonus, skillName, skillLevel, targetEffect = resolveAttackFollowUpParamsFromEffects(logic.Buff.Effects, int32(sk.Level), name, logic.Visuals.TargetEffect)
+		return true, rate, atkRate, flatBonus, skillName, skillLevel, targetEffect
+	}
+	return false, 0, 0, 0, "", 0, 0
+}
+
+func isGroupFollowUpSkill(logic *config.SkillLogic) bool {
+	if logic == nil {
+		return false
+	}
+	switch logic.TargetMode {
+	case config.SkillTargetMulti, config.SkillTargetAll, config.SkillTargetRandom:
+		return true
+	}
+	return false
+}
+
+// sampleFollowUpIndices 在 1~min(hitCount, eligibleCount) 范围内随机抽取不重复的追击目标索引
+func sampleFollowUpIndices(hitCount, eligibleCount int) []int {
+	if hitCount <= 0 || eligibleCount <= 0 {
+		return nil
+	}
+	maxPick := hitCount
+	if eligibleCount < maxPick {
+		maxPick = eligibleCount
+	}
+	pickCount := 1
+	if maxPick > 1 {
+		r := int(battleRandFloat() * float64(maxPick))
+		if r < 0 {
+			r = 0
+		} else if r >= maxPick {
+			r = maxPick - 1
+		}
+		pickCount = r + 1
+	}
+	indices := make([]int, eligibleCount)
+	for i := range indices {
+		indices[i] = i
+	}
+	if pickCount < eligibleCount {
+		for i := 0; i < pickCount; i++ {
+			j := i + int(battleRandFloat()*float64(eligibleCount-i))
+			if j < i {
+				j = i
+			} else if j >= eligibleCount {
+				j = eligibleCount - 1
+			}
+			indices[i], indices[j] = indices[j], indices[i]
+		}
+	}
+	return indices[:pickCount]
+}
+
 func resolveMagicDamageHealParams(effects []config.BuffEffectStat, lvl int32, name string, customVisual int32) (rate float64, healAmount int32, skillName string, targetEffect int32) {
 	if lvl < 1 {
 		lvl = 1
@@ -4308,6 +4539,16 @@ func isNegativeBuff(bf ActiveBuff) bool {
 		config.BuffTypeCharm,
 		config.BuffTypeMaxHPWeaken:
 		return true
+	case config.BuffTypeDefenseBonus:
+		if bf.Rate >= 0 {
+			for _, eff := range bf.Effects {
+				if eff.EffectKey == "减伤" && eff.Calc(bf.SkillLevel) < 0 {
+					return true
+				}
+			}
+			return false
+		}
+		return true
 	case config.BuffTypeDefenseMod:
 		if hasNegativeBuffEffect(bf) {
 			return true
@@ -4472,6 +4713,40 @@ func applyShuanglongFatigueIfNeeded(buffs *[]ActiveBuff, casterID int32, logic *
 	return selfDebuffBattleEffect(casterID, ab), true
 }
 
+// applyRestAfterCastIfNeeded 为施放后需要休息的技能附加不可驱散的休息状态
+func applyRestAfterCastIfNeeded(buffs *[]ActiveBuff, casterID int32, logic *config.SkillLogic, skillLevel int32) (BattleEffect, bool) {
+	if buffs == nil || logic == nil || logic.RestAfterCastTurns <= 0 {
+		return BattleEffect{}, false
+	}
+	if skillLevel < 1 {
+		skillLevel = 1
+	}
+	for i := range *buffs {
+		if (*buffs)[i].BuffType == config.BuffTypeRest && (*buffs)[i].RemainingTurns > 0 {
+			(*buffs)[i].RemainingTurns = logic.RestAfterCastTurns
+			(*buffs)[i].SkipNextTick = true
+			(*buffs)[i].SkillLevel = skillLevel
+			return BattleEffect{}, false
+		}
+	}
+	ab := ActiveBuff{
+		SkillID:        logic.ClientID,
+		Name:           "休息",
+		BuffType:       config.BuffTypeRest,
+		RemainingTurns: logic.RestAfterCastTurns,
+		SkipNextTick:   true,
+		Undispellable:  true,
+		DisplayText:    "休息",
+		DisplayVisual:  20,
+		SkillLevel:     skillLevel,
+	}
+	*buffs = append(*buffs, ab)
+	// Delta=11 让客户端同时上浮“休息”并在角色头顶常驻显示，直至过期或阵亡下发 Delta=0 且 Text="休息" 时清除
+	eff := selfDebuffBattleEffect(casterID, ab)
+	eff.Delta = 11
+	return eff, true
+}
+
 const (
 	tianshuangWeakBuffName      = "天霜虚弱"
 	tianshuangWeakDisplayText   = "*2弱*3"
@@ -4594,7 +4869,7 @@ func isDispellablePositiveBuff(bf ActiveBuff) bool {
 	if isNegativeBuff(bf) {
 		return false
 	}
-	if bf.BuffType == config.BuffTypeMagicDamageHeal {
+	if bf.BuffType == config.BuffTypeMagicDamageHeal || bf.BuffType == config.BuffTypeAttackFollowUp || bf.BuffType == config.BuffTypeRest {
 		return false
 	}
 	return true
@@ -4723,6 +4998,28 @@ func effectiveBattleSpeed(baseSpeed int32, buffs []ActiveBuff) int32 {
 
 // applySpeedDebuffToTarget 对目标施加或刷新速度减益，新施加时下发单层状态提示
 func applySpeedDebuffToTarget(targetID int32, targetBuffs *[]ActiveBuff, logic *config.SkillLogic, skillName string, skillLevel int16) (BattleEffect, bool) {
+	if targetBuffs == nil || logic == nil || logic.Buff == nil {
+		return BattleEffect{}, false
+	}
+	ab := buildActiveBuffFromSkill(logic, skillName, skillLevel)
+	ab.SkipNextTick = true
+	for i := range *targetBuffs {
+		if (*targetBuffs)[i].Name == ab.Name && ((*targetBuffs)[i].RemainingTurns > 0 || (*targetBuffs)[i].IsPermanent) {
+			(*targetBuffs)[i].RemainingTurns = ab.RemainingTurns
+			(*targetBuffs)[i].SkipNextTick = true
+			(*targetBuffs)[i].SkillLevel = ab.SkillLevel
+			(*targetBuffs)[i].Effects = ab.Effects
+			(*targetBuffs)[i].Rate = ab.Rate
+			(*targetBuffs)[i].Value = ab.Value
+			return BattleEffect{}, false
+		}
+	}
+	*targetBuffs = append(*targetBuffs, ab)
+	return selfDebuffBattleEffect(targetID, ab), true
+}
+
+// applyDefenseDebuffToTarget 对目标施加或刷新防御减益，新施加时下发单层状态提示
+func applyDefenseDebuffToTarget(targetID int32, targetBuffs *[]ActiveBuff, logic *config.SkillLogic, skillName string, skillLevel int16) (BattleEffect, bool) {
 	if targetBuffs == nil || logic == nil || logic.Buff == nil {
 		return BattleEffect{}, false
 	}

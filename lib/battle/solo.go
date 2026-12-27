@@ -18,9 +18,10 @@ import (
 
 // BattleSession 单场回合制战斗状态
 type BattleSession struct {
-	active           bool
-	round            int32
-	nextEffectKey    int16
+	active               bool
+	round                int32
+	nextEffectKey        int16
+	followUpHitThisRound map[int32]bool
 	npcDef           *npc.Definition
 	playerUnitID     int32
 	playerPosition   int16
@@ -276,6 +277,28 @@ func (e *Env) sendBattleActionWithEffects(s Session,
 	actionName string,
 	effects ...BattleEffect,
 ) {
+	e.sendBattleActionWithHitsAndEffects(s,
+		attackerID,
+		actionType,
+		1,
+		attackerEffect,
+		targetID,
+		targetEffect,
+		actionName,
+		effects...,
+	)
+}
+
+func (e *Env) sendBattleActionWithHitsAndEffects(s Session,
+	attackerID int32,
+	actionType int32,
+	hitCount int32,
+	attackerEffect int32,
+	targetID int32,
+	targetEffect int32,
+	actionName string,
+	effects ...BattleEffect,
+) {
 	b := s.BattleState().Battle
 	if b == nil {
 		return
@@ -293,11 +316,12 @@ func (e *Env) sendBattleActionWithEffects(s Session,
 		b.deliverToSpectators(effPkt)
 	}
 	b.roundActionCount++
-	pkt := newBattleActionPacket(
+	pkt := newBattleActionPacketWithHits(
 		b.round,
 		attackerID,
 		targetID,
 		actionType,
+		hitCount,
 		attackerEffect,
 		targetEffect,
 		effectKey,
@@ -642,6 +666,8 @@ func (e *Env) startBattleWithEnemiesAndHook(s Session, npcDef *npc.Definition, e
 	if b := s.BattleState().Battle; b != nil {
 		for _, availPkt := range buildBattleSkillAvailabilityPackets(&b.skillAvail, battleSkillAvailContext{
 			Player:          s.Player(),
+			HP:              s.Player().HP,
+			MaxHP:           effectiveBattleMaxHP(s.Player().TotalStats.MaxHP, b.playerBuffs),
 			MP:              s.Player().MP,
 			SP:              s.Player().SP,
 			Cooldowns:       b.cooldowns,
@@ -999,10 +1025,15 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 		logic, skillName, skillLevel := e.resolveBattleSkill(s, cmd)
 		costMP := defaultBattleSkillMPCost
 		consumeAllSP := logic != nil && !logic.ShouldFallbackToNormalAttack() && logic.ConsumeAllSP
-		if consumeAllSP || (logic != nil && !logic.ShouldFallbackToNormalAttack() && skill.IsToggleable(skillName) && logic.CostMP == 0) {
+		if consumeAllSP || (logic != nil && !logic.ShouldFallbackToNormalAttack() && logic.CostMaxHPRate > 0 && logic.CostMP == 0) || (logic != nil && !logic.ShouldFallbackToNormalAttack() && skill.IsToggleable(skillName) && logic.CostMP == 0) {
 			costMP = 0
 		} else if logic != nil && logic.CostMP > 0 {
 			costMP = logic.CostMP
+		}
+		var costHP int32
+		effMaxHP := effectiveBattleMaxHP(p.TotalStats.MaxHP, b.playerBuffs)
+		if logic != nil && !logic.ShouldFallbackToNormalAttack() && logic.CostMaxHPRate > 0 {
+			costHP = logic.CalcHPCost(effMaxHP)
 		}
 		var cooldownRemaining int32
 		if logic != nil && !logic.ShouldFallbackToNormalAttack() {
@@ -1018,14 +1049,18 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 		if !fabaoBlocked && cooldownRemaining == 0 && insufficientSP {
 			s.SendSystemNotice(fmt.Sprintf("怒气不足，无法施放%s，改用普通攻击。", skillName))
 		}
+		insufficientHP := (logic != nil && !logic.ShouldFallbackToNormalAttack() && !logic.MeetsMinHPRequirement(p.HP, effMaxHP)) || (costHP > 0 && p.HP <= costHP)
+		if !fabaoBlocked && cooldownRemaining == 0 && !insufficientSP && insufficientHP {
+			s.SendSystemNotice(fmt.Sprintf("气血不足，无法施放%s，改用普通攻击。", skillName))
+		}
 		missingOwnPet := logic != nil && !logic.ShouldFallbackToNormalAttack() && logic.TargetOwnPet && (b.pet == nil || b.pet.HP <= 0)
 		missingEnemyPet := logic != nil && !logic.ShouldFallbackToNormalAttack() && logic.TargetEnemyPet
-		if !fabaoBlocked && cooldownRemaining == 0 && !insufficientSP && missingOwnPet {
+		if !fabaoBlocked && cooldownRemaining == 0 && !insufficientSP && !insufficientHP && missingOwnPet {
 			s.SendSystemNotice("当前没有存活的出战宠物，改用普通攻击。")
-		} else if !fabaoBlocked && cooldownRemaining == 0 && !insufficientSP && missingEnemyPet {
+		} else if !fabaoBlocked && cooldownRemaining == 0 && !insufficientSP && !insufficientHP && missingEnemyPet {
 			s.SendSystemNotice(fmt.Sprintf("%s仅对敌方宠物生效，改用普通攻击。", skillName))
 		}
-		if !fabaoBlocked && cooldownRemaining == 0 && !insufficientSP && !missingOwnPet && !missingEnemyPet && p.MP >= costMP && logic != nil && !logic.ShouldFallbackToNormalAttack() {
+		if !fabaoBlocked && cooldownRemaining == 0 && !insufficientSP && !insufficientHP && !missingOwnPet && !missingEnemyPet && p.MP >= costMP && logic != nil && !logic.ShouldFallbackToNormalAttack() {
 			var spentSP int32
 			if consumeAllSP {
 				spentSP = int32(p.SP)
@@ -1033,6 +1068,9 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 			} else {
 				p.MP -= costMP
 				p.SP = clampInt16(int32(p.SP)+int32(defaultBattleSkillSPGain), 0, int32(resolvePlayerMaxSP(p)))
+			}
+			if costHP > 0 {
+				p.HP -= costHP
 			}
 
 			isMagical := logic.Formula.EffectType != config.EffectTypePhysicalDamage
@@ -1098,7 +1136,103 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 				if enemy == nil {
 					return false, BattleOutcomeContinue
 				}
+				if logic.ContinuousMeleeCombo {
+					steps := make([][]BattleEffect, 0, len(logic.HitRates))
+					var landedTargets []int32
+					for hitIdx := range logic.HitRates {
+						if enemy.HP <= 0 {
+							break
+						}
+						targetStats := buildEnemyConfigBattleStats(*enemy, isMagical)
+						player.ApplyFabaoRandomAttackModifiers(&targetStats, p, isMagical, false, isBackRowBattlePos(enemy.Position))
+						hit, _ := calcMultiHitStepDamage(logic, hitIdx, caster, targetStats, int32(skillLevel))
+						var stepEffects []BattleEffect
+						if hit.IsDodged {
+							stepEffects = append(stepEffects, textBattleEffect(enemy.ID, "闪避"))
+						} else {
+							landedTargets = append(landedTargets, enemy.ID)
+							stepEffects = append(stepEffects, applyBattleDamageToHPWithBuffs(enemy.ID, &enemy.HP, hit.Amount, &enemy.Buffs)...)
+						}
+						steps = append(steps, stepEffects)
+					}
+					b.syncPrimaryEnemy()
+					applySkillCooldown(&b.cooldowns, logic)
+					recordFabaoSkillCast(&b.fabaoCastCounts, &b.fabaoEffect, logic)
+
+					var costEffects []BattleEffect
+					hpEff, hasHP := resourceBattleEffect(b.playerUnitID, "HP", costHP)
+					mpEff, hasMP := resourceBattleEffect(b.playerUnitID, "MP", costMP)
+					if hasHP || hasMP {
+						// 先置 caster.h=true，使紧随其后的扣血或扣蓝效果立刻同步刷新头顶状态条
+						costEffects = append(costEffects, battleBusyUnlockEffect(b.playerUnitID))
+						if hasHP {
+							costEffects = append(costEffects, hpEff)
+						}
+						if hasMP {
+							costEffects = append(costEffects, mpEff)
+						}
+						appendSkillCooldownApplyEffect(&costEffects, b.playerUnitID, logic)
+						e.sendBattleActionWithHitsAndEffects(s,
+							b.playerUnitID,
+							battleActionClientFloat,
+							0,
+							0,
+							0,
+							0,
+							skillName,
+							costEffects...,
+						)
+					}
+					if len(steps) > 0 {
+						firstEffects := steps[0]
+						if !hasHP && !hasMP {
+							appendSkillCooldownApplyEffect(&firstEffects, b.playerUnitID, logic)
+						}
+						e.sendBattleActionWithHitsAndEffects(s,
+							b.playerUnitID,
+							battleActionNormal,
+							continuousComboHitCount(len(steps)),
+							0,
+							enemy.ID,
+							0,
+							skillName,
+							firstEffects...,
+						)
+						for i := 1; i < len(steps); i++ {
+							e.sendBattleActionWithHitsAndEffects(s,
+								0,
+								battleActionClientFloat,
+								0,
+								0,
+								enemy.ID,
+								0,
+								skillName,
+								steps[i]...,
+							)
+						}
+					}
+					if restEff, ok := applyRestAfterCastIfNeeded(&b.playerBuffs, b.playerUnitID, logic, int32(skillLevel)); ok {
+						e.sendBattleActionWithHitsAndEffects(s,
+							b.playerUnitID,
+							battleActionClientFloat,
+							0,
+							0,
+							0,
+							0,
+							"休息",
+							restEff,
+						)
+					}
+					if len(landedTargets) > 0 {
+						e.maybeTriggerSoloAttackFollowUpLocked(s, landedTargets, false)
+					}
+					if b.allEnemiesDead() {
+						return false, BattleOutcomeVictory
+					}
+					return false, BattleOutcomeContinue
+				}
 				hitsExecuted := 0
+				var landedTargets []int32
 				for hitIdx := range logic.HitRates {
 					if enemy.HP <= 0 {
 						break
@@ -1111,9 +1245,13 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 					if hit.IsDodged {
 						stepEffects = append(stepEffects, textBattleEffect(enemy.ID, "闪避"))
 					} else {
+						landedTargets = append(landedTargets, enemy.ID)
 						stepEffects = append(stepEffects, applyBattleDamageToHPWithBuffs(enemy.ID, &enemy.HP, hit.Amount, &enemy.Buffs)...)
 					}
 					if hitIdx == 0 {
+						if hpEffect, ok := resourceBattleEffect(b.playerUnitID, "HP", costHP); ok {
+							stepEffects = append(stepEffects, hpEffect)
+						}
 						if mpEffect, ok := resourceBattleEffect(b.playerUnitID, "MP", costMP); ok {
 							stepEffects = append(stepEffects, mpEffect)
 						}
@@ -1126,6 +1264,11 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 							stepEffects = append(stepEffects, fatigueEff)
 						}
 					}
+					if hitIdx == len(logic.HitRates)-1 || enemy.HP <= 0 {
+						if restEff, ok := applyRestAfterCastIfNeeded(&b.playerBuffs, b.playerUnitID, logic, int32(skillLevel)); ok {
+							stepEffects = append(stepEffects, restEff)
+						}
+					}
 					b.syncPrimaryEnemy()
 					e.sendBattleActionWithEffects(s, 
 						b.playerUnitID,
@@ -1136,6 +1279,9 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 						skillName,
 						stepEffects...,
 					)
+				}
+				if len(landedTargets) > 0 {
+					e.maybeTriggerSoloAttackFollowUpLocked(s, landedTargets, false)
 				}
 				if b.allEnemiesDead() {
 					return false, BattleOutcomeVictory
@@ -1274,6 +1420,20 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 							}
 						}
 					}
+				} else if logic.Buff.BuffType == config.BuffTypeDefenseMod && logic.Scope == config.SkillScopeEnemy {
+					for _, hit := range plan.Hits {
+						if dodgedTargets[hit.TargetID] {
+							continue
+						}
+						for i := range b.enemies {
+							if b.enemies[i].ID == hit.TargetID && b.enemies[i].HP > 0 {
+								if defEff, ok := applyDefenseDebuffToTarget(hit.TargetID, &b.enemies[i].Buffs, logic, skillName, skillLevel); ok {
+									effects = append(effects, defEff)
+								}
+								break
+							}
+						}
+					}
 				} else if isToggleBattleSkill(logic, skillName) {
 					ab := buildActiveBuffFromSkill(logic, skillName, skillLevel)
 					ab.IsToggleBuff = true
@@ -1332,6 +1492,12 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 			}
 
 			appendSelfExtraBuffEffects(&effects, b.playerUnitID, &b.playerBuffs, logic, skillName, skillLevel)
+			if restEff, ok := applyRestAfterCastIfNeeded(&b.playerBuffs, b.playerUnitID, logic, int32(skillLevel)); ok {
+				effects = append(effects, restEff)
+			}
+			if hpEffect, ok := resourceBattleEffect(b.playerUnitID, "HP", costHP); ok {
+				effects = append(effects, hpEffect)
+			}
 			if spEffect, ok := resourceBattleEffect(b.playerUnitID, "SP", spentSP); ok {
 				effects = append(effects, spEffect)
 			}
@@ -1370,6 +1536,20 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 					e.sendBattleActionWithEffects(s, 0, battleActionClientFloat, 0, 0, 0, skillName, unlocks...)
 				}
 			}
+			if logic.Scope == config.SkillScopeEnemy && logic.Formula.EffectType != 0 {
+				var hitEnemyIDs []int32
+				seenHitEnemy := make(map[int32]bool, len(plan.Hits))
+				for _, hit := range plan.Hits {
+					if hit.IsDodged || hit.IsHeal || seenHitEnemy[hit.TargetID] {
+						continue
+					}
+					seenHitEnemy[hit.TargetID] = true
+					hitEnemyIDs = append(hitEnemyIDs, hit.TargetID)
+				}
+				if len(hitEnemyIDs) > 0 {
+					e.maybeTriggerSoloAttackFollowUpLocked(s, hitEnemyIDs, isGroupFollowUpSkill(logic))
+				}
+			}
 			if b.allEnemiesDead() {
 				return false, BattleOutcomeVictory
 			}
@@ -1406,11 +1586,104 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 			trialNormalAttackName,
 			dmgEffects...,
 		)
+		if !hit.IsDodged {
+			e.maybeTriggerSoloAttackFollowUpLocked(s, []int32{enemy.ID}, false)
+		}
 		if b.allEnemiesDead() {
 			return false, BattleOutcomeVictory
 		}
 		return false, BattleOutcomeContinue
 	}
+}
+
+func (e *Env) maybeTriggerSoloAttackFollowUpLocked(s Session, targetEnemyIDs []int32, isGroup bool) {
+	p := s.Player()
+	b := s.BattleState().Battle
+	if p == nil || b == nil || p.HP <= 0 || len(targetEnemyIDs) == 0 {
+		return
+	}
+	ok, rate, atkRate, flatBonus, fName, fLvl, fVis := resolveEffectiveAttackFollowUpSpec(p, nil, b.playerBuffs)
+	if !ok {
+		return
+	}
+	collectEligibleLiving := func() []*BattleEnemyCombatant {
+		var out []*BattleEnemyCombatant
+		for i := range b.enemies {
+			if b.enemies[i].HP > 0 && !b.followUpHitThisRound[b.enemies[i].ID] {
+				out = append(out, &b.enemies[i])
+			}
+		}
+		return out
+	}
+	casterStats := buildConfigBattleStats(capturePlayerCombatantStats(p, b.playerUnitID), b.playerBuffs, false)
+	var fEffects []BattleEffect
+	firstTargetID := int32(0)
+	strikeEnemy := func(enemy *BattleEnemyCombatant) {
+		if b.followUpHitThisRound == nil {
+			b.followUpHitThisRound = make(map[int32]bool)
+		}
+		b.followUpHitThisRound[enemy.ID] = true
+		enemyStats := buildEnemyConfigBattleStats(*enemy, false)
+		player.ApplyFabaoRandomAttackModifiers(&enemyStats, p, false, false, isBackRowBattlePos(enemy.Position))
+		fHit := config.ResolveDamageHit(casterStats, enemyStats, config.CounterAttackSpec(atkRate, flatBonus, int32(fLvl)))
+		if fHit.IsDodged {
+			fEffects = append(fEffects, textBattleEffect(enemy.ID, "闪避"))
+		} else {
+			fEffects = append(fEffects, applyBattleDamageToHPWithBuffs(enemy.ID, &enemy.HP, fHit.Amount, &enemy.Buffs)...)
+		}
+		if firstTargetID == 0 {
+			firstTargetID = enemy.ID
+		}
+	}
+	if isGroup {
+		eligible := collectEligibleLiving()
+		if len(eligible) == 0 || battleRandFloat() >= rate {
+			return
+		}
+		for _, idx := range sampleFollowUpIndices(len(targetEnemyIDs), len(eligible)) {
+			strikeEnemy(eligible[idx])
+		}
+	} else {
+		findExactLiving := func(id int32) *BattleEnemyCombatant {
+			for i := range b.enemies {
+				if b.enemies[i].ID == id && b.enemies[i].HP > 0 {
+					return &b.enemies[i]
+				}
+			}
+			return nil
+		}
+		for _, eid := range targetEnemyIDs {
+			enemy := findExactLiving(eid)
+			if enemy != nil {
+				if b.followUpHitThisRound[enemy.ID] {
+					continue
+				}
+			} else {
+				eligible := collectEligibleLiving()
+				if len(eligible) == 0 {
+					break
+				}
+				enemy = eligible[0]
+			}
+			if battleRandFloat() >= rate {
+				continue
+			}
+			strikeEnemy(enemy)
+		}
+	}
+	if len(fEffects) == 0 || firstTargetID == 0 {
+		return
+	}
+	b.syncPrimaryEnemy()
+	e.sendBattleActionWithEffects(s,
+		b.playerUnitID,
+		battleActionSkill,
+		0,
+		firstTargetID,
+		fVis,
+		fName,
+		fEffects...,
+	)
 }
 
 // executePetBattleCommand 执行单人战斗中出战宠物的回合指令
@@ -1850,6 +2123,11 @@ func (e *Env) executeEnemySkillInSoloBattle(s Session, enemy *BattleEnemyCombata
 					effects = append(effects, spdEff)
 				}
 			}
+			if logic.Buff != nil && logic.Buff.BuffType == config.BuffTypeDefenseMod && logic.Scope == config.SkillScopeEnemy && b.pet.HP > 0 {
+				if defEff, ok := applyDefenseDebuffToTarget(b.pet.ID, &b.pet.Buffs, logic, logic.Name, 1); ok {
+					effects = append(effects, defEff)
+				}
+			}
 			continue
 		}
 
@@ -1873,6 +2151,11 @@ func (e *Env) executeEnemySkillInSoloBattle(s Session, enemy *BattleEnemyCombata
 		if logic.Buff != nil && logic.Buff.BuffType == config.BuffTypeSpeedMod && logic.Scope == config.SkillScopeEnemy && p.HP > 0 {
 			if spdEff, ok := applySpeedDebuffToTarget(b.playerUnitID, &b.playerBuffs, logic, logic.Name, 1); ok {
 				effects = append(effects, spdEff)
+			}
+		}
+		if logic.Buff != nil && logic.Buff.BuffType == config.BuffTypeDefenseMod && logic.Scope == config.SkillScopeEnemy && p.HP > 0 {
+			if defEff, ok := applyDefenseDebuffToTarget(b.playerUnitID, &b.playerBuffs, logic, logic.Name, 1); ok {
+				effects = append(effects, defEff)
 			}
 		}
 	}
@@ -3145,6 +3428,7 @@ func (e *Env) handleBattleTurnAck(s Session, fromTimeout bool) []*spectateSessio
 	b.needTurnReopen = fromTimeout
 
 	b.round++
+	b.followUpHitThisRound = nil
 	b.pendingPlayerCmd = nil
 	b.pendingPetCmd = nil
 	b.turnOpenedAt = time.Now()
@@ -3174,6 +3458,8 @@ func (e *Env) handleBattleTurnAck(s Session, fromTimeout bool) []*spectateSessio
 	}
 	for _, availPkt := range buildBattleSkillAvailabilityPackets(&b.skillAvail, battleSkillAvailContext{
 		Player:          s.Player(),
+		HP:              s.Player().HP,
+		MaxHP:           effectiveBattleMaxHP(s.Player().TotalStats.MaxHP, b.playerBuffs),
 		MP:              s.Player().MP,
 		SP:              s.Player().SP,
 		Cooldowns:       b.cooldowns,
