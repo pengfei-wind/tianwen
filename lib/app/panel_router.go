@@ -338,7 +338,7 @@ func (s *GameSession) dispatchUIFormByResource(pkt *protocol.Packet, subCmd, res
 	case ui.IsPetMountFormResource(resourceID):
 		panelEnv.HandlePetMountUIForm(s, pkt, subCmd, resourceID, extra)
 	case ui.IsAdvancedFormResource(resourceID):
-		panelEnv.HandleAdvancedUIForm(s, subCmd, resourceID)
+		panelEnv.HandleAdvancedUIFormPacket(s, pkt, subCmd, resourceID, extra)
 	case ui.IsPowerRankFormResource(resourceID):
 		panelEnv.HandlePowerRankUIForm(s, pkt, subCmd, resourceID, extra)
 	case ui.IsMohunFormResource(resourceID):
@@ -405,7 +405,7 @@ func (s *GameSession) dispatchUIFormByActivePanel(pkt *protocol.Packet, subCmd, 
 	case petMountOpen:
 		panelEnv.HandlePetMountUIForm(s, pkt, subCmd, resourceID, extra)
 	case s.panelUI.IsAdvancedPageOpen():
-		panelEnv.HandleAdvancedUIForm(s, subCmd, resourceID)
+		panelEnv.HandleAdvancedUIFormPacket(s, pkt, subCmd, resourceID, extra)
 	case s.panelUI.IsPowerRankPageOpen():
 		panelEnv.HandlePowerRankUIForm(s, pkt, subCmd, resourceID, extra)
 	case s.mohunUI.PageOpen:

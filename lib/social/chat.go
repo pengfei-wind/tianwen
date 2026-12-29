@@ -394,12 +394,18 @@ func (e *Env[S]) SendPrivateSystemNotice(s S, targetName string, msg string) {
 	_ = s.SendPacket(newChatPacket(chatChannelGeneral, "系统", "", formatSystemChatText(msg), 0))
 }
 
-// FormatLoginBroadcastMessage 生成玩家登录全服播报文案（*2 高亮玩家名）
+// FormatLoginBroadcastMessage 生成玩家登录全服播报文案（前三为霸主，第4至10名为十大高手，其余为高手，*2 高亮玩家名）
 func FormatLoginBroadcastMessage(playerName string, rank int) string {
 	if rank <= 0 {
 		rank = 1
 	}
-	return fmt.Sprintf("*0忽见遥远东方一阵金光闪现，定睛一看，原来是当今第%d大霸主*2%s*0乘风而至!", rank, playerName)
+	if rank <= 3 {
+		return fmt.Sprintf("*0忽见遥远东方一阵金光闪现，定睛一看，原来是当今第%d大霸主*2%s*0乘风而至!", rank, playerName)
+	}
+	if rank <= 10 {
+		return fmt.Sprintf("*0突然间，黑云压城，一阵天罡之气袭来。只见当今十大高手之一的*2%s*0信步踱来!", playerName)
+	}
+	return fmt.Sprintf("*0突然间，黑云压城，一阵天罡之气袭来。只见当今第%d大高手*2%s*0信步踱来!", rank, playerName)
 }
 
 // BroadcastGeneralSystemNotice 向在线玩家综合频道（2000）广播系统消息

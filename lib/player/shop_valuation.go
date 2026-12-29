@@ -101,7 +101,10 @@ func FormatItemFallbackForViewer(item *Item, viewerSect int8) string {
 	colorTag := config.QualityColorTag(item.Quality)
 	qualityName := config.QualityTierName(item.Quality)
 	title := item.Name
-	if item.EnhanceLevel > 0 {
+	if item.IsWing() {
+		qualityName = config.WingQualityTierName(item.Quality)
+		title = config.FormatWingDisplayName(item.Name, item.Quality)
+	} else if item.EnhanceLevel > 0 {
 		title = fmt.Sprintf("+%d %s", item.EnhanceLevel, item.Name)
 	}
 	lines := []string{

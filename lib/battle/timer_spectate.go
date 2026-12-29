@@ -5,6 +5,7 @@ import (
 	"sync"
 	"time"
 
+	"tw_wind/config"
 	"tw_wind/lib/player"
 	"tw_wind/lib/protocol"
 )
@@ -528,7 +529,7 @@ func collectSpectateUnitImmediateEffects(unitID int32, hp int32, buffs []ActiveB
 	}
 	seenVisual := make(map[buffVisualKey]bool, len(buffs))
 	for _, bf := range buffs {
-		if hp <= 0 && !bf.IsPermanent {
+		if hp <= 0 && !bf.IsPermanent && bf.BuffType != config.BuffTypeShadowStep {
 			continue
 		}
 		if !bf.IsPermanent && bf.RemainingTurns <= 0 {

@@ -38,6 +38,21 @@ func (s *SkillLogic) ClientAttackerEffect() int32 {
 	return eff
 }
 
+// EffectiveCostMP 返回技能在指定等级下的实际法力消耗
+func (s *SkillLogic) EffectiveCostMP(skillLevel int32) int32 {
+	if s == nil {
+		return 0
+	}
+	if skillLevel < 1 {
+		skillLevel = 1
+	}
+	cost := s.CostMP + s.CostMPPerLevel*(skillLevel-1)
+	if cost < 0 {
+		return 0
+	}
+	return cost
+}
+
 // Execute 筛选目标并生成技能结算计划
 func (s *SkillLogic) Execute(caster BattleStats, skillLevel int32, primaryTargetID int32, candidates []BattleStats) SkillActionPlan {
 	actionType := s.Visuals.ActionType
@@ -52,7 +67,7 @@ func (s *SkillLogic) Execute(caster BattleStats, skillLevel int32, primaryTarget
 		ActionType:     actionType,
 		AttackerEffect: s.ClientAttackerEffect(),
 		TargetEffect:   s.Visuals.TargetEffect,
-		CostMP:         s.CostMP,
+		CostMP:         s.EffectiveCostMP(skillLevel),
 	}
 
 	if s.Scope == SkillScopeSelf {
@@ -83,7 +98,27 @@ func (s *SkillLogic) Execute(caster BattleStats, skillLevel int32, primaryTarget
 	}
 
 	selected := make([]BattleStats, 0, maxTargets)
-	if s.SelectLowestHPPercent {
+	if s.TargetSameRow {
+		primaryIdx := 0
+		for i, c := range pool {
+			if c.ID == primaryTargetID {
+				primaryIdx = i
+				break
+			}
+		}
+		primary := pool[primaryIdx]
+		primaryBack := primary.Position <= 5
+		selected = append(selected, primary)
+		for i, c := range pool {
+			if i == primaryIdx {
+				continue
+			}
+			isBack := c.Position <= 5
+			if isBack == primaryBack {
+				selected = append(selected, c)
+			}
+		}
+	} else if s.SelectLowestHPPercent {
 		sort.SliceStable(pool, func(i, j int) bool {
 			ai, aj := pool[i], pool[j]
 			maxI, maxJ := int64(ai.MaxHP), int64(aj.MaxHP)
@@ -236,21 +271,55 @@ var skillElementByName = map[string]string{
 	"九天神雷": "雷",
 	"唤雷咒":  "雷",
 	"雷神护体": "雷",
+	"天雷斩":  "雷",
+	"心剑回锋": "雷",
 	"裂地咒":  "土",
 	"飞沙走石": "土",
 }
 
 // skillSpecialTraits 集中声明表格列无法直接表达的特殊战斗机制钩子（数值均由 skills.csv 驱动）
 var skillSpecialTraits = map[string]func(logic *SkillLogic, r SkillConfigRow){
-	"万剑归宗": func(logic *SkillLogic, _ SkillConfigRow) {
-		logic.TargetCountFunc = func(level int32) int {
-			if level < 5 {
-				return 3
-			}
-			if level < 10 {
-				return 4
-			}
-			return 5
+	"剑气通天": func(logic *SkillLogic, _ SkillConfigRow) {
+		logic.ConsumeAllSP = true
+		logic.Formula.TargetMaxHPRate = 0.20
+		logic.Formula.TargetMaxHPRateGrowth = 0.20
+		logic.Formula.Variance = 0
+		logic.Formula.CanCrit = false
+		if logic.Buff != nil {
+			logic.Buff.TargetSelf = false
+			logic.Buff.BuffType = BuffTypeRegenHP
+			logic.Buff.Duration = 5
+			logic.Buff.IsPermanent = false
+		}
+	},
+	"五雷轰法": func(logic *SkillLogic, _ SkillConfigRow) {
+		logic.ConsumeAllSP = true
+		if logic.Buff != nil {
+			logic.Buff.SkipFirstTick = true
+			logic.Buff.Duration = 4
+			logic.Buff.TargetSelf = false
+		}
+	},
+	"天雷斩": func(logic *SkillLogic, _ SkillConfigRow) {
+		logic.PostHitPhysSealTurns = 2
+		logic.PostHitPhysSealBaseChance = 0.565
+		logic.PostHitPhysSealChanceGrowth = 0.015
+	},
+	"夺魂斩": func(logic *SkillLogic, r SkillConfigRow) {
+		hitRate := r.AttackRate
+		if hitRate <= 0 {
+			hitRate = 0.80
+		}
+		logic.HitRates = []float64{hitRate, hitRate}
+		logic.ContinuousMeleeCombo = true
+		logic.IgnoreSeal = true
+		if logic.Buff != nil {
+			logic.Buff.BuffType = BuffTypeDotDamage
+			logic.Buff.Element = "雷"
+			logic.Buff.Rate = 0.50
+			logic.Buff.Duration = 3
+			logic.Buff.MaxStacks = 1
+			logic.Buff.DotUsesCasterMagicDamage = true
 		}
 	},
 	"冰心诀": func(logic *SkillLogic, _ SkillConfigRow) {
@@ -376,6 +445,67 @@ var skillSpecialTraits = map[string]func(logic *SkillLogic, r SkillConfigRow){
 	},
 	"玄晶斩": func(logic *SkillLogic, _ SkillConfigRow) {
 		logic.DispelPositiveRate = 0.30
+	},
+	"毒牙斩": func(logic *SkillLogic, _ SkillConfigRow) {
+		if logic.Buff != nil {
+			logic.Buff.MaxStacks = 3
+		}
+	},
+	"残影诀": func(logic *SkillLogic, _ SkillConfigRow) {
+		if logic.Buff != nil {
+			logic.Buff.BuffType = BuffTypeShadowStep
+			logic.Buff.IsPermanent = false
+			logic.Buff.Undispellable = true
+			logic.Buff.Duration = 99
+			logic.Buff.DisplayVisual = 10
+		}
+	},
+	"无影催命": func(logic *SkillLogic, _ SkillConfigRow) {
+		logic.RequiresShadowStep = true
+	},
+	"疾影索魂": func(logic *SkillLogic, _ SkillConfigRow) {
+		logic.TargetSameRow = true
+		logic.RequiresShadowStep = true
+		logic.RestAfterCastTurns = 1
+	},
+	"血影狂刀": func(logic *SkillLogic, r SkillConfigRow) {
+		hitRate := r.AttackRate
+		if hitRate <= 0 {
+			hitRate = 0.55
+		}
+		logic.HitRates = []float64{hitRate, hitRate, hitRate, hitRate, hitRate, hitRate}
+		logic.ContinuousMeleeCombo = true
+		logic.ContinuousMeleeComboWaveSize = 3
+		logic.RequiresShadowStep = true
+		logic.ConsumesShadowStep = true
+		logic.RestAfterCastTurns = 1
+	},
+	"暗影突袭": func(logic *SkillLogic, _ SkillConfigRow) {
+		logic.RequiresShadowStep = true
+		logic.ConsumesShadowStep = true
+		logic.PostHitStunTurns = 1
+		logic.PostHitSilenceTurns = 2
+	},
+	"绝影身法": func(logic *SkillLogic, _ SkillConfigRow) {
+		logic.ConsumeAllSP = true
+		if logic.Buff != nil {
+			logic.Buff.SkipFirstTick = true
+		}
+	},
+	"唤雷咒": func(logic *SkillLogic, _ SkillConfigRow) {
+		logic.CostMPPerLevel = 5
+		if logic.Buff != nil {
+			logic.Buff.Undispellable = true
+			logic.Buff.Element = "雷"
+		}
+	},
+	"离火攻心": func(logic *SkillLogic, _ SkillConfigRow) {
+		logic.TargetCountFunc = func(level int32) int {
+			if level >= 6 {
+				return 3
+			}
+			return 2
+		}
 	},
 }
 

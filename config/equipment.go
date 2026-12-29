@@ -321,9 +321,9 @@ func CollectEquipmentQualStats(stats EquipmentComputedStats) []QualStatOption {
 	return out
 }
 
-// NormalizeItemTemplateID 依次归一化灵石与消耗品模板编号
+// NormalizeItemTemplateID 依次归一化灵石、消耗品与旧版打造材料模板编号
 func NormalizeItemTemplateID(id int32) int32 {
-	return NormalizeConsumableTemplateID(NormalizeGemTemplateID(id))
+	return NormalizeMaterialTemplateID(NormalizeConsumableTemplateID(NormalizeGemTemplateID(id)))
 }
 
 func collectQualBaseStats(stats EquipmentComputedStats) []qualStatDescriptor {
@@ -1034,7 +1034,10 @@ func (t *EquipmentTemplate) FormatDetailDescriptionWithOptions(opts EquipmentDet
 	qualityName := QualityTierName(qualityTier)
 
 	title := t.Name
-	if !isWing && enhanceLevel > 0 {
+	if isWing {
+		qualityName = WingQualityTierName(qualityTier)
+		title = FormatWingDisplayName(t.Name, qualityTier)
+	} else if enhanceLevel > 0 {
 		title = fmt.Sprintf("+%d %s", enhanceLevel, t.Name)
 	}
 	lines = append(lines, title)
@@ -1799,7 +1802,7 @@ var DefaultEquipmentTemplates = []*EquipmentTemplate{
 	},
 	{
 		TemplateID:         1903953300,
-		Name:               "曜崩之羽",
+		Name:               "冥血翼",
 		PartName:           "羽毛",
 		Slot:               17,
 		RequiredLevel:      39,
@@ -1808,7 +1811,7 @@ var DefaultEquipmentTemplates = []*EquipmentTemplate{
 		MaxDurability:      200,
 		PhysAtk:            52,
 		PriceCrystal:       50,
-		Description:        "此羽毛有双层的光环，里面那一环为褐色外面的为橙色。",
+		Description:        "血苍穹，夜鬼祭，赤月晃。",
 		NextTemplateID:     1905953300,
 		QualityPctPerStep:  DefaultQualityPctPerStep,
 		UpgradePctPerLevel: DefaultUpgradePctPerLevel,

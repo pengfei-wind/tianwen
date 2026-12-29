@@ -57,6 +57,7 @@ type teamFighter struct {
 
 func (f *teamFighter) toCombatStats(isMagical bool) config.BattleStats {
 	snap := f.baseStats
+	snap.Position = f.position
 	snap.HP = f.hp
 	snap.MP = f.mp
 	return buildConfigBattleStats(snap, f.buffs, isMagical)
@@ -74,6 +75,7 @@ type TeamBattle struct {
 	round                int32
 	nextEffectKey        int16
 	followUpHitThisRound map[int32]bool
+	roundActedUnits      map[int32]bool
 	turnOpenedAt         time.Time
 	awaitingAck          bool
 	ackCtrl              battleAckController
@@ -330,6 +332,7 @@ func (e *Env) startTeamBattleWithEnemiesAndHook(s Session, npcDef *npc.Definitio
 			Cooldowns:       tf.cooldowns,
 			FabaoUsedCounts: tf.fabaoCastCounts,
 			OwnPet:          tf.pet,
+			Buffs:           tf.buffs,
 		}) {
 			_ = tf.session.SendPacket(availPkt)
 		}
@@ -382,6 +385,7 @@ func (tb *TeamBattle) computeStartToggleEffects() []BattleEffect {
 		if tf == nil || tf.fled || tf.disconnected {
 			continue
 		}
+		out = append(out, applyStartOfBattleShadowHeart(tf.charID, tf.hp, tf.player, &tf.buffs)...)
 		out = append(out, collectStartOfRoundManaRegenEffects(tf.charID, tf.hp, &tf.mp, tf.maxMP, tf.buffs, tf.baseStats.EquipEffects)...)
 		if tf.pet != nil && tf.pet.HP > 0 {
 			out = append(out, collectStartOfRoundManaRegenEffects(tf.pet.ID, tf.pet.HP, &tf.pet.MP, tf.pet.MaxMP, tf.pet.Buffs, battleEquipEffects{})...)

@@ -651,18 +651,50 @@ func AppendCost(currentLevel int16) (stoneTier int8, stoneCount int32, coinCost 
 	}
 	next := currentLevel + 1
 	coinCost = int64(next) * AppendCoinStep
-	switch {
-	case next <= 20:
-		return 1, 1, coinCost, true
-	case next <= 40:
-		return 2, 2, coinCost, true
-	case next <= 60:
-		return 3, 3, coinCost, true
-	case next <= 80:
-		return 4, 4, coinCost, true
-	default:
-		return 5, 5, coinCost, true
+	stoneCount = int32(currentLevel/10) + 1
+	stoneTier = int8(currentLevel/20) + 1
+	if stoneTier > 5 {
+		stoneTier = 5
 	}
+	return stoneTier, stoneCount, coinCost, true
+}
+
+// FormatFabaoDisplayTitle 生成带阶数与追加等级后缀的法宝展示标题（如昊天塔·拾伍+55）
+func FormatFabaoDisplayTitle(name string, requiredLevel int16, appendLevel int16) string {
+	title := name
+	if !strings.Contains(title, "·") {
+		if tierName := formatTierName(TierForLevel(requiredLevel)); tierName != "" {
+			title += "·" + tierName
+		}
+	}
+	if appendLevel > 0 {
+		title += fmt.Sprintf("+%d", appendLevel)
+	}
+	return title
+}
+
+// AppendFailDisplayLevel 返回当前追加等级在界面上展示的失败回落等级
+func AppendFailDisplayLevel(curLevel int16) int16 {
+	if curLevel <= 0 {
+		return 0
+	}
+	if curLevel > MaxAppendLevel {
+		return MaxAppendLevel
+	}
+	if curLevel <= AppendSafeSuccessMaxLevel || curLevel%AppendProtectStep == 0 {
+		return curLevel
+	}
+	return AppendProtectFloor(curLevel)
+}
+
+// ShouldBroadcastAppendMilestone 判断法宝追加结果是否需要触发全服喜报（超过50级且达到每5级保底档）
+func ShouldBroadcastAppendMilestone(newLevel int16, succeeded bool) bool {
+	return succeeded && newLevel > 50 && newLevel%AppendProtectStep == 0
+}
+
+// FormatAppendMilestoneBroadcast 生成法宝高阶追加全服综合频道系统喜报文案
+func FormatAppendMilestoneBroadcast(playerName, fabaoName string, newLevel int16) string {
+	return fmt.Sprintf("*0恭喜玩家%s一掷千金，将法宝%s追加到%d级。", playerName, fabaoName, newLevel)
 }
 
 var (

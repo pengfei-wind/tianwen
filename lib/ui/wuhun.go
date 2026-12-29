@@ -24,6 +24,14 @@ const (
 
 	WuhunSubBody int32 = 365030
 
+	WuhunUpgradeSlotIcon        int32 = 365041
+	WuhunUpgradeTitleLabel      int32 = 365042
+	WuhunUpgradeCurEffectLabel  int32 = 365043
+	WuhunUpgradeNextEffectLabel int32 = 365044
+	WuhunUpgradeRateLabel       int32 = 365045
+	WuhunUpgradeCostLabel       int32 = 365046
+	WuhunUpgradeBtnDo           int32 = 365051
+
 	WuhunSoftLeft  int32 = 365097
 	WuhunSoftRight int32 = 365098
 
@@ -156,4 +164,51 @@ func WuhunMainFlagsPacket() *protocol.Packet {
 		flags = append(flags, WidgetFlag{ID: WuhunSlotTableBase + int32(i), Flag: TableNoGridFlag, Value: 1})
 	}
 	return StyleFlagsPacket(WuhunFormID, nil, nil, flags...)
+}
+
+// BuildWuhunUpgradeUI 构建武魂升星子界面（Form 365）布局
+func BuildWuhunUpgradeUI() []byte {
+	body := new(bytes.Buffer)
+	var widgetCount byte
+
+	WriteTable(body, WuhunUpgradeSlotIcon, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 14, 28, 20, 20, []int16{20}, []int8{20}, FlagVisible)
+	widgetCount++
+	WriteLabel(body, WuhunUpgradeTitleLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 38, 30, 188, 18, FlagVisible, "")
+	widgetCount++
+	WriteRichText(body, WuhunUpgradeCurEffectLabel, 14, 54, 212, 18, FlagVisible, "")
+	widgetCount++
+	WriteRichText(body, WuhunUpgradeNextEffectLabel, 14, 74, 212, 18, FlagVisible, "")
+	widgetCount++
+	WriteLabel(body, WuhunUpgradeRateLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 14, 96, 212, 18, FlagVisible, "")
+	widgetCount++
+	WriteLabel(body, WuhunUpgradeCostLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 14, 116, 212, 18, FlagVisible, "")
+	widgetCount++
+	WriteLabel(body, WuhunUpgradeBtnDo, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 14, 144, 96, 22, FlagButton, "开始升星")
+	widgetCount++
+
+	WriteLabel(body, WuhunSoftLeft, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 0, SoftKeyY, 45, 20, FlagVisible, "")
+	widgetCount++
+	WriteLabel(body, WuhunSoftRight, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 195, SoftKeyY, 45, 20, FlagVisible, "")
+	widgetCount++
+
+	out := new(bytes.Buffer)
+	WriteFormHeader(out, WuhunFormBase, 1, FormWidth, FormHeight, wuhunRel(WuhunUpgradeBtnDo), wuhunRel(WuhunSoftLeft), wuhunRel(WuhunSoftRight), ThemedCmd, widgetCount)
+	_, _ = out.Write(body.Bytes())
+	return out.Bytes()
+}
+
+// WuhunUpgradeFlagsPacket 构造武魂升星子界面文字无框左对齐与图标去边框样式包
+func WuhunUpgradeFlagsPacket() *protocol.Packet {
+	return StyleFlagsPacket(
+		WuhunFormID,
+		nil,
+		nil,
+		WidgetFlag{ID: WuhunUpgradeTitleLabel, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: WuhunUpgradeTitleLabel, Flag: CenterAlignFlag, Value: 0},
+		WidgetFlag{ID: WuhunUpgradeRateLabel, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: WuhunUpgradeRateLabel, Flag: CenterAlignFlag, Value: 0},
+		WidgetFlag{ID: WuhunUpgradeCostLabel, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: WuhunUpgradeCostLabel, Flag: CenterAlignFlag, Value: 0},
+		WidgetFlag{ID: WuhunUpgradeSlotIcon, Flag: TableNoGridFlag, Value: 1},
+	)
 }

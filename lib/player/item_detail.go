@@ -82,6 +82,9 @@ func formatItemDetailBody(item *Item, viewerSect int8) (int32, string) {
 	if item.Type != ItemTypeEquip && item.Slot == EquipSlotNone {
 		return item.TemplateID, FormatItemFallbackForViewer(item, viewerSect)
 	}
+	if tpl, ok := config.GetCostumeTemplate(item.TemplateID); ok && tpl != nil {
+		return tpl.TemplateID, config.FormatCostumeDetailDescription(tpl)
+	}
 	if protoID, desc, ok := FormatFabaoItemDetail(item); ok {
 		return protoID, desc
 	}
@@ -377,6 +380,10 @@ func buildItemFromEquippedInfo(info npc.EquippedItemInfo) *Item {
 		},
 	}
 
+	if config.IsCostumeTemplateID(info.TemplateID) {
+		item.SyncMetaFromTemplate()
+		return item
+	}
 	if fabaoTpl, ok := fabao.GetTemplate(info.TemplateID); ok && fabaoTpl != nil {
 		item.SyncMetaFromTemplate()
 		return item

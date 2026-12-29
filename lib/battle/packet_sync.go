@@ -451,6 +451,37 @@ func continuousComboHitCount(executedHits int) int32 {
 	return int32(executedHits)
 }
 
+// emitContinuousComboWaves 按单波段数拆分连续近战多段动作并下发，波次之间插入零副作用回位屏障以确保客户端完成回位后再发起下一波冲刺
+func emitContinuousComboWaves(
+	casterID, targetID int32,
+	skillName string,
+	steps [][]BattleEffect,
+	waveSize int,
+	emit func(attackerID, actionType, hitCount, attackerEffect, targetID, targetEffect int32, actionName string, effects ...BattleEffect),
+) {
+	if len(steps) == 0 || emit == nil {
+		return
+	}
+	if waveSize <= 0 || waveSize >= len(steps) {
+		waveSize = len(steps)
+	}
+	for start := 0; start < len(steps); start += waveSize {
+		if start > 0 {
+			// 下发零挥砍次数的回位屏障，使客户端先清零残留连击计数并完成回位停顿，再触发下一波冲刺
+			emit(casterID, battleActionClientFloat, 0, 0, 0, 0, skillName, battleBusyUnlockEffect(casterID))
+		}
+		end := start + waveSize
+		if end > len(steps) {
+			end = len(steps)
+		}
+		wave := steps[start:end]
+		emit(casterID, battleActionNormal, continuousComboHitCount(len(wave)), 0, targetID, 0, skillName, wave[0]...)
+		for i := 1; i < len(wave); i++ {
+			emit(0, battleActionClientFloat, 0, 0, targetID, 0, skillName, wave[i]...)
+		}
+	}
+}
+
 func newBattleActionPacketWithHits(
 	round, attackerID, targetID, actionType, hitCount, attackerEffect, targetEffect int32,
 	effectKey int16,

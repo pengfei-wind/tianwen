@@ -120,6 +120,7 @@ const (
 	EquipSlotWeapon   = player.EquipSlotWeapon
 	EquipSlotTalisman = player.EquipSlotTalisman
 	EquipSlotArtifact = player.EquipSlotArtifact
+	EquipSlotCostume  = player.EquipSlotCostume
 	EquipSlotWing     = player.EquipSlotWing
 
 	BagTabMain                = player.BagTabMain
@@ -187,6 +188,10 @@ func NextItemInstanceID() int64 {
 
 func CloneItem(src *Item, newInstanceID int64, count int32) *Item {
 	return player.CloneItem(src, newInstanceID, count)
+}
+
+func NewCostumeItemFromTemplate(templateID int32) (*Item, error) {
+	return player.NewCostumeItemFromTemplate(templateID)
 }
 
 func NewEquipmentItemFromTemplate(templateID int32, qualityTier int8) (*Item, error) {
@@ -265,12 +270,24 @@ func ComputePlayerPowerBreakdown(p *Player) PlayerPowerBreakdown {
 	return player.ComputePlayerPowerBreakdown(p)
 }
 
+func StrengthBadgeFromBaseAndTotal(baseTotal, grandTotal int) int8 {
+	return player.StrengthBadgeFromBaseAndTotal(baseTotal, grandTotal)
+}
+
+func StrengthBadgeFromBreakdown(pb PlayerPowerBreakdown) int8 {
+	return player.StrengthBadgeFromBreakdown(pb)
+}
+
 func StrengthBadgeFromPower(grandTotal int) int8 {
 	return player.StrengthBadgeFromPower(grandTotal)
 }
 
 func StrengthBadgeName(badge int8) string {
 	return player.StrengthBadgeName(badge)
+}
+
+func StrengthBadgeTitle(badge int8) string {
+	return player.StrengthBadgeTitle(badge)
 }
 
 func WuhunQualityTier(level int16) (quality int8, tierName string, colorDigit byte) {

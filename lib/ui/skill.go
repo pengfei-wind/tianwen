@@ -114,15 +114,19 @@ func SkillRowPopupIndex(row SkillDisplayRow) int {
 
 // SkillDetailView 技能信息弹窗数据
 type SkillDetailView struct {
-	Name        string
-	IconID      int32
-	Level       int16
-	MaxLevel    int16
-	ReqLevel    string
-	ReqSect     string
-	ReqSilver   string
-	ReqCult     string
-	Description string
+	Name                 string
+	IconID               int32
+	Level                int16
+	MaxLevel             int16
+	CostMP               int32
+	CurrentEffect        string
+	ReqLevel             string
+	ReqLevelInsufficient bool
+	ReqSect              string
+	ReqSilver            string
+	ReqCult              string
+	ReqSkill             string
+	Description          string
 }
 
 // IsSkillPageResource 判断控件编号是否属于技能面板（Form 187）
@@ -253,21 +257,31 @@ func BuildSkillListUI(rows []SkillDisplayRow, page, tab, pageCount int) []byte {
 // BuildSkillDetailBodyText 组装技能详情富文本
 func BuildSkillDetailBodyText(view SkillDetailView) string {
 	lines := []string{
-		"*9升级所需条件",
-		" ",
+		fmt.Sprintf("*9技能等级：*0%d", view.Level),
+	}
+	if view.CostMP > 0 {
+		lines = append(lines, fmt.Sprintf("*9消耗mp：*0%d", view.CostMP))
+	}
+	if view.CurrentEffect != "" {
+		lines = append(lines, "*9法术效果：*0"+view.CurrentEffect)
 	}
 	if view.MaxLevel > 0 && view.Level >= view.MaxLevel {
-		lines = append(lines,
-			fmt.Sprintf("*0当前等级：%d/%d（已满级）", view.Level, view.MaxLevel),
-			"*0所需门派："+view.ReqSect,
-		)
-	} else {
-		lines = append(lines,
-			"*0所需等级："+view.ReqLevel,
-			"*0所需门派："+view.ReqSect,
-			"*0消耗银两："+view.ReqSilver,
-			"*0消耗修为："+view.ReqCult,
-		)
+		lines = append(lines, " ", "*9已学至最高等级")
+		return strings.Join(lines, "_")
+	}
+	lines = append(lines, " ", "*9升级所需条件", " ")
+	reqLevelLine := "*0所需等级：" + view.ReqLevel
+	if view.ReqLevelInsufficient {
+		reqLevelLine = "*0所需等级：*2" + view.ReqLevel
+	}
+	lines = append(lines,
+		reqLevelLine,
+		"*0所需门派："+view.ReqSect,
+		"*0消耗银两："+view.ReqSilver,
+		"*0消耗修为："+view.ReqCult,
+	)
+	if view.ReqSkill != "" {
+		lines = append(lines, "*0所需技能："+view.ReqSkill)
 	}
 	lines = append(lines, "*0技能描述："+view.Description)
 	return strings.Join(lines, "_")
@@ -276,9 +290,20 @@ func BuildSkillDetailBodyText(view SkillDetailView) string {
 // BuildSkillDetailUI 构建 Form 187 技能详情弹窗布局
 func BuildSkillDetailUI(view SkillDetailView) []byte {
 	buf := new(bytes.Buffer)
-	focus := skillRel(SkillDetailUpgrade)
-
+	isMax := view.MaxLevel > 0 && view.Level >= view.MaxLevel
 	bodyText := BuildSkillDetailBodyText(view)
+
+	if isMax {
+		WriteFormHeader(buf, SkillListFormBase, 1, SkillFormWidth, SkillFormHeight, NoNeighbor, 12, 13, SkillThemedCmd, 5)
+		WriteIcon(buf, SkillDetailIcon, 24, 26, view.IconID)
+		WriteLabel(buf, SkillDetailName, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 44, 26, 172, 18, FlagVisible, view.Name)
+		WriteRichText(buf, SkillDetailBody, 24, 46, 192, 224, FlagVisible, bodyText)
+		WriteLabel(buf, SkillSoftLeft, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 0, SkillSoftKeyY, 45, 20, FlagVisible, "")
+		WriteLabel(buf, SkillSoftRight, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 195, SkillSoftKeyY, 45, 20, FlagVisible, "")
+		return buf.Bytes()
+	}
+
+	focus := skillRel(SkillDetailUpgrade)
 	lines := EstimateRichTextLines(bodyText, 12)
 	btnY := int16(46 + lines*16 + 6)
 	if btnY < 184 {

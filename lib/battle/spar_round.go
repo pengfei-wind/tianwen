@@ -31,6 +31,7 @@ func (sb *SparBattle) completeRoundLocked() []battleOutboundPacket {
 
 	fighterActed := make(map[*sparFighter]bool, len(sb.fighters))
 	petActed := make(map[*battlePetCombatant]bool, len(sb.fighters))
+	sb.roundActedUnits = make(map[int32]bool, len(sb.fighters)*2)
 
 	if !sb.pendingEnd {
 		for _, f := range sb.fighters {
@@ -46,6 +47,7 @@ func (sb *SparBattle) completeRoundLocked() []battleOutboundPacket {
 					f.guardTargetID = tgtID
 				}
 				fighterActed[f] = true
+				sb.roundActedUnits[f.unitID] = true
 				f.pendingCmd = nil
 			}
 			if sb.canActPet(f) && f.pendingPetCmd != nil && f.pendingPetCmd.cmd.Action == battleActionGuard && !isIncapacitatedBuffs(f.pet.Buffs) && !isCharmedActionActive(f.pet.Buffs) {
@@ -53,6 +55,7 @@ func (sb *SparBattle) completeRoundLocked() []battleOutboundPacket {
 					f.pet.guardTargetID = tgtID
 				}
 				petActed[f.pet] = true
+				sb.roundActedUnits[f.pet.ID] = true
 				f.pendingPetCmd = nil
 			}
 		}
@@ -64,6 +67,7 @@ func (sb *SparBattle) completeRoundLocked() []battleOutboundPacket {
 			if sb.canActFighter(f) && f.pendingCmd != nil && f.pendingCmd.cmd.Action == battleActionDefend && !isIncapacitatedBuffs(f.buffs) {
 				f.defending = true
 				fighterActed[f] = true
+				sb.roundActedUnits[f.unitID] = true
 				f.sp = clampInt16(int32(f.sp)+int32(defaultBattleDefendSPGain), 0, int32(f.maxSP))
 				sb.queueActionWithEffectsLocked(
 					&out,
@@ -80,6 +84,7 @@ func (sb *SparBattle) completeRoundLocked() []battleOutboundPacket {
 			if sb.canActPet(f) && f.pendingPetCmd != nil && f.pendingPetCmd.cmd.Action == battleActionDefend && !isIncapacitatedBuffs(f.pet.Buffs) && !isCharmedActionActive(f.pet.Buffs) {
 				f.pet.defending = true
 				petActed[f.pet] = true
+				sb.roundActedUnits[f.pet.ID] = true
 				sb.queueActionWithEffectsLocked(
 					&out,
 					f.pet.ID,
@@ -248,6 +253,7 @@ func (sb *SparBattle) completeRoundLocked() []battleOutboundPacket {
 				continue
 			}
 			petActed[actor.pet] = true
+			sb.roundActedUnits[actor.pet.ID] = true
 			if isIncapacitatedBuffs(actor.pet.Buffs) {
 				sb.queueActionWithEffectsLocked(
 					&out,
@@ -319,6 +325,7 @@ func (sb *SparBattle) completeRoundLocked() []battleOutboundPacket {
 		}
 
 		fighterActed[actor] = true
+		sb.roundActedUnits[actor.unitID] = true
 		if isIncapacitatedBuffs(actor.buffs) {
 			markerTarget := actor.unitID
 			if target != nil {
@@ -489,6 +496,20 @@ func (sb *SparBattle) executeSparPetActionLocked(out *[]battleOutboundPacket, ow
 		sb.applySparConsumableLocked(out, owner.camp, pet.ID, 0, nil, &pet.HP, pet.MaxHP, &pet.MP, pet.MaxMP, &pet.Buffs, sub)
 	case battleActionSkill:
 		if logic := config.GetPetSkillLogicByID(sub.cmd.SkillID); logic != nil {
+			if blocked, _ := isSkillSealedByBuffs(pet.Buffs, logic); blocked {
+				if owner.session != nil && !owner.session.IsClosed() {
+					msg := "宠物处于封法状态，无法使用技能，已改为普通攻击。"
+					if isPhysSealedBuffs(pet.Buffs) && logic.Formula.EffectType == config.EffectTypePhysicalDamage {
+						msg = "宠物处于物理封印状态，无法使用物理技能，已改为普通攻击。"
+					}
+					*out = append(*out, battleOutboundPacket{
+						dst: owner.session,
+						pkt: newSystemNoticePacket(msg),
+					})
+				}
+				sb.executeSparPetNormalAttackLocked(out, owner, pet, sub.cmd.TargetID)
+				return
+			}
 			if !config.PetOwnsSkill(pet.ModelID, logic.ClientID) {
 				sb.executeSparPetNormalAttackLocked(out, owner, pet, sub.cmd.TargetID)
 				return
@@ -556,11 +577,25 @@ func (sb *SparBattle) executeSparPetActionLocked(out *[]battleOutboundPacket, ow
 				dotBuff, hasDot := buildSkillDotBuff(logic, 1)
 				var magicHitFighters []*sparFighter
 				seenMagicFighter := make(map[int32]bool)
+				type petSkillParryEntry struct {
+					fighter *sparFighter
+					spec    parryCounterSpec
+				}
+				var parriedFighters []petSkillParryEntry
+				seenParryFighter := make(map[int32]bool)
 				for _, hit := range plan.Hits {
 					tf := sb.findFighterByUnitIDLocked(hit.TargetID)
 					if tf != nil && tf.camp != owner.camp && sb.canActFighter(tf) {
 						if hit.IsDodged {
 							effects = append(effects, textBattleEffect(tf.unitID, "闪避"))
+							continue
+						}
+						if spec, ok := tryRollParry(tf.player, tf.skills, tf.buffs, tf.hp); ok {
+							effects = append(effects, textBattleEffect(tf.unitID, "招架"))
+							if !seenParryFighter[tf.unitID] {
+								seenParryFighter[tf.unitID] = true
+								parriedFighters = append(parriedFighters, petSkillParryEntry{fighter: tf, spec: spec})
+							}
 							continue
 						}
 						var guard sparGuardRef
@@ -612,6 +647,15 @@ func (sb *SparBattle) executeSparPetActionLocked(out *[]battleOutboundPacket, ow
 					logic.Name,
 					effects...,
 				)
+				for _, pe := range parriedFighters {
+					if pet.HP <= 0 {
+						break
+					}
+					if pe.fighter == nil || pe.fighter.hp <= 0 || isIncapacitatedBuffs(pe.fighter.buffs) {
+						continue
+					}
+					sb.emitSparParryCounterLocked(out, pe.fighter, nil, pet, pe.spec)
+				}
 				for _, mf := range magicHitFighters {
 					sb.trySparMagicDamageHealLocked(out, mf)
 				}
@@ -796,8 +840,14 @@ func (sb *SparBattle) executeSparPetNormalAttackLocked(out *[]battleOutboundPack
 		hit := config.ResolveDamageHit(attacker, defender, config.NormalAttackSpec())
 		var effects []BattleEffect
 		actType, attEff := battleActionNormal, int32(0)
+		var parrySpec parryCounterSpec
+		parried := false
 		if hit.IsDodged {
 			effects = append(effects, textBattleEffect(target.unitID, "闪避"))
+		} else if spec, ok := tryRollParry(target.player, target.skills, target.buffs, target.hp); ok {
+			parried = true
+			parrySpec = spec
+			effects = append(effects, textBattleEffect(target.unitID, "招架"))
 		} else {
 			guard, guarded := sb.findActiveGuardForTargetLocked(target.camp, target.unitID, 0, false)
 			targetDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, target.defending, guarded && guard.hp != nil, false)
@@ -818,6 +868,9 @@ func (sb *SparBattle) executeSparPetNormalAttackLocked(out *[]battleOutboundPack
 			trialNormalAttackName,
 			effects...,
 		)
+		if parried && target.hp > 0 && pet.HP > 0 && !isIncapacitatedBuffs(target.buffs) {
+			sb.emitSparParryCounterLocked(out, target, nil, pet, parrySpec)
+		}
 		return
 	}
 	defender := buildPetConfigBattleStats(targetPet, false)
@@ -908,6 +961,7 @@ func (sb *SparBattle) advanceNextRoundLocked() []battleOutboundPacket {
 				FabaoUsedCounts:   f.fabaoCastCounts,
 				OwnPet:            f.pet,
 				HasLivingEnemyPet: sb.hasLivingEnemyPetLocked(f.camp),
+				Buffs:             f.buffs,
 			}) {
 				out = append(out, battleOutboundPacket{dst: f.session, pkt: availPkt})
 			}
@@ -1234,7 +1288,7 @@ func FormatSparBroadcastMessage(winnerName, loserName string, winnerCount, loser
 	case winnerCount <= 1 && loserCount > 1:
 		return fmt.Sprintf("*0经过一番龙争虎斗，%s以少胜多，击败%s带领的队伍。", winnerName, loserName)
 	case winnerCount > 1 && loserCount > 1:
-		return fmt.Sprintf("*0经过一番龙争虎斗，%s带领的队伍配合默契，击败%s带领的队伍，大获全胜！", winnerName, loserName)
+		return fmt.Sprintf("*0%s带领的队伍在与%s带领的队伍PK中大获全胜", winnerName, loserName)
 	default:
 		return fmt.Sprintf("*0经过一番龙争虎斗，玩家%s趁对手破绽一出，攻其不备，将玩家%s击败，大获全胜！", winnerName, loserName)
 	}

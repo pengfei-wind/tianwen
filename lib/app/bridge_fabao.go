@@ -151,6 +151,21 @@ func (a *fabaoSessionAdapter) SendFloatingNotice(msg string) {
 	a.s.SendFloatingNotice(msg)
 }
 
+func (a *fabaoSessionAdapter) BroadcastGeneralSystemNotice(msg string) {
+	if msg == "" {
+		return
+	}
+	// handleUIForm 调用链已持有会话锁，异步广播避免 shouldReceiveChat 重入 SessionLock 引发自死锁
+	go broadcastGeneralSystemNotice(msg, a.s)
+}
+
+func (a *fabaoSessionAdapter) PlayerName() string {
+	if a.s == nil || a.s.player == nil {
+		return ""
+	}
+	return a.s.player.Name
+}
+
 func (a *fabaoSessionAdapter) SendUIFormOpen(formID int32, fileName string, uiBytes []byte, popupMenus ...string) {
 	a.s.sendUIFormOpen(formID, fileName, uiBytes, popupMenus...)
 }

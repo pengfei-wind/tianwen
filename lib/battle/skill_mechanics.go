@@ -66,7 +66,10 @@ func isNegativeBuff(bf ActiveBuff) bool {
 		config.BuffTypeFreeze,
 		config.BuffTypeSleep,
 		config.BuffTypeCharm,
-		config.BuffTypeMaxHPWeaken:
+		config.BuffTypeMaxHPWeaken,
+		config.BuffTypeStun,
+		config.BuffTypeSilence,
+		config.BuffTypePhysSeal:
 		return true
 	case config.BuffTypeDefenseBonus:
 		if bf.Rate >= 0 {
@@ -105,7 +108,7 @@ func classifyNegativeBuff(bf ActiveBuff) negBuffCategory {
 	switch bf.BuffType {
 	case config.BuffTypeDotDamage:
 		return negBuffCategoryPoison
-	case config.BuffTypeFreeze, config.BuffTypeSleep, config.BuffTypeCharm:
+	case config.BuffTypeFreeze, config.BuffTypeSleep, config.BuffTypeCharm, config.BuffTypeStun, config.BuffTypeSilence, config.BuffTypePhysSeal:
 		return negBuffCategoryCurse
 	default:
 		return negBuffCategorySpell
@@ -371,6 +374,17 @@ func applyPostHitMaxHPWeaken(
 	}
 }
 
+// isSpecialStuntSkill 判断技能是否属于封法状态仍可施放的法宝祭宝特技或装备特技
+func isSpecialStuntSkill(logic *config.SkillLogic) bool {
+	if logic == nil {
+		return false
+	}
+	if _, _, ok := config.BaseFabaoSkillID(logic.ClientID); ok {
+		return true
+	}
+	return false
+}
+
 func isDispellablePositiveBuff(bf ActiveBuff) bool {
 	if bf.RemainingTurns <= 0 && !bf.IsPermanent {
 		return false
@@ -381,7 +395,7 @@ func isDispellablePositiveBuff(bf ActiveBuff) bool {
 	if isNegativeBuff(bf) {
 		return false
 	}
-	if bf.BuffType == config.BuffTypeMagicDamageHeal || bf.BuffType == config.BuffTypeAttackFollowUp || bf.BuffType == config.BuffTypeRest {
+	if bf.BuffType == config.BuffTypeMagicDamageHeal || bf.BuffType == config.BuffTypeAttackFollowUp || bf.BuffType == config.BuffTypeParryCounter || bf.BuffType == config.BuffTypeRest || bf.BuffType == config.BuffTypeShadowStep {
 		return false
 	}
 	return true

@@ -452,8 +452,8 @@ func (e *Env[S]) OpenWingReforgePanel(s S, npcID int32) {
 	}
 
 	s.PanelState().WingReforgeUI.pageOpen = true
-	uiBytes := ui.BuildWingReforgeUI(forgeBagRowCount(s.Player()))
-	s.SendUIFormOpen(ui.WingReforgeFormID, "194.ui", uiBytes, ui.WingReforgeSlotPopupMenuSpec, ui.WingReforgeBagPopupMenuSpec)
+	uiBytes := ui.BuildWingReforgeUI(0)
+	s.SendUIFormOpen(ui.WingReforgeFormID, "194.ui", uiBytes, ui.WingReforgeBagPickPopupMenuSpec)
 	_ = s.SendPacket(ui.WingReforgePlainFlagsPacket())
 	e.refreshWingReforgeInPlace(s)
 }
@@ -489,21 +489,22 @@ func (e *Env[S]) refreshWingReforgeInPlace(s S) {
 		return
 	}
 
-	selected, isEquipped := e.findSelectedWingReforgeItem(s)
+	selected, _ := e.findSelectedWingReforgeItem(s)
 	if selected == nil {
 		s.PanelState().WingReforgeUI.targetID = 0
 	}
 
-	s.SendUIText(ui.WingReforgeFormBase, "羽翼洗练_@洗练_@返回")
-	s.SendUIText(ui.WingReforgeBtnDo, "0洗练羽翼")
+	s.SendUIText(ui.WingReforgeFormBase, "属性点化_@确定_@返回")
+	s.SendUIText(ui.WingReforgeStatusLabel, "0请选择要点化的装备:")
+	s.SendUIText(ui.WingReforgeMatTitleLabel, "0点化所需材料:")
+	s.SendUIText(ui.WingReforgeEffectTitleLabel, "0点化效果:")
+	s.SendUIText(ui.WingReforgeBonusLabel, "0点化可重新生成装备随机属性点")
+	s.SendUIText(ui.WingReforgeBtnDo, "0确认点化")
 
-	wingSpec := fmt.Sprintf("$%d@0@0", equipCraftEmptySlotIconID)
+	wingSpec := fmt.Sprintf("$%d@%d@0_@0请点击选择羽翼@%d@0", ui.WingReforgeEmptySlotIconID, ui.WingReforgeBagActionCode, ui.WingReforgeBagActionCode)
 	owned := s.Player().CountWingWutongCrystals()
 	crystalID := config.WingWutongCrystalID
-	crystalSpec := fmt.Sprintf("#%d@%d@0@%d", uint32(crystalID), owned, crystalID)
-
-	statusText := "0请放入羽翼装备进行洗练"
-	bonusText := "9当前：无附加属性"
+	crystalSpec := fmt.Sprintf("#%d@0@%d@%d", uint32(crystalID), ui.WingReforgeDirectActionCode, crystalID)
 
 	if selected != nil {
 		selected.SyncMetaFromTemplate()
@@ -513,38 +514,19 @@ func (e *Env[S]) refreshWingReforgeInPlace(s S) {
 		}
 		colorDigit := forgeTitleColorDigit(qTier)
 		clientProto := config.ClientPrototypeID(selected.TemplateID, qTier)
-		wingSpec = fmt.Sprintf("#%d@0@0@%d", uint32(clientProto), selected.InstanceID)
-
-		locLabel := "(背包)"
-		if isEquipped {
-			locLabel = "(已穿戴)"
-		}
-		statusText = fmt.Sprintf("%d%s%s %d级", colorDigit, selected.Name, locLabel, selected.RequiredLevel)
-
-		bp := config.EquipmentBonusPoints{
-			Strength:  selected.BonusPoints.Strength,
-			Defense:   selected.BonusPoints.Defense,
-			Vitality:  selected.BonusPoints.Vitality,
-			Intellect: selected.BonusPoints.Intellect,
-			Agility:   selected.BonusPoints.Agility,
-		}
-		if lines := bp.FormatDetailLines(); len(lines) > 0 {
-			bonusText = "4当前：" + strings.Join(lines, " ")
-		}
+		display := fmt.Sprintf("%s[%s]", config.FormatWingDisplayName(selected.Name, qTier), config.QualityTierName(qTier))
+		wingSpec = fmt.Sprintf("#%d@0@%d@%d_@%d%s@%d@%d", uint32(clientProto), ui.WingReforgeBagActionCode, selected.InstanceID, colorDigit, display, ui.WingReforgeBagActionCode, selected.InstanceID)
 	}
 
 	costPrefix := "0"
 	if owned < 1 {
 		costPrefix = "2"
 	}
-	costText := fmt.Sprintf("%s消耗：%sx1 (拥有:%d)", costPrefix, config.WingWutongCrystalName, owned)
+	costText := fmt.Sprintf("%s%s×1    [剩余%d]", costPrefix, config.WingWutongCrystalName, owned)
 
 	s.SendUIText(ui.WingReforgeWingSlotTable, wingSpec)
 	s.SendUIText(ui.WingReforgeCrystalSlotTable, crystalSpec)
-	s.SendUIText(ui.WingReforgeStatusLabel, statusText)
-	s.SendUIText(ui.WingReforgeBonusLabel, bonusText)
 	s.SendUIText(ui.WingReforgeCostLabel, costText)
-	s.SendUIText(ui.WingReforgeBagTable, e.renderEquipAppendBagCells(s))
 }
 
 func (e *Env[S]) handleWingReforgeUIForm(s S, pkt *protocol.Packet, subCmd, resourceID, extra int32) {
@@ -621,19 +603,48 @@ func (e *Env[S]) handleWingReforgeBagClick(s S, pkt *protocol.Packet, extra int3
 }
 
 func (e *Env[S]) handleWingReforgeWingSlotClick(s S, pkt *protocol.Packet) {
-	selected, _ := e.findSelectedWingReforgeItem(s)
-	if selected == nil {
-		s.PanelState().WingReforgeUI.targetID = 0
-		s.SendNotice("请先在下方背包放入羽翼装备")
-		e.refreshWingReforgeInPlace(s)
-		return
-	}
-
 	actionCode := int64(0)
 	if len(pkt.Elements) >= 7 {
 		if actVal, ok := pkt.GetInteger(6); ok {
 			actionCode = actVal
 		}
+	}
+
+	var pickedID int64
+	if len(pkt.Elements) >= 4 {
+		if idVal, ok := pkt.GetInteger(3); ok && idVal > 0 {
+			pickedID = idVal
+		}
+	}
+
+	if pickedID > 0 {
+		var picked *player.Item
+		if it, _, ok := s.Player().FindBagItem(pickedID); ok && it != nil {
+			picked = it
+		} else if it, _, ok := s.Player().FindEquippedItem(pickedID); ok && it != nil {
+			picked = it
+		}
+		if picked != nil {
+			if actionCode == 2 {
+				e.sendForgeItemDetail(s, picked)
+				return
+			}
+			if !picked.IsWing() {
+				s.SendNotice("请放入羽翼装备进行洗练")
+				return
+			}
+			s.PanelState().WingReforgeUI.targetID = picked.InstanceID
+			s.SendUIFormClose(ui.WingReforgeNativeBagFormID)
+			e.refreshWingReforgeInPlace(s)
+			return
+		}
+	}
+
+	selected, _ := e.findSelectedWingReforgeItem(s)
+	if selected == nil {
+		s.PanelState().WingReforgeUI.targetID = 0
+		e.refreshWingReforgeInPlace(s)
+		return
 	}
 
 	switch actionCode {

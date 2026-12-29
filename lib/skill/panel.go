@@ -53,6 +53,7 @@ type SessionBridge interface {
 	SavePlayer() error
 
 	NormalizedSectCode() int
+	PlayerLevel() int
 	HasActivePet() bool
 	ActivePetModelID() int32
 	EnsureCharacterSkills() bool
@@ -233,26 +234,51 @@ func openDetail(s SessionBridge, st *PanelState, row int) {
 		reqSect = "法宝"
 	}
 	reqLevel, silverCost, cultCost := UpgradeRequirement(curRow.Level)
-	desc := Description(curRow.Name, st.ListTab, logic, curRow.CanToggle)
+	curEffLvl := curRow.Level
+	if curEffLvl < 1 {
+		curEffLvl = 1
+	}
+	var costMP int32
+	if logic != nil && !logic.IsPassive {
+		costMP = logic.EffectiveCostMP(int32(curEffLvl))
+	}
+	var curEffect string
+	if curRow.Level > 0 {
+		curEffect = DescriptionAtLevel(curRow.Name, st.ListTab, curRow.Level, logic, curRow.CanToggle)
+	}
+	nextLvl := curRow.Level + 1
+	if curRow.MaxLevel > 0 && nextLvl > curRow.MaxLevel {
+		nextLvl = curRow.MaxLevel
+	}
+	desc := DescriptionAtLevel(curRow.Name, st.ListTab, nextLvl, logic, curRow.CanToggle)
+	var reqSkill string
+	if curRow.Level > 0 && (curRow.MaxLevel <= 0 || curRow.Level < curRow.MaxLevel) {
+		reqSkill = fmt.Sprintf("%s%d级", curRow.ShownName(), curRow.Level)
+	}
 	if st.ListTab == TabFabao {
 		for _, fb := range s.CollectFabaoSkills() {
 			if fb.Name == curRow.Name && fb.Description != "" {
 				desc = fb.Description
+				curEffect = fb.Description
 				break
 			}
 		}
 	}
 
 	view := ui.SkillDetailView{
-		Name:        curRow.ShownName(),
-		IconID:      curRow.IconID,
-		Level:       curRow.Level,
-		MaxLevel:    curRow.MaxLevel,
-		ReqLevel:    fmt.Sprintf("%d", reqLevel),
-		ReqSect:     reqSect,
-		ReqSilver:   fmt.Sprintf("%d", silverCost),
-		ReqCult:     fmt.Sprintf("%d", cultCost),
-		Description: desc,
+		Name:                 curRow.ShownName(),
+		IconID:               curRow.IconID,
+		Level:                curRow.Level,
+		MaxLevel:             curRow.MaxLevel,
+		CostMP:               costMP,
+		CurrentEffect:        curEffect,
+		ReqLevel:             fmt.Sprintf("%d", reqLevel),
+		ReqLevelInsufficient: s.PlayerLevel() < reqLevel,
+		ReqSect:              reqSect,
+		ReqSilver:            fmt.Sprintf("%d", silverCost),
+		ReqCult:              fmt.Sprintf("%d", cultCost),
+		ReqSkill:             reqSkill,
+		Description:          desc,
 	}
 
 	uiBytes := ui.BuildSkillDetailUI(view)

@@ -48,22 +48,27 @@ const (
 	AppendFormID   int32 = 197
 	AppendFormBase int32 = 197000
 
-	AppendSlotTable     int32 = 197006
-	AppendFireSlotTable int32 = 197007
-	AppendBagTable      int32 = 197008
+	AppendSlotTable        int32 = 197006
+	AppendFireSlotTable    int32 = 197007
+	AppendBagTable         int32 = 197008
+	AppendProtectSlotTable int32 = 197009
 
-	AppendStatusLabel int32 = 197031
-	AppendCostLabel   int32 = 197032
-	AppendSilverLabel int32 = 197033
+	AppendStatusLabel       int32 = 197031
+	AppendCostLabel         int32 = 197032
+	AppendDropLabel         int32 = 197033
+	AppendCostTitleLabel    int32 = 197034
+	AppendProtectTitleLabel int32 = 197035
+	AppendProtectDescLabel  int32 = 197036
 
-	AppendBtnDo      int32 = 197051
-	AppendBtnInspect int32 = 197052
-	AppendBtnClear   int32 = 197053
+	AppendBtnDo          int32 = 197051
+	AppendBtnInspect     int32 = 197052
+	AppendBtnClear       int32 = 197053
+	AppendBtnAutoProtect int32 = 197054
 
 	AppendSoftLeft  int32 = 197097
 	AppendSoftRight int32 = 197098
 
-	AppendSlotPopupMenuSpec = "追加法宝@1_切换法宝@4_查看@2_取下@3"
+	AppendSlotPopupMenuSpec = "切换法宝@4_查看@2_确认追加@1"
 	AppendBagPopupMenuSpec  = "放入@1_查看@2"
 )
 
@@ -219,50 +224,71 @@ func appendBagAndFooter(
 	return count
 }
 
-// BuildAppendUI 构建 Form 197 法宝追加界面布局（左槽法宝，右槽所需法宝追加石）
+// BuildAppendUI 构建 Form 197 法宝追加界面布局
 func BuildAppendUI(bagRows int) []byte {
+	_ = bagRows
 	rel := func(id int32) int8 { return ui.RelID(AppendFormBase, id) }
 	body := new(bytes.Buffer)
 	var widgetCount byte
 
-	ui.WriteTable(body, AppendSlotTable, rel(AppendBtnInspect), rel(AppendBtnDo), rel(AppendFireSlotTable), rel(AppendFireSlotTable), 68, 26, 20, 20, []int16{20}, []int8{20}, ui.FlagButton)
+	ui.WriteTable(body, AppendSlotTable, rel(AppendProtectSlotTable), rel(AppendBtnDo), ui.NoNeighbor, ui.NoNeighbor, 14, 28, 20, 20, []int16{20}, []int8{20}, ui.FlagButton)
 	widgetCount++
-	ui.WriteTable(body, AppendFireSlotTable, rel(AppendBtnClear), rel(AppendBtnDo), rel(AppendSlotTable), rel(AppendSlotTable), 152, 26, 20, 20, []int16{20}, []int8{20}, ui.FlagButton)
-	widgetCount++
-
-	ui.WriteLabel(body, AppendBtnDo, rel(AppendSlotTable), rel(AppendBagTable), ui.NoNeighbor, ui.NoNeighbor, 68, 52, 104, 22, ui.FlagButton, "追加法宝")
+	ui.WriteLabel(body, AppendStatusLabel, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, 38, 30, 188, 18, ui.FlagVisible, "请先选择法宝")
 	widgetCount++
 
-	ui.WriteLabel(body, AppendStatusLabel, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, 16, 78, 208, 15, ui.FlagVisible, "请放入法宝")
+	ui.WriteLabel(body, AppendBtnDo, rel(AppendSlotTable), rel(AppendFireSlotTable), rel(AppendBtnAutoProtect), rel(AppendBtnAutoProtect), 14, 54, 86, 22, ui.FlagButton, "确认追加")
 	widgetCount++
-	ui.WriteLabel(body, AppendCostLabel, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, 16, 95, 208, 15, ui.FlagVisible, "消耗：—")
-	widgetCount++
-	ui.WriteLabel(body, AppendSilverLabel, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, 16, 112, 208, 15, ui.FlagVisible, "储备：0  银两：0")
+	ui.WriteLabel(body, AppendBtnAutoProtect, rel(AppendSlotTable), rel(AppendProtectSlotTable), rel(AppendBtnDo), rel(AppendBtnDo), 104, 54, 122, 22, ui.FlagButton, "自动添加保护符")
 	widgetCount++
 
-	widgetCount += appendBagAndFooter(
-		body,
-		AppendFormBase,
-		AppendBagTable,
-		AppendBtnInspect,
-		AppendBtnClear,
-		AppendSoftLeft,
-		AppendSoftRight,
-		rel(AppendBtnDo),
-		rel(AppendSlotTable),
-		rel(AppendFireSlotTable),
-		bagRows,
-	)
+	ui.WriteLabel(body, AppendCostTitleLabel, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, 14, 82, 210, 16, ui.FlagVisible, "追加消耗:")
+	widgetCount++
+	ui.WriteTable(body, AppendFireSlotTable, rel(AppendBtnDo), rel(AppendProtectSlotTable), ui.NoNeighbor, ui.NoNeighbor, 14, 102, 20, 20, []int16{20}, []int8{20}, ui.FlagButton)
+	widgetCount++
+	ui.WriteLabel(body, AppendCostLabel, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, 38, 104, 188, 18, ui.FlagVisible, "法宝追加石×0 【剩余0】")
+	widgetCount++
+
+	ui.WriteLabel(body, AppendProtectTitleLabel, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, 14, 126, 210, 16, ui.FlagVisible, "追加保护符:")
+	widgetCount++
+	ui.WriteTable(body, AppendProtectSlotTable, rel(AppendFireSlotTable), rel(AppendSlotTable), ui.NoNeighbor, ui.NoNeighbor, 14, 146, 20, 20, []int16{20}, []int8{20}, ui.FlagButton)
+	widgetCount++
+
+	ui.WriteLabel(body, AppendDropLabel, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, 14, 170, 210, 16, ui.FlagVisible, "失败等级降至: 0级")
+	widgetCount++
+	ui.WriteRichText(body, AppendProtectDescLabel, 14, 190, 212, 42, ui.FlagVisible, "*0法宝追加保护符，可保护法宝_追加失败时不掉追加等级")
+	widgetCount++
+
+	ui.WriteLabel(body, AppendSoftLeft, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, 0, ui.SoftKeyY, 45, 20, ui.FlagVisible, "")
+	widgetCount++
+	ui.WriteLabel(body, AppendSoftRight, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, ui.NoNeighbor, 195, ui.SoftKeyY, 45, 20, ui.FlagVisible, "")
+	widgetCount++
 
 	out := new(bytes.Buffer)
-	ui.WriteFormHeader(out, AppendFormBase, 1, ui.FormWidth, ui.FormHeight, rel(AppendBagTable), rel(AppendSoftLeft), rel(AppendSoftRight), ui.ThemedCmd, widgetCount)
+	ui.WriteFormHeader(out, AppendFormBase, 1, ui.FormWidth, ui.FormHeight, rel(AppendBtnDo), rel(AppendSoftLeft), rel(AppendSoftRight), ui.ThemedCmd, widgetCount)
 	_, _ = out.Write(body.Bytes())
 	return out.Bytes()
 }
 
-// AppendPlainFlagsPacket 构造法宝追加界面文字标签的无框样式包
+// AppendPlainFlagsPacket 构造法宝追加界面文字标签无框左对齐与图标槽位去边框样式包
 func AppendPlainFlagsPacket() *protocol.Packet {
-	return ui.PlainFlagsPacket(AppendFormID, AppendStatusLabel, AppendCostLabel, AppendSilverLabel)
+	return ui.StyleFlagsPacket(
+		AppendFormID,
+		nil,
+		nil,
+		ui.WidgetFlag{ID: AppendStatusLabel, Flag: ui.PlainTextFlag, Value: 1},
+		ui.WidgetFlag{ID: AppendStatusLabel, Flag: ui.CenterAlignFlag, Value: 0},
+		ui.WidgetFlag{ID: AppendCostTitleLabel, Flag: ui.PlainTextFlag, Value: 1},
+		ui.WidgetFlag{ID: AppendCostTitleLabel, Flag: ui.CenterAlignFlag, Value: 0},
+		ui.WidgetFlag{ID: AppendCostLabel, Flag: ui.PlainTextFlag, Value: 1},
+		ui.WidgetFlag{ID: AppendCostLabel, Flag: ui.CenterAlignFlag, Value: 0},
+		ui.WidgetFlag{ID: AppendProtectTitleLabel, Flag: ui.PlainTextFlag, Value: 1},
+		ui.WidgetFlag{ID: AppendProtectTitleLabel, Flag: ui.CenterAlignFlag, Value: 0},
+		ui.WidgetFlag{ID: AppendDropLabel, Flag: ui.PlainTextFlag, Value: 1},
+		ui.WidgetFlag{ID: AppendDropLabel, Flag: ui.CenterAlignFlag, Value: 0},
+		ui.WidgetFlag{ID: AppendSlotTable, Flag: ui.TableNoGridFlag, Value: 1},
+		ui.WidgetFlag{ID: AppendFireSlotTable, Flag: ui.TableNoGridFlag, Value: 1},
+		ui.WidgetFlag{ID: AppendProtectSlotTable, Flag: ui.TableNoGridFlag, Value: 1},
+	)
 }
 
 // BuildReforgeUI 构建 Form 198 法宝洗炼界面布局（居中单槽法宝）

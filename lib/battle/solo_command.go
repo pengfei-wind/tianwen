@@ -659,6 +659,7 @@ func (e *Env) handleBattleTurnAck(s Session, fromTimeout bool) []*spectateSessio
 		Cooldowns:       b.cooldowns,
 		FabaoUsedCounts: b.fabaoCastCounts,
 		OwnPet:          b.pet,
+		Buffs:           b.playerBuffs,
 	}) {
 		_ = s.SendPacket(availPkt)
 	}

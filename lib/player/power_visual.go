@@ -118,9 +118,9 @@ func resolveWingVisualByItem(item *Item) (mainID, mirrorID, accentID int32) {
 	}
 
 	suffix := item.TemplateID % 100
-	isIceWing := suffix == 2 || suffix == 4 || strings.Contains(name, "寒冰") || strings.Contains(name, "影彩")
-	isLuoxiang := suffix == 1 || strings.Contains(name, "罗象")
-	isYaobeng := suffix == 0 || strings.Contains(name, "曜崩")
+	isIceWing := suffix == 2 || suffix == 4 || strings.Contains(name, "寒灵") || strings.Contains(name, "寒冰") || strings.Contains(name, "影彩")
+	isLuoxiang := suffix == 1 || strings.Contains(name, "凰焰") || strings.Contains(name, "罗象")
+	isYaobeng := suffix == 0 || strings.Contains(name, "冥血") || strings.Contains(name, "曜崩")
 
 	immortalAccent := int32(9020000)
 	switch {
@@ -282,6 +282,127 @@ func itemEffectiveSocketCount(item *Item) int {
 	return sockets
 }
 
+// EquipGemSuperiorPower 计算常规装备镶嵌宝石提供的优质实力（每 2 颗 5 分，向下取整）
+func EquipGemSuperiorPower(gemCount int) int {
+	if gemCount <= 0 {
+		return 0
+	}
+	return gemCount * 5 / 2
+}
+
+// WingFeatherSuperiorPower 计算羽翼镶嵌成品精羽提供的优质实力（每根 5 分）
+func WingFeatherSuperiorPower(item *Item) int {
+	if item == nil {
+		return 0
+	}
+	count := 0
+	for _, gem := range item.InlaidGems {
+		if config.IsCraftedFeatherTemplateID(gem.GemID) {
+			count++
+		}
+	}
+	return count * 5
+}
+
+// EquipAppendPower 计算单件装备或羽翼追加等级提供的实力
+func EquipAppendPower(item *Item) int {
+	if item == nil || item.AppendLevel <= 0 {
+		return 0
+	}
+	if item.Slot == EquipSlotWing || item.IsWing() {
+		return int(item.AppendLevel) * 4 / 3
+	}
+	return int(item.AppendLevel) * 5 / 2
+}
+
+// EquipBonusPointsSum 返回单件装备附加五维正点数总和
+func EquipBonusPointsSum(item *Item) int {
+	if item == nil {
+		return 0
+	}
+	bp := item.GetTotalBonusPoints()
+	sum := 0
+	if bp.Strength > 0 {
+		sum += int(bp.Strength)
+	}
+	if bp.Defense > 0 {
+		sum += int(bp.Defense)
+	}
+	if bp.Vitality > 0 {
+		sum += int(bp.Vitality)
+	}
+	if bp.Intellect > 0 {
+		sum += int(bp.Intellect)
+	}
+	if bp.Agility > 0 {
+		sum += int(bp.Agility)
+	}
+	return sum
+}
+
+// EquipExtraAttrItemPower 计算单件常规装备附加五维提供的实力（每 5 点 1 分，单件向下取整）
+func EquipExtraAttrItemPower(item *Item) int {
+	if item == nil || item.Slot == EquipSlotWing || item.IsWing() || item.Slot == EquipSlotTalisman || item.IsFabao() {
+		return 0
+	}
+	return EquipBonusPointsSum(item) / 5
+}
+
+// WingLevelInfoAndPower 返回当前生效的羽翼显示等级与羽翼等级实力（等级/6）
+func WingLevelInfoAndPower(p *Player, equippedWing *Item) (displayLevel int, power int) {
+	if equippedWing != nil && equippedWing.RequiredLevel > 0 {
+		displayLevel = int(equippedWing.RequiredLevel)
+	} else if p != nil && p.Wing != nil && p.Wing.Level > 0 {
+		displayLevel = int(p.Wing.Level)
+	} else if equippedWing != nil {
+		displayLevel = config.WingTotalLayer(equippedWing.RequiredLevel, equippedWing.WingLayer)
+	}
+	if displayLevel < 0 {
+		displayLevel = 0
+	}
+	return displayLevel, displayLevel / 6
+}
+
+// FabaoGemSuperiorPower 计算法宝镶嵌宝石提供的优质实力（每 2 颗 5 分，向下取整）
+func FabaoGemSuperiorPower(gemCount int) int {
+	if gemCount <= 0 {
+		return 0
+	}
+	return gemCount * 5 / 2
+}
+
+// FabaoAppendPower 计算单件法宝追加等级提供的实力（等级/3，上限 30）
+func FabaoAppendPower(appendLevel int16) int {
+	if appendLevel <= 0 {
+		return 0
+	}
+	pts := int(appendLevel) / 3
+	if pts > 30 {
+		return 30
+	}
+	return pts
+}
+
+// EquipQualityPower 返回装备品质对应的实力分数（仙品20/精品10/上品5/良品2/凡品0）
+func EquipQualityPower(q int8) int {
+	return equipQualityPower(q)
+}
+
+// EquipQualificationPower 返回装备资质对应的实力分数（完美4/极品3/优秀2/良好1/普通0）
+func EquipQualificationPower(item *Item) int {
+	return equipQualificationPower(item)
+}
+
+// ItemEffectiveSocketCount 返回装备或法宝的有效凹槽数量
+func ItemEffectiveSocketCount(item *Item) int {
+	return itemEffectiveSocketCount(item)
+}
+
+// FabaoQualityPower 返回法宝品质对应的实力分数（1..5）
+func FabaoQualityPower(q int8) int {
+	return clampEquipQualityPower(q)
+}
+
 // ComputePlayerPowerBreakdown 计算角色基础实力、额外实力与总实力明细
 func ComputePlayerPowerBreakdown(p *Player) PlayerPowerBreakdown {
 	var pb PlayerPowerBreakdown
@@ -297,7 +418,6 @@ func ComputePlayerPowerBreakdown(p *Player) PlayerPowerBreakdown {
 	}
 
 	var equippedWingItem *Item
-	totalEquipExtraAttrs := 0
 	seenFabaoIDs := make(map[int64]bool, FabaoEquipSlotCount+1)
 	if p.Equipment != nil {
 		p.Equipment.mu.RLock()
@@ -305,58 +425,38 @@ func ComputePlayerPowerBreakdown(p *Player) PlayerPowerBreakdown {
 			if item == nil {
 				continue
 			}
-			bp := item.GetTotalBonusPoints()
-			if bp.Strength > 0 {
-				totalEquipExtraAttrs += int(bp.Strength)
-			}
-			if bp.Defense > 0 {
-				totalEquipExtraAttrs += int(bp.Defense)
-			}
-			if bp.Vitality > 0 {
-				totalEquipExtraAttrs += int(bp.Vitality)
-			}
-			if bp.Intellect > 0 {
-				totalEquipExtraAttrs += int(bp.Intellect)
-			}
-			if bp.Agility > 0 {
-				totalEquipExtraAttrs += int(bp.Agility)
-			}
 			slot := item.Slot
 			if slot == EquipSlotNone {
 				slot = EquipSlot(slotKey)
 			}
 			switch slot {
 			case EquipSlotTalisman:
+				if item.IsCostume() {
+					continue
+				}
 				if item.InstanceID > 0 {
 					seenFabaoIDs[item.InstanceID] = true
 				}
 				pb.TalismanQualityPower += clampEquipQualityPower(item.Quality)
 				pb.TalismanSocketPower += itemEffectiveSocketCount(item)
-				pb.TalismanSuperiorPower += len(item.InlaidGems)
-				if item.FabaoAppendLevel > 0 {
-					pb.TalismanEnhancePower += int(item.FabaoAppendLevel)
-				} else if item.AppendLevel > 0 {
-					pb.TalismanEnhancePower += int(item.AppendLevel)
+				pb.TalismanSuperiorPower += FabaoGemSuperiorPower(len(item.InlaidGems))
+				appendLv := item.FabaoAppendLevel
+				if appendLv <= 0 {
+					appendLv = int16(item.AppendLevel)
 				}
+				pb.TalismanEnhancePower += FabaoAppendPower(appendLv)
 			case EquipSlotWing:
 				equippedWingItem = item
 				pb.EquipQualityPower += equipQualityPower(item.Quality)
-				for _, gem := range item.InlaidGems {
-					if config.IsCraftedFeatherTemplateID(gem.GemID) {
-						pb.EquipSuperiorPower++
-					}
-				}
-				if item.AppendLevel > 0 {
-					pb.EquipEnhancePower += int(item.AppendLevel)
-				}
+				pb.EquipSuperiorPower += WingFeatherSuperiorPower(item)
+				pb.EquipEnhancePower += EquipAppendPower(item)
 			default:
 				pb.EquipQualityPower += equipQualityPower(item.Quality)
 				pb.EquipSocketPower += itemEffectiveSocketCount(item)
-				pb.EquipSuperiorPower += len(item.InlaidGems)
-				if item.AppendLevel > 0 {
-					pb.EquipEnhancePower += int(item.AppendLevel)
-				}
+				pb.EquipSuperiorPower += EquipGemSuperiorPower(len(item.InlaidGems))
+				pb.EquipEnhancePower += EquipAppendPower(item)
 				pb.EquipQualPower += equipQualificationPower(item)
+				pb.EquipExtraAttrPower += EquipExtraAttrItemPower(item)
 			}
 		}
 		p.Equipment.mu.RUnlock()
@@ -374,15 +474,14 @@ func ComputePlayerPowerBreakdown(p *Player) PlayerPowerBreakdown {
 			}
 			pb.TalismanQualityPower += clampEquipQualityPower(item.Quality)
 			pb.TalismanSocketPower += itemEffectiveSocketCount(item)
-			pb.TalismanSuperiorPower += len(item.InlaidGems)
-			if item.FabaoAppendLevel > 0 {
-				pb.TalismanEnhancePower += int(item.FabaoAppendLevel)
-			} else if item.AppendLevel > 0 {
-				pb.TalismanEnhancePower += int(item.AppendLevel)
+			pb.TalismanSuperiorPower += FabaoGemSuperiorPower(len(item.InlaidGems))
+			appendLv := item.FabaoAppendLevel
+			if appendLv <= 0 {
+				appendLv = int16(item.AppendLevel)
 			}
+			pb.TalismanEnhancePower += FabaoAppendPower(appendLv)
 		}
 	}
-	pb.EquipExtraAttrPower = totalEquipExtraAttrs / 5
 
 	for _, lvl := range []int8{
 		p.Cultivations.AttackLevel,
@@ -395,11 +494,7 @@ func ComputePlayerPowerBreakdown(p *Player) PlayerPowerBreakdown {
 		}
 	}
 
-	if p.Wing != nil && p.Wing.Level > 0 {
-		pb.WingLevelPower = int(p.Wing.Level)
-	} else if equippedWingItem != nil {
-		pb.WingLevelPower = config.WingTotalLayer(equippedWingItem.RequiredLevel, equippedWingItem.WingLayer)
-	}
+	_, pb.WingLevelPower = WingLevelInfoAndPower(p, equippedWingItem)
 
 	if p.Mohun != nil {
 		for _, orb := range p.Mohun.Equipped {
@@ -416,15 +511,13 @@ func ComputePlayerPowerBreakdown(p *Player) PlayerPowerBreakdown {
 		}
 	}
 
-	wuhunTotalLevels := 0
 	if p.Soul != nil {
 		for _, star := range p.Soul.SlotStars {
 			if star > 0 {
-				wuhunTotalLevels += int(star)
+				pb.WuhunLevelPower += int(star) / 2
 			}
 		}
 	}
-	pb.WuhunLevelPower = wuhunTotalLevels / 2
 
 	pb.BaseTotal = pb.LevelPower + pb.EquipQualityPower + pb.EquipSocketPower +
 		pb.EquipSuperiorPower + pb.EquipEnhancePower + pb.EquipQualPower
@@ -438,43 +531,65 @@ func ComputePlayerPowerBreakdown(p *Player) PlayerPowerBreakdown {
 }
 
 type strengthBadgeThreshold struct {
-	minPower int
+	minBase  int
+	minGrand int
 	badge    int8
 	name     string
+	title    string
 }
 
 var strengthBadgeThresholds = []strengthBadgeThreshold{
-	{minPower: 2500, badge: 13, name: "天"},
-	{minPower: 2000, badge: 12, name: "圣"},
-	{minPower: 1500, badge: 11, name: "皇"},
-	{minPower: 1000, badge: 10, name: "帝"},
-	{minPower: 900, badge: 9, name: "神"},
-	{minPower: 800, badge: 8, name: "仙"},
-	{minPower: 700, badge: 7, name: "王"},
-	{minPower: 600, badge: 6, name: "将"},
-	{minPower: 500, badge: 5, name: "督"},
-	{minPower: 400, badge: 4, name: "尉"},
-	{minPower: 300, badge: 3, name: "侠"},
-	{minPower: 200, badge: 2, name: "勇"},
-	{minPower: 100, badge: 1, name: "武"},
-	{minPower: 0, badge: 0, name: "民"},
+	{minBase: 1400, minGrand: 3500, badge: 13, name: "天", title: "无天"},
+	{minBase: 1200, minGrand: 3000, badge: 12, name: "圣", title: "神圣"},
+	{minBase: 950, minGrand: 2000, badge: 11, name: "皇", title: "神皇"},
+	{minBase: 550, minGrand: 1000, badge: 10, name: "帝", title: "仙帝"},
+	{minBase: 550, minGrand: 0, badge: 9, name: "神", title: "尊神"},
+	{minBase: 500, minGrand: 0, badge: 8, name: "仙", title: "追仙"},
+	{minBase: 450, minGrand: 0, badge: 7, name: "王", title: "王者"},
+	{minBase: 400, minGrand: 0, badge: 6, name: "将", title: "将军"},
+	{minBase: 350, minGrand: 0, badge: 5, name: "督", title: "都督"},
+	{minBase: 300, minGrand: 0, badge: 4, name: "尉", title: "校尉"},
+	{minBase: 150, minGrand: 0, badge: 3, name: "侠", title: "侠士"},
+	{minBase: 100, minGrand: 0, badge: 2, name: "勇", title: "勇者"},
+	{minBase: 50, minGrand: 0, badge: 1, name: "武", title: "武夫"},
+	{minBase: 0, minGrand: 0, badge: 0, name: "民", title: "平民"},
 }
 
-// StrengthBadgeFromPower 根据人物总实力返回徽章帧索引（0「民」至 13「天」）
-func StrengthBadgeFromPower(grandTotal int) int8 {
+// StrengthBadgeFromBaseAndTotal 根据基础实力与总实力（基础+额外）返回徽章帧索引（0「民」至 13「天」）
+func StrengthBadgeFromBaseAndTotal(baseTotal, grandTotal int) int8 {
 	for _, tier := range strengthBadgeThresholds {
-		if grandTotal >= tier.minPower {
+		if baseTotal >= tier.minBase && grandTotal >= tier.minGrand {
 			return tier.badge
 		}
 	}
 	return 0
 }
 
-// StrengthBadgeName 返回实力徽章帧索引（0 至 13）对应的等级名称
+// StrengthBadgeFromBreakdown 根据角色实力明细返回徽章帧索引（0「民」至 13「天」）
+func StrengthBadgeFromBreakdown(pb PlayerPowerBreakdown) int8 {
+	return StrengthBadgeFromBaseAndTotal(pb.BaseTotal, pb.GrandTotal)
+}
+
+// StrengthBadgeFromPower 兼容单参数调用，按基础与总实力均等于传入值评定徽章帧索引
+func StrengthBadgeFromPower(grandTotal int) int8 {
+	return StrengthBadgeFromBaseAndTotal(grandTotal, grandTotal)
+}
+
+// StrengthBadgeName 返回实力徽章帧索引（0 至 13）对应的单字等级名称
 func StrengthBadgeName(badge int8) string {
 	for _, tier := range strengthBadgeThresholds {
 		if tier.badge == badge {
 			return tier.name
+		}
+	}
+	return ""
+}
+
+// StrengthBadgeTitle 返回实力徽章帧索引（0 至 13）对应的完整实力称号
+func StrengthBadgeTitle(badge int8) string {
+	for _, tier := range strengthBadgeThresholds {
+		if tier.badge == badge {
+			return tier.title
 		}
 	}
 	return ""

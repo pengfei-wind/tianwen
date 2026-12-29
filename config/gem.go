@@ -9,41 +9,37 @@ import (
 const (
 	MaxEquipmentSockets int8 = 6
 
-	GemSpeedLevel1ID   int32 = -1991955191 // 无符号 2303012105，一等速度石
-	GemPhysAtkLevel1ID int32 = -1991855191 // 无符号 2303112105，一等攻击石
-	GemMagAtkLevel1ID  int32 = -1991755191 // 无符号 2303212105，一等法攻石
-	GemMaxHPLevel1ID   int32 = -1991655191 // 无符号 2303312105，一等生命石
-	GemPhysDefLevel1ID int32 = -1991555191 // 无符号 2303412105，一等物防石
-	GemMagDefLevel1ID  int32 = -1991455191 // 无符号 2303512105，一等法防石
-	GemHitLevel1ID     int32 = -1991355191 // 无符号 2303612105，一等命中石
-	GemDodgeLevel1ID   int32 = -1991255191 // 无符号 2303712105，一等闪避石
+	GemSpeedLevel1ID   int32 = -1991955191 // 无符号 2303012105，一等锆石
+	GemPhysAtkLevel1ID int32 = -1991855191 // 无符号 2303112105，一等钻石
+	GemMagAtkLevel1ID  int32 = -1991755191 // 无符号 2303212105，一等翡翠
+	GemMaxHPLevel1ID   int32 = -1991655191 // 无符号 2303312105，一等琥珀
+	GemPhysDefLevel1ID int32 = -1991555191 // 无符号 2303412105，一等石英
+	GemMagDefLevel1ID  int32 = -1991455191 // 无符号 2303512105，一等黄玉
+	GemHitLevel1ID     int32 = -1991355191 // 无符号 2303612105，一等珍珠
 
-	GemSpeedLevel3ID   int32 = -1991935191 // 无符号 2303032105，三等速度石
-	GemPhysAtkLevel3ID int32 = -1991835191 // 无符号 2303132105，三等攻击石
-	GemMagAtkLevel3ID  int32 = -1991735191 // 无符号 2303232105，三等法攻石
-	GemMaxHPLevel3ID   int32 = -1991635191 // 无符号 2303332105，三等生命石
-	GemPhysDefLevel3ID int32 = -1991535191 // 无符号 2303432105，三等物防石
-	GemMagDefLevel3ID  int32 = -1991435191 // 无符号 2303532105，三等法防石
-	GemHitLevel3ID     int32 = -1991335191 // 无符号 2303632105，三等命中石
-	GemDodgeLevel3ID   int32 = -1991235191 // 无符号 2303732105，三等闪避石
+	GemSpeedLevel3ID   int32 = -1991935191 // 无符号 2303032105，三等锆石
+	GemPhysAtkLevel3ID int32 = -1991835191 // 无符号 2303132105，三等钻石
+	GemMagAtkLevel3ID  int32 = -1991735191 // 无符号 2303232105，三等翡翠
+	GemMaxHPLevel3ID   int32 = -1991635191 // 无符号 2303332105，三等琥珀
+	GemPhysDefLevel3ID int32 = -1991535191 // 无符号 2303432105，三等石英
+	GemMagDefLevel3ID  int32 = -1991435191 // 无符号 2303532105，三等黄玉
+	GemHitLevel3ID     int32 = -1991335191 // 无符号 2303632105，三等珍珠
 
-	GemSpeedLevel4ID   int32 = -1991925191 // 无符号 2303042105，四等速度石
-	GemPhysAtkLevel4ID int32 = -1991825191 // 无符号 2303142105，四等攻击石
-	GemMagAtkLevel4ID  int32 = -1991725191 // 无符号 2303242105，四等法攻石
-	GemMaxHPLevel4ID   int32 = -1991625191 // 无符号 2303342105，四等生命石
-	GemPhysDefLevel4ID int32 = -1991525191 // 无符号 2303442105，四等物防石
-	GemMagDefLevel4ID  int32 = -1991425191 // 无符号 2303542105，四等法防石
-	GemHitLevel4ID     int32 = -1991325191 // 无符号 2303642105，四等命中石
-	GemDodgeLevel4ID   int32 = -1991225191 // 无符号 2303742105，四等闪避石
+	GemSpeedLevel4ID   int32 = -1991925191 // 无符号 2303042105，四等锆石
+	GemPhysAtkLevel4ID int32 = -1991825191 // 无符号 2303142105，四等钻石
+	GemMagAtkLevel4ID  int32 = -1991725191 // 无符号 2303242105，四等翡翠
+	GemMaxHPLevel4ID   int32 = -1991625191 // 无符号 2303342105，四等琥珀
+	GemPhysDefLevel4ID int32 = -1991525191 // 无符号 2303442105，四等石英
+	GemMagDefLevel4ID  int32 = -1991425191 // 无符号 2303542105，四等黄玉
+	GemHitLevel4ID     int32 = -1991325191 // 无符号 2303642105，四等珍珠
 
-	GemSpeedLevel5ID   int32 = -1991915191 // 无符号 2303052105，五等速度石
-	GemPhysAtkLevel5ID int32 = -1991815191 // 无符号 2303152105，五等攻击石
-	GemMagAtkLevel5ID  int32 = -1991715191 // 无符号 2303252105，五等法攻石
-	GemMaxHPLevel5ID   int32 = -1991615191 // 无符号 2303352105，五等生命石
-	GemPhysDefLevel5ID int32 = -1991515191 // 无符号 2303452105，五等物防石
-	GemMagDefLevel5ID  int32 = -1991415191 // 无符号 2303552105，五等法防石
-	GemHitLevel5ID     int32 = -1991315191 // 无符号 2303652105，五等命中石
-	GemDodgeLevel5ID   int32 = -1991215191 // 无符号 2303752105，五等闪避石
+	GemSpeedLevel5ID   int32 = -1991915191 // 无符号 2303052105，五等锆石
+	GemPhysAtkLevel5ID int32 = -1991815191 // 无符号 2303152105，五等钻石
+	GemMagAtkLevel5ID  int32 = -1991715191 // 无符号 2303252105，五等翡翠
+	GemMaxHPLevel5ID   int32 = -1991615191 // 无符号 2303352105，五等琥珀
+	GemPhysDefLevel5ID int32 = -1991515191 // 无符号 2303452105，五等石英
+	GemMagDefLevel5ID  int32 = -1991415191 // 无符号 2303552105，五等黄玉
+	GemHitLevel5ID     int32 = -1991315191 // 无符号 2303652105，五等珍珠
 
 	legacyGemSpeedLevel5ID   int32 = 2100012105
 	legacyGemPhysAtkLevel5ID int32 = 2100022105
@@ -86,60 +82,53 @@ var gemTierLabels = [9]string{
 
 var gemFamilySpecs = []gemFamilySpec{
 	{
-		baseU32:    2303002105,
-		suffixName: "速度石",
-		statKey:    "speed",
-		statName:   "速度",
-		values:     [9]int32{1, 2, 3, 4, 5, 6, 7, 8, 9},
-	},
-	{
 		baseU32:    2303102105,
-		suffixName: "攻击石",
+		suffixName: "钻石",
 		statKey:    "phys_atk",
 		statName:   "攻击",
 		values:     [9]int32{2, 4, 6, 8, 10, 12, 14, 16, 18},
 	},
 	{
+		baseU32:    2303402105,
+		suffixName: "石英",
+		statKey:    "phys_def",
+		statName:   "防御",
+		values:     [9]int32{2, 4, 6, 8, 10, 12, 14, 16, 18},
+	},
+	{
 		baseU32:    2303202105,
-		suffixName: "法攻石",
+		suffixName: "翡翠",
 		statKey:    "mag_atk",
 		statName:   "法攻",
 		values:     [9]int32{2, 4, 6, 8, 10, 12, 14, 16, 18},
 	},
 	{
-		baseU32:    2303302105,
-		suffixName: "生命石",
-		statKey:    "max_hp",
-		statName:   "生命",
-		values:     [9]int32{10, 20, 30, 40, 50, 60, 70, 80, 90},
-	},
-	{
-		baseU32:    2303402105,
-		suffixName: "物防石",
-		statKey:    "phys_def",
-		statName:   "物防",
-		values:     [9]int32{2, 4, 6, 8, 10, 12, 14, 16, 18},
-	},
-	{
 		baseU32:    2303502105,
-		suffixName: "法防石",
+		suffixName: "黄玉",
 		statKey:    "mag_def",
 		statName:   "法防",
 		values:     [9]int32{2, 4, 6, 8, 10, 12, 14, 16, 18},
 	},
 	{
+		baseU32:    2303002105,
+		suffixName: "锆石",
+		statKey:    "speed",
+		statName:   "速度",
+		values:     [9]int32{1, 2, 3, 4, 5, 6, 7, 8, 9},
+	},
+	{
 		baseU32:    2303602105,
-		suffixName: "命中石",
+		suffixName: "珍珠",
 		statKey:    "hit",
 		statName:   "命中",
 		values:     [9]int32{2, 4, 6, 8, 10, 12, 14, 16, 18},
 	},
 	{
-		baseU32:    2303702105,
-		suffixName: "闪避石",
-		statKey:    "dodge",
-		statName:   "闪避",
-		values:     [9]int32{2, 4, 6, 8, 10, 12, 14, 16, 18},
+		baseU32:    2303302105,
+		suffixName: "琥珀",
+		statKey:    "max_hp",
+		statName:   "生命",
+		values:     [9]int32{10, 20, 30, 40, 50, 60, 70, 80, 90},
 	},
 }
 
@@ -167,7 +156,7 @@ func init() {
 				StatKey:     fam.statKey,
 				StatName:    fam.statName,
 				Value:       val,
-				Description: fmt.Sprintf("%s灵石，可在天工铸造师处镶嵌至装备凹槽，%s +%d", tierLabel, fam.statName, val),
+				Description: fmt.Sprintf("镶嵌到装备上，可增加%d点%s值。", val, fam.statName),
 			}
 			gemAllTemplateList = append(gemAllTemplateList, tpl)
 			gemTemplateMap[tplID] = tpl
@@ -218,21 +207,11 @@ func AllTieredGemTemplates() []*GemTemplate {
 }
 
 // FormatGemDetailDescription 生成灵石详情文本（OpCode 1032）
-func FormatGemDetailDescription(tpl *GemTemplate, count int32) string {
+func FormatGemDetailDescription(tpl *GemTemplate, _ int32) string {
 	if tpl == nil {
 		return ""
 	}
-	lines := []string{
-		tpl.Name,
-		"*9位置：*0随身",
-		fmt.Sprintf("*9等级：*0%d等", tpl.Level),
-		fmt.Sprintf("*9属性：*3%s +%d", tpl.StatName, tpl.Value),
-	}
-	if count > 0 {
-		lines = append(lines, fmt.Sprintf("*9数量：*0%d", count))
-	}
-	lines = append(lines, "*9描述：*0"+tpl.Description)
-	return strings.Join(lines, "_")
+	return tpl.Name + "_描述：" + tpl.Description
 }
 
 // AppendSocketDetailLines 将装备凹槽与镶嵌灵石明细追加到详情行列表

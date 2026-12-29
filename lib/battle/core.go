@@ -219,6 +219,8 @@ type ActiveBuff struct {
 	DisplayText    string
 	DisplayVisual  int32
 	SkillLevel     int32
+	Stacks         int // 当前叠加层数（默认 1）
+	MaxStacks      int // 最大叠加层数（0 或 1 表示不可叠加）
 	Effects        []config.BuffEffectStat
 }
 
@@ -428,6 +430,7 @@ func buildPetConfigBattleStats(pet *battlePetCombatant, isMagical bool) config.B
 	}
 	snap := battleCombatantStats{
 		UnitID:           pet.ID,
+		Position:         pet.Position,
 		Level:            pet.Level,
 		HP:               pet.HP,
 		MaxHP:            pet.MaxHP,
@@ -654,6 +657,7 @@ func rollBattleFleeSuccess(p *player.Player) bool {
 // battleCombatantStats 战斗公式计算用的单位攻防属性
 type battleCombatantStats struct {
 	UnitID               int32
+	Position             int16
 	Level                int16
 	HP                   int32
 	MaxHP                int32
@@ -860,6 +864,7 @@ func buildConfigBattleStats(snap battleCombatantStats, buffs []ActiveBuff, isMag
 	}
 	base := config.BattleStats{
 		ID:                   snap.UnitID,
+		Position:             snap.Position,
 		Level:                int32(snap.Level),
 		HP:                   snap.HP,
 		MaxHP:                snap.MaxHP,
@@ -907,6 +912,7 @@ func buildConfigBattleStats(snap battleCombatantStats, buffs []ActiveBuff, isMag
 func buildEnemyConfigBattleStats(e BattleEnemyCombatant, isMagical bool) config.BattleStats {
 	base := config.BattleStats{
 		ID:              e.ID,
+		Position:        e.Position,
 		Level:           int32(e.Level),
 		HP:              e.HP,
 		MaxHP:           effectiveBattleMaxHP(e.MaxHP, e.Buffs),

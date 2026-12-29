@@ -55,20 +55,52 @@ func (s *GameSession) ensureCharacterSkills() bool {
 		sect = int(SectShushan)
 	}
 	defaults := DefaultLearnedSkillsForSect(sect)
-	changed := false
+	defaultNames := make(map[string]bool, len(defaults))
 	for _, sk := range defaults {
-		if _, exists := p.Skills.Skills[sk.SkillID]; !exists {
-			foundByName := false
-			for _, existing := range p.Skills.Skills {
-				if existing != nil && existing.Name == sk.Name {
-					foundByName = true
-					break
-				}
-			}
-			if !foundByName {
-				p.Skills.Skills[sk.SkillID] = sk
+		defaultNames[sk.Name] = true
+	}
+	changed := false
+	if sect == int(SectShushan) {
+		deprecated := map[string]bool{
+			"御剑诀":  true,
+			"断岳斩":  true,
+			"无极天罡": true,
+			"紫霄剑芒": true,
+			"化境归真": true,
+		}
+		for id, sk := range p.Skills.Skills {
+			if sk != nil && deprecated[sk.Name] {
+				delete(p.Skills.Skills, id)
 				changed = true
 			}
+		}
+	}
+	for _, sk := range defaults {
+		if existing, exists := p.Skills.Skills[sk.SkillID]; exists {
+			if existing != nil {
+				if existing.Name != sk.Name && !defaultNames[existing.Name] {
+					existing.Name = sk.Name
+					existing.CostType = sk.CostType
+					existing.CostValue = sk.CostValue
+					changed = true
+				} else if existing.Name == sk.Name && (existing.CostType != sk.CostType || existing.CostValue != sk.CostValue) {
+					existing.CostType = sk.CostType
+					existing.CostValue = sk.CostValue
+					changed = true
+				}
+			}
+			continue
+		}
+		foundByName := false
+		for _, existing := range p.Skills.Skills {
+			if existing != nil && existing.Name == sk.Name {
+				foundByName = true
+				break
+			}
+		}
+		if !foundByName {
+			p.Skills.Skills[sk.SkillID] = sk
+			changed = true
 		}
 	}
 	if changed {
@@ -182,6 +214,13 @@ func (a *skillSessionAdapter) NormalizedSectCode() int {
 		return int(SectShushan)
 	}
 	return sect
+}
+
+func (a *skillSessionAdapter) PlayerLevel() int {
+	if a.s == nil || a.s.player == nil {
+		return 0
+	}
+	return int(a.s.player.Level)
 }
 
 func (a *skillSessionAdapter) LookupSkillByClientID(clientID int32) (string, bool) {
@@ -342,7 +381,7 @@ func (a *skillSessionAdapter) UpgradeLearnedSkill(skillName string, addLevel, ma
 		target = &LearnedSkill{
 			SkillID:   int32(110000 + len(a.s.player.Skills.Skills) + 1),
 			Name:      skillName,
-			Level:     1,
+			Level:     0,
 			CostType:  0,
 			CostValue: 15,
 		}

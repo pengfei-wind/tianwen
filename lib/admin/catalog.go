@@ -315,6 +315,25 @@ func listEquipmentCatalog() []CatalogItem {
 			MaxStack:   1,
 		})
 	}
+	for _, tpl := range config.VisibleCostumeTemplates() {
+		if tpl == nil {
+			continue
+		}
+		genderLabel := "通用"
+		switch tpl.RequiredGender {
+		case 1:
+			genderLabel = "限男"
+		case 2:
+			genderLabel = "限女"
+		}
+		out = append(out, CatalogItem{
+			Category:   CatalogCategoryEquip,
+			TemplateID: tpl.TemplateID,
+			Name:       tpl.Name,
+			Detail:     fmt.Sprintf("时装 | %s | 仙品 | %s", genderLabel, tpl.Theme),
+			MaxStack:   1,
+		})
+	}
 	return out
 }
 
@@ -466,6 +485,9 @@ func inferCatalogCategory(templateID int32) string {
 	}
 	if config.IsCraftedFeatherTemplateID(templateID) {
 		return CatalogCategoryFeather
+	}
+	if config.IsCostumeTemplateID(templateID) {
+		return CatalogCategoryEquip
 	}
 	if _, ok := config.GetEquipmentTemplate(templateID); ok {
 		return CatalogCategoryEquip

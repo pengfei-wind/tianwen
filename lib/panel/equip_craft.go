@@ -821,12 +821,8 @@ func (e *Env[S]) renderEquipAppendForm(s S) {
 		return
 	}
 	s.PanelState().EquipAppendUI.pageOpen = true
-	uiBytes := ui.BuildEquipAppendUI(forgeBagRowCount(s.Player()))
-	slotPopup := ui.EquipAppendSlotPopupMenuSpec
-	if s.PanelState().EquipAppendUI.wingMode {
-		slotPopup = ui.WingAppendSlotPopupMenuSpec
-	}
-	s.SendUIFormOpen(ui.EquipAppendFormID, "193.ui", uiBytes, slotPopup, ui.EquipAppendBagPopupMenuSpec)
+	uiBytes := ui.BuildEquipAppendUI(0)
+	s.SendUIFormOpen(ui.EquipAppendFormID, "193.ui", uiBytes, ui.EquipAppendBagPickPopupMenuSpec)
 	_ = s.SendPacket(ui.EquipAppendPlainFlagsPacket())
 	e.refreshEquipAppendInPlace(s)
 }
@@ -860,9 +856,9 @@ func (e *Env[S]) lookupAppendStatDefInCurrentMode(s S, statKey string) (config.E
 
 func (e *Env[S]) emptyEquipAppendTargetNotice(s S) string {
 	if s.PanelState().EquipAppendUI.wingMode {
-		return "请先从下方背包放入可追加的羽翼"
+		return "请先选择要追加的羽翼"
 	}
-	return "请先从下方背包放入可追加的装备"
+	return "请先选择要追加的装备"
 }
 
 func (e *Env[S]) findSelectedEquipAppendItem(s S) *player.Item {
@@ -893,6 +889,45 @@ func (e *Env[S]) sendFireEssenceTemplateDetail(s S, tpl *config.MaterialTemplate
 	s.SendItemDetail(tpl.TemplateID, desc)
 }
 
+func formatEquipAppendItemName(item *player.Item) string {
+	if item == nil {
+		return ""
+	}
+	qName := config.QualityTierName(item.Quality)
+	if item.IsWing() {
+		qName = config.WingQualityTierName(item.Quality)
+	}
+	if item.AppendLevel > 0 {
+		return fmt.Sprintf("%s%d★[%s]", item.Name, item.AppendLevel, qName)
+	}
+	return fmt.Sprintf("%s[%s]", item.Name, qName)
+}
+
+func buildEquipAppendPreviewItem(selected *player.Item) *player.Item {
+	if selected == nil {
+		return nil
+	}
+	preview := *selected
+	preview.InstanceID = 0
+	if len(selected.Qualifications) > 0 {
+		preview.Qualifications = append([]config.QualificationEntry(nil), selected.Qualifications...)
+	}
+	if len(selected.InlaidGems) > 0 {
+		preview.InlaidGems = append([]player.InlaidGem(nil), selected.InlaidGems...)
+	}
+	if len(selected.SpecialSkills) > 0 {
+		preview.SpecialSkills = append([]int32(nil), selected.SpecialSkills...)
+	}
+	if len(selected.SpecialEffects) > 0 {
+		preview.SpecialEffects = append([]int32(nil), selected.SpecialEffects...)
+	}
+	if preview.AppendStatKey != "" && preview.AppendLevel < config.MaxEquipmentAppendLevel {
+		preview.AppendLevel++
+	}
+	preview.CalculateScore()
+	return &preview
+}
+
 func (e *Env[S]) refreshEquipAppendInPlace(s S) {
 	if s.Player() == nil {
 		return
@@ -905,17 +940,28 @@ func (e *Env[S]) refreshEquipAppendInPlace(s S) {
 
 	wingMode := s.PanelState().EquipAppendUI.wingMode
 	if wingMode {
-		s.SendUIText(ui.EquipAppendFormBase, "羽翼追加_@操作_@返回")
-		s.SendUIText(ui.EquipAppendBtnDo, "0追加羽翼")
+		s.SendUIText(ui.EquipAppendFormBase, "羽翼追加_@确定_@返回")
+		s.SendUIText(ui.EquipAppendPromptLabel, "0请选择要追加的羽翼:")
+		s.SendUIText(ui.EquipAppendPreviewTitleLabel, "0追加后羽翼预览:")
 	} else {
-		s.SendUIText(ui.EquipAppendFormBase, "装备追加_@操作_@返回")
-		s.SendUIText(ui.EquipAppendBtnDo, "0追加装备")
+		s.SendUIText(ui.EquipAppendFormBase, "装备追加_@确定_@返回")
+		s.SendUIText(ui.EquipAppendPromptLabel, "0请选择要追加的装备:")
+		s.SendUIText(ui.EquipAppendPreviewTitleLabel, "0追加后装备预览:")
 	}
+	s.SendUIText(ui.EquipAppendMatTitleLabel, "0追加所需材料:")
+	s.SendUIText(ui.EquipAppendBtnDo, "0确认追加")
 
-	equipSpec := fmt.Sprintf("$%d@0@0", equipCraftEmptySlotIconID)
-	fireSpec := fmt.Sprintf("$%d@0@0", equipCraftEmptySlotIconID)
-	statusText := "0" + e.emptyEquipAppendTargetNotice(s)
-	costText := "9消耗：—"
+	emptyPrompt := "请点击选择要追加的装备"
+	if wingMode {
+		emptyPrompt = "请点击选择要追加的羽翼"
+	}
+	equipSpec := fmt.Sprintf("$%d@%d@0_@0%s@%d@0", ui.EquipAppendEmptySlotIconID, ui.EquipAppendBagActionCode, emptyPrompt, ui.EquipAppendBagActionCode)
+	fireSpec := fmt.Sprintf("$%d@%d@0", ui.EquipAppendEmptySlotIconID, ui.EquipAppendDirectActionCode)
+	costText := "0—"
+	silverText := "0消耗银两: —"
+	statusText := "0当前追加: —"
+	extraCostText := ""
+	previewSpec := fmt.Sprintf("$%d@%d@0_@0—@%d@0", ui.EquipAppendEmptySlotIconID, ui.EquipAppendDirectActionCode, ui.EquipAppendDirectActionCode)
 
 	if selected != nil {
 		selected.SyncMetaFromTemplate()
@@ -925,75 +971,100 @@ func (e *Env[S]) refreshEquipAppendInPlace(s S) {
 		}
 		colorDigit := forgeTitleColorDigit(qTier)
 		clientProto := config.ClientPrototypeID(selected.TemplateID, qTier)
-		equipSpec = fmt.Sprintf("#%d@0@0@%d", uint32(clientProto), selected.InstanceID)
+		equipSpec = fmt.Sprintf("#%d@0@%d@%d_@%d%s@%d@%d", uint32(clientProto), ui.EquipAppendBagActionCode, selected.InstanceID, colorDigit, formatEquipAppendItemName(selected), ui.EquipAppendBagActionCode, selected.InstanceID)
 
 		if selected.AppendLevel > 0 && selected.AppendStatKey != "" {
 			statName := selected.AppendStatKey
 			if def, ok := e.lookupAppendStatDefInCurrentMode(s, selected.AppendStatKey); ok {
 				statName = def.Name
 			}
-			statusText = fmt.Sprintf("%d%s %s+%d/%d", colorDigit, selected.Name, statName, selected.AppendLevel, config.MaxEquipmentAppendLevel)
+			statusText = fmt.Sprintf("0当前追加: %s+%d/%d", statName, selected.AppendLevel, config.MaxEquipmentAppendLevel)
 		} else {
-			statusText = fmt.Sprintf("%d%s 未追加(0/%d)", colorDigit, selected.Name, config.MaxEquipmentAppendLevel)
+			statusText = fmt.Sprintf("0当前追加: 未追加(0/%d)", config.MaxEquipmentAppendLevel)
 		}
 
 		avail := e.availableAppendStatsInCurrentMode(s, selected)
 		if selected.AppendLevel >= config.MaxEquipmentAppendLevel {
 			if len(avail) > 1 {
-				costText = "3已满12级(可点追加切换属性)"
+				statusText = fmt.Sprintf("3当前追加: %s+%d/%d(可切换)", func() string {
+					if def, ok := e.lookupAppendStatDefInCurrentMode(s, selected.AppendStatKey); ok {
+						return def.Name
+					}
+					return selected.AppendStatKey
+				}(), selected.AppendLevel, config.MaxEquipmentAppendLevel)
 				var swTier int8
+				var swCount int32
+				var swCoin int64
+				var swAura, swCult int32
 				var ok bool
 				if wingMode {
-					swTier, _, _, _, _, ok = config.WingAppendSwitchCost(selected.AppendLevel)
+					swTier, swCount, swCoin, swAura, swCult, ok = config.WingAppendSwitchCost(selected.AppendLevel)
 				} else {
-					swTier, _, _, ok = config.EquipAppendSwitchCost(selected.AppendLevel)
+					swTier, swCount, swCoin, ok = config.EquipAppendSwitchCost(selected.AppendLevel)
 				}
 				if ok {
+					silverText = fmt.Sprintf("0消耗银两: %d", swCoin)
+					if wingMode {
+						extraCostText = fmt.Sprintf("0消耗灵气: %d  修为: %d", swAura, swCult)
+					}
 					if fireTpl, okTpl := config.GetFireEssenceTemplateByTier(swTier); okTpl && fireTpl != nil {
 						owned := s.Player().CountFireEssenceByTier(swTier)
-						fireSpec = fmt.Sprintf("#%d@%d@0@%d", uint32(fireTpl.TemplateID), owned, fireTpl.TemplateID)
+						tplID := fireTpl.TemplateID
+						fireSpec = fmt.Sprintf("#%d@0@%d@0", uint32(tplID), ui.EquipAppendDirectActionCode)
+						prefix := "0"
+						if owned < swCount {
+							prefix = "2"
+						}
+						costText = fmt.Sprintf("%s%s×%d    [剩余%d]", prefix, fireTpl.Name, swCount, owned)
 					}
 				}
 			} else {
+				fireSpec = "&"
 				costText = "3已满12级上限"
+				silverText = "0消耗银两: —"
 			}
 		} else if wingMode {
 			if fireTier, fireCount, coinCost, auraCost, cultCost, ok := config.WingAppendCost(selected.AppendLevel); ok {
+				silverText = fmt.Sprintf("0消耗银两: %d", coinCost)
+				extraCostText = fmt.Sprintf("0消耗灵气: %d  修为: %d", auraCost, cultCost)
 				if fireTpl, okTpl := config.GetFireEssenceTemplateByTier(fireTier); okTpl && fireTpl != nil {
 					owned := s.Player().CountFireEssenceByTier(fireTier)
-					fireSpec = fmt.Sprintf("#%d@%d@0@%d", uint32(fireTpl.TemplateID), owned, fireTpl.TemplateID)
-					totalCoins := s.Player().GetReserveCoins() + s.Player().GetSilver()
+					tplID := fireTpl.TemplateID
+					fireSpec = fmt.Sprintf("#%d@0@%d@0", uint32(tplID), ui.EquipAppendDirectActionCode)
 					prefix := "0"
-					if owned < fireCount || totalCoins < coinCost || s.Player().Wealth.Aura < auraCost || s.Player().Wealth.Cultivation < cultCost {
+					if owned < fireCount {
 						prefix = "2"
 					}
-					costText = fmt.Sprintf("%s%sx%d 灵%d 修%d", prefix, fireTpl.Name, fireCount, auraCost, cultCost)
+					costText = fmt.Sprintf("%s%s×%d    [剩余%d]", prefix, fireTpl.Name, fireCount, owned)
 				}
 			}
 		} else if fireTier, fireCount, coinCost, ok := config.EquipAppendCost(selected.AppendLevel); ok {
+			silverText = fmt.Sprintf("0消耗银两: %d", coinCost)
 			if fireTpl, okTpl := config.GetFireEssenceTemplateByTier(fireTier); okTpl && fireTpl != nil {
 				owned := s.Player().CountFireEssenceByTier(fireTier)
-				fireSpec = fmt.Sprintf("#%d@%d@0@%d", uint32(fireTpl.TemplateID), owned, fireTpl.TemplateID)
-				totalCoins := s.Player().GetReserveCoins() + s.Player().GetSilver()
+				tplID := fireTpl.TemplateID
+				fireSpec = fmt.Sprintf("#%d@0@%d@0", uint32(tplID), ui.EquipAppendDirectActionCode)
 				prefix := "0"
-				if owned < fireCount || totalCoins < coinCost {
+				if owned < fireCount {
 					prefix = "2"
 				}
-				costText = fmt.Sprintf("%s需%sx%d 币%d", prefix, fireTpl.Name, fireCount, coinCost)
+				costText = fmt.Sprintf("%s%s×%d    [剩余%d]", prefix, fireTpl.Name, fireCount, owned)
 			}
+		}
+
+		preview := buildEquipAppendPreviewItem(selected)
+		if preview != nil {
+			previewSpec = fmt.Sprintf("#%d@0@%d@%d_@%d%s@%d@%d", uint32(clientProto), ui.EquipAppendDirectActionCode, selected.InstanceID, colorDigit, formatEquipAppendItemName(preview), ui.EquipAppendDirectActionCode, selected.InstanceID)
 		}
 	}
 
 	s.SendUIText(ui.EquipAppendEquipSlotTable, equipSpec)
 	s.SendUIText(ui.EquipAppendFireSlotTable, fireSpec)
-	s.SendUIText(ui.EquipAppendStatusLabel, statusText)
 	s.SendUIText(ui.EquipAppendCostLabel, costText)
-	if wingMode {
-		s.SendUIText(ui.EquipAppendSilverLabel, fmt.Sprintf("9储:%d 灵:%d 修:%d", s.Player().GetReserveCoins(), s.Player().Wealth.Aura, s.Player().Wealth.Cultivation))
-	} else {
-		s.SendUIText(ui.EquipAppendSilverLabel, fmt.Sprintf("9储备:%d  银两:%d", s.Player().GetReserveCoins(), s.Player().GetSilver()))
-	}
-	s.SendUIText(ui.EquipAppendBagTable, e.renderEquipAppendBagCells(s))
+	s.SendUIText(ui.EquipAppendSilverLabel, silverText)
+	s.SendUIText(ui.EquipAppendStatusLabel, statusText)
+	s.SendUIText(ui.EquipAppendExtraCostLabel, extraCostText)
+	s.SendUIText(ui.EquipAppendPreviewTable, previewSpec)
 }
 
 func (e *Env[S]) renderEquipAppendBagCells(s S) string {
@@ -1029,6 +1100,16 @@ func (e *Env[S]) handleEquipAppendUIForm(s S, pkt *protocol.Packet, subCmd, reso
 		e.handleEquipAppendEquipSlotClick(s, pkt, extra)
 	case ui.EquipAppendFireSlotTable:
 		e.handleEquipAppendFireSlotClick(s)
+	case ui.EquipAppendPreviewTable:
+		s.ClearSilverFallbackConfirm()
+		selected := e.findSelectedEquipAppendItem(s)
+		if selected == nil {
+			s.SendNotice(e.emptyEquipAppendTargetNotice(s))
+			return
+		}
+		if preview := buildEquipAppendPreviewItem(selected); preview != nil {
+			e.sendForgeItemDetail(s, preview)
+		}
 	case ui.EquipAppendBtnDo, ui.EquipAppendSoftLeft:
 		e.openEquipAppendAttrDialog(s)
 	case ui.EquipAppendBtnInspect:
@@ -1122,6 +1203,40 @@ func (e *Env[S]) handleEquipAppendBagClick(s S, pkt *protocol.Packet, extra int3
 }
 
 func (e *Env[S]) handleEquipAppendEquipSlotClick(s S, pkt *protocol.Packet, extra int32) {
+	actionCode := int64(0)
+	if len(pkt.Elements) >= 7 {
+		if actVal, ok := pkt.GetInteger(6); ok {
+			actionCode = actVal
+		}
+	}
+
+	var pickedID int64
+	if len(pkt.Elements) >= 4 {
+		if idVal, ok := pkt.GetInteger(3); ok && idVal > 0 {
+			pickedID = idVal
+		}
+	}
+
+	if pickedID > 0 {
+		selected, _, ok := s.Player().FindBagItem(pickedID)
+		if !ok || selected == nil {
+			return
+		}
+		s.ClearSilverFallbackConfirm()
+		if actionCode == 2 {
+			e.sendForgeItemDetail(s, selected)
+			return
+		}
+		if !e.validateEquipAppendSelection(s, selected) {
+			return
+		}
+		s.PanelState().EquipAppendUI.targetID = selected.InstanceID
+		s.PanelState().EquipAppendUI.clearPendingDialog()
+		s.SendUIFormClose(ui.EquipAppendNativeBagFormID)
+		e.refreshEquipAppendInPlace(s)
+		return
+	}
+
 	selected := e.findSelectedEquipAppendItem(s)
 	if selected == nil {
 		s.PanelState().EquipAppendUI.targetID = 0
@@ -1131,12 +1246,6 @@ func (e *Env[S]) handleEquipAppendEquipSlotClick(s S, pkt *protocol.Packet, extr
 		return
 	}
 
-	actionCode := int64(0)
-	if len(pkt.Elements) >= 7 {
-		if actVal, ok := pkt.GetInteger(6); ok {
-			actionCode = actVal
-		}
-	}
 	if extra != 0 && actionCode == 0 {
 		e.refreshEquipAppendInPlace(s)
 		return
@@ -1155,6 +1264,41 @@ func (e *Env[S]) handleEquipAppendEquipSlotClick(s S, pkt *protocol.Packet, extr
 	default:
 		e.refreshEquipAppendInPlace(s)
 	}
+}
+
+func (e *Env[S]) validateEquipAppendSelection(s S, selected *player.Item) bool {
+	if s.PanelState().EquipAppendUI.wingMode {
+		if !selected.CanWingAppend() {
+			s.SendNotice("只能放入可追加的羽翼")
+			return false
+		}
+		if len(selected.AvailableWingAppendStats()) == 0 {
+			s.SendNotice("该羽翼没有可追加的属性")
+			return false
+		}
+		return true
+	}
+	if selected.Type != player.ItemTypeEquip && selected.Slot == player.EquipSlotNone {
+		s.SendNotice("只能放入可追加的装备")
+		return false
+	}
+	if selected.IsWing() {
+		s.SendNotice("羽翼类装备无法进行装备追加，请前往羽翼专家处进行羽翼追加")
+		return false
+	}
+	if selected.IsFabao() {
+		s.SendNotice("法宝无法进行装备追加，请前往法宝大师处进行法宝追加")
+		return false
+	}
+	if !selected.CanAppend() {
+		s.SendNotice("只能放入可追加的装备")
+		return false
+	}
+	if len(selected.AvailableAppendStats()) == 0 {
+		s.SendNotice("该装备没有可追加的基础属性")
+		return false
+	}
+	return true
 }
 
 func (e *Env[S]) handleEquipAppendFireSlotClick(s S) {

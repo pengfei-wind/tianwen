@@ -26,12 +26,14 @@ func (tb *TeamBattle) resolveRoundLocked(out *[]battleOutboundPacket) {
 
 	fighterActed := make(map[*teamFighter]bool, len(tb.fighters))
 	petActed := make(map[*battlePetCombatant]bool, len(tb.fighters))
+	tb.roundActedUnits = make(map[int32]bool, len(tb.fighters)*2+len(tb.enemies))
 
 	if !tb.allEnemiesDeadLocked() && !tb.allPlayersDeadLocked() {
 		// 护卫在回合伤害结算前建立保护关系（支持队友或宠物护卫任一己方存活单位，被冰冻或昏睡跳过）
 		for _, f := range tb.activeFightersLocked() {
 			if f.hp > 0 && f.pendingCmd != nil && f.pendingCmd.cmd.Action == battleActionGuard {
 				fighterActed[f] = true
+				tb.roundActedUnits[f.charID] = true
 				if isIncapacitatedBuffs(f.buffs) {
 					f.pendingCmd = nil
 					tb.emitActionWithEffectsLocked(
@@ -49,6 +51,7 @@ func (tb *TeamBattle) resolveRoundLocked(out *[]battleOutboundPacket) {
 			if f.pet != nil && f.pet.HP > 0 && f.pendingPetCmd != nil && f.pendingPetCmd.cmd.Action == battleActionGuard {
 				if isIncapacitatedBuffs(f.pet.Buffs) {
 					petActed[f.pet] = true
+					tb.roundActedUnits[f.pet.ID] = true
 					f.pendingPetCmd = nil
 					tb.emitActionWithEffectsLocked(
 						out, f.pet.ID, battleActionClientInstant, 0, 0, 0, incapacitatedActionName(f.pet.Buffs),
@@ -58,6 +61,7 @@ func (tb *TeamBattle) resolveRoundLocked(out *[]battleOutboundPacket) {
 					// 被魅惑的宠物无视主人护卫指令
 				} else {
 					petActed[f.pet] = true
+					tb.roundActedUnits[f.pet.ID] = true
 					targetID := f.pendingPetCmd.cmd.TargetID
 					if targetID == 0 || targetID == f.pet.ID {
 						targetID = f.charID
@@ -75,6 +79,7 @@ func (tb *TeamBattle) resolveRoundLocked(out *[]battleOutboundPacket) {
 			if f.hp > 0 && f.pendingCmd != nil && f.pendingCmd.cmd.Action == battleActionDefend && !isIncapacitatedBuffs(f.buffs) {
 				f.defending = true
 				fighterActed[f] = true
+				tb.roundActedUnits[f.charID] = true
 				f.sp = clampInt16(int32(f.sp)+int32(defaultBattleDefendSPGain), 0, int32(f.maxSP))
 				tb.emitActionWithEffectsLocked(
 					out, f.charID, battleActionClientFloat, 0, 0, 0, "防御",
@@ -85,6 +90,7 @@ func (tb *TeamBattle) resolveRoundLocked(out *[]battleOutboundPacket) {
 			if f.pet != nil && f.pet.HP > 0 && f.pendingPetCmd != nil && f.pendingPetCmd.cmd.Action == battleActionDefend && !isIncapacitatedBuffs(f.pet.Buffs) && !isCharmedActionActive(f.pet.Buffs) {
 				f.pet.defending = true
 				petActed[f.pet] = true
+				tb.roundActedUnits[f.pet.ID] = true
 				tb.emitActionWithEffectsLocked(
 					out, f.pet.ID, battleActionClientFloat, 0, 0, 0, "防御",
 					defendBattleEffect(f.pet.ID, 0),
@@ -227,6 +233,7 @@ func (tb *TeamBattle) resolveRoundLocked(out *[]battleOutboundPacket) {
 			if tb.allPlayersDeadLocked() || tb.enemies[enemyIdx].HP <= 0 {
 				continue
 			}
+			tb.roundActedUnits[tb.enemies[enemyIdx].ID] = true
 			tb.executeSingleEnemyActionLocked(out, &tb.enemies[enemyIdx], enemyActionIdx)
 			enemyActionIdx++
 			continue
@@ -255,6 +262,7 @@ func (tb *TeamBattle) resolveRoundLocked(out *[]battleOutboundPacket) {
 				}
 			}
 			petActed[f.pet] = true
+			tb.roundActedUnits[f.pet.ID] = true
 			deadF, deadP := snapshotDeadAllies()
 			tb.executePetCommandLocked(out, f, sub)
 			enqueueRevivedAllies(deadF, deadP)
@@ -282,6 +290,7 @@ func (tb *TeamBattle) resolveRoundLocked(out *[]battleOutboundPacket) {
 			}
 		}
 		fighterActed[f] = true
+		tb.roundActedUnits[f.charID] = true
 		deadF, deadP := snapshotDeadAllies()
 		tb.executeFighterCommandLocked(out, f, sub)
 		enqueueRevivedAllies(deadF, deadP)
@@ -453,6 +462,8 @@ func (tb *TeamBattle) ApplyGuardedMultiHitSkillLocked(
 		return
 	}
 	isMagical := logic.Formula.EffectType != config.EffectTypePhysicalDamage
+	var parrySpec parryCounterSpec
+	anyParried := false
 	for hitIdx := range logic.HitRates {
 		if target.hp <= 0 {
 			break
@@ -464,6 +475,10 @@ func (tb *TeamBattle) ApplyGuardedMultiHitSkillLocked(
 		var stepMagicTargets []*teamFighter
 		if hit.IsDodged {
 			stepEffects = append(stepEffects, textBattleEffect(target.charID, "闪避"))
+		} else if spec, ok := tryRollParry(target.player, nil, target.buffs, target.hp); ok {
+			anyParried = true
+			parrySpec = spec
+			stepEffects = append(stepEffects, textBattleEffect(target.charID, "招架"))
 		} else {
 			ignoreDef := hitIdx > 0 && logic.BreakGuardAfterFirstHit
 			targetDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, target.defending, guarded && guard.hp != nil, ignoreDef)
@@ -491,6 +506,11 @@ func (tb *TeamBattle) ApplyGuardedMultiHitSkillLocked(
 					out, defender.charID, battleActionSkill, 0, defender.charID, healVis, healName, healingBattleEffect(defender.charID, healAmt),
 				)
 			}
+		}
+	}
+	if anyParried && target.hp > 0 && !isIncapacitatedBuffs(target.buffs) {
+		if enemy := tb.findEnemyLocked(attackerID); enemy != nil && enemy.HP > 0 {
+			tb.emitTeamParryCounterLocked(out, target, enemy, parrySpec)
 		}
 	}
 }
@@ -620,6 +640,12 @@ func (tb *TeamBattle) applyEnemyGroupOrSingleSkillLocked(
 		seenMagicFighter[tf.charID] = true
 		magicHitFighters = append(magicHitFighters, tf)
 	}
+	type teamParryEntry struct {
+		fighter *teamFighter
+		spec    parryCounterSpec
+	}
+	var parriedFighters []teamParryEntry
+	seenParryFighter := make(map[int32]bool)
 	for _, hit := range plan.Hits {
 		var ht *teamFighter
 		var hpPet *battlePetCombatant
@@ -648,6 +674,14 @@ func (tb *TeamBattle) applyEnemyGroupOrSingleSkillLocked(
 			continue
 		}
 		if ht != nil {
+			if spec, ok := tryRollParry(ht.player, nil, ht.buffs, ht.hp); ok {
+				effects = append(effects, textBattleEffect(ht.charID, "招架"))
+				if !seenParryFighter[ht.charID] {
+					seenParryFighter[ht.charID] = true
+					parriedFighters = append(parriedFighters, teamParryEntry{fighter: ht, spec: spec})
+				}
+				continue
+			}
 			guard, guarded := tb.findGuardWithExclusionsLocked(ht.charID, 0, false, isGroupAttack, hitTargets)
 			defendedDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, ht.defending, guarded && guard.hp != nil, false)
 			effects = append(effects, tb.applyTeamFighterDamageLocked(ht, defendedDmg, false, true)...)
@@ -707,6 +741,19 @@ func (tb *TeamBattle) applyEnemyGroupOrSingleSkillLocked(
 	tb.emitActionWithEffectsLocked(
 		out, attackerID, battleActionSkill, plan.AttackerEffect, actionTarget, plan.TargetEffect, logic.Name, effects...,
 	)
+	if len(parriedFighters) > 0 {
+		if enemy := tb.findEnemyLocked(attackerID); enemy != nil {
+			for _, pe := range parriedFighters {
+				if enemy.HP <= 0 {
+					break
+				}
+				if pe.fighter == nil || pe.fighter.hp <= 0 || isIncapacitatedBuffs(pe.fighter.buffs) {
+					continue
+				}
+				tb.emitTeamParryCounterLocked(out, pe.fighter, enemy, pe.spec)
+			}
+		}
+	}
 	for _, defender := range magicHitFighters {
 		if defender == nil || defender.hp <= 0 {
 			continue
@@ -717,6 +764,25 @@ func (tb *TeamBattle) applyEnemyGroupOrSingleSkillLocked(
 			)
 		}
 	}
+}
+
+func (tb *TeamBattle) emitTeamParryCounterLocked(out *[]battleOutboundPacket, defender *teamFighter, enemy *BattleEnemyCombatant, spec parryCounterSpec) {
+	if defender == nil || enemy == nil || defender.hp <= 0 || enemy.HP <= 0 {
+		return
+	}
+	caster := defender.toCombatStats(true)
+	applySkillElementBonusToCaster(&caster, defender.baseStats, spec.Element)
+	enemyStats := buildEnemyConfigBattleStats(*enemy, true)
+	cHit := config.ResolveDamageHit(caster, enemyStats, config.MagicCounterAttackSpec(spec.AtkRate, spec.FlatBonus, int32(spec.SkillLevel)))
+	var cEffects []BattleEffect
+	if cHit.IsDodged {
+		cEffects = append(cEffects, textBattleEffect(enemy.ID, "闪避"))
+	} else {
+		cEffects = append(cEffects, applyBattleDamageToHPWithBuffs(enemy.ID, &enemy.HP, cHit.Amount, &enemy.Buffs)...)
+	}
+	tb.emitActionWithEffectsLocked(
+		out, defender.charID, battleActionSkill, 0, enemy.ID, spec.TargetEffect, spec.SkillName, cEffects...,
+	)
 }
 
 // applyTeamItemConsumableLocked 组队战中对指定己方角色或宠物执行回血、回蓝或复活丹结算
@@ -912,6 +978,20 @@ func (tb *TeamBattle) executePetCommandLocked(out *[]battleOutboundPacket, owner
 		return
 	case battleActionSkill:
 		if logic := config.GetPetSkillLogicByID(sub.cmd.SkillID); logic != nil {
+			if blocked, _ := isSkillSealedByBuffs(pet.Buffs, logic); blocked {
+				if owner.session != nil && !owner.session.IsClosed() {
+					msg := "宠物处于封法状态，无法使用技能，已改为普通攻击。"
+					if isPhysSealedBuffs(pet.Buffs) && logic.Formula.EffectType == config.EffectTypePhysicalDamage {
+						msg = "宠物处于物理封印状态，无法使用物理技能，已改为普通攻击。"
+					}
+					*out = append(*out, battleOutboundPacket{
+						dst: owner.session,
+						pkt: newSystemNoticePacket(msg),
+					})
+				}
+				tb.executePetNormalAttackLocked(out, pet, sub.cmd.TargetID)
+				return
+			}
 			if !config.PetOwnsSkill(pet.ModelID, logic.ClientID) {
 				tb.executePetNormalAttackLocked(out, pet, sub.cmd.TargetID)
 				return

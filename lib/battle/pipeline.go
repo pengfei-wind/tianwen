@@ -510,17 +510,39 @@ func executePvEMultiHitEnemySkill(
 			emit(casterID, battleActionClientFloat, 0, 0, 0, 0, skillName, costEffects...)
 		}
 		if len(steps) > 0 {
-			firstEffects := steps[0]
-			if !hasHP && !hasMP {
-				appendSkillCooldownApplyEffect(&firstEffects, casterID, logic)
+			if len(landedTargets) > 0 && enemy.HP > 0 && logic.Buff != nil && logic.Buff.BuffType == config.BuffTypeDotDamage {
+				var dotBuff ActiveBuff
+				var hasDot bool
+				if logic.Buff.DotUsesCasterMagicDamage {
+					casterSnap := capturePlayerCombatantStats(casterPlayer, casterID)
+					dotBuff, hasDot = buildCasterMagicDotBuff(casterSnap, *casterBuffs, buildEnemyConfigBattleStats(*enemy, true), nil, logic, skillLevel)
+				} else {
+					dotBuff, hasDot = buildSkillDotBuff(logic, int32(skillLevel))
+				}
+				if hasDot {
+					steps[len(steps)-1] = append(steps[len(steps)-1], applyStackableDotBuffWithVisual(enemy.ID, &enemy.Buffs, dotBuff))
+				}
 			}
-			emit(casterID, battleActionNormal, continuousComboHitCount(len(steps)), 0, enemy.ID, 0, skillName, firstEffects...)
-			for i := 1; i < len(steps); i++ {
-				emit(0, battleActionClientFloat, 0, 0, enemy.ID, 0, skillName, steps[i]...)
+			if !hasHP && !hasMP {
+				appendSkillCooldownApplyEffect(&steps[0], casterID, logic)
+			}
+			emitContinuousComboWaves(casterID, enemy.ID, skillName, steps, logic.ContinuousMeleeComboWaveSize, emit)
+		}
+		var postEffects []BattleEffect
+		if restEff, ok := applyRestAfterCastIfNeeded(casterBuffs, casterID, logic, int32(skillLevel)); ok {
+			postEffects = append(postEffects, restEff)
+		}
+		if logic.ConsumesShadowStep {
+			if clearEff, ok := consumeShadowStepBuff(casterID, casterBuffs); ok {
+				postEffects = append(postEffects, clearEff)
 			}
 		}
-		if restEff, ok := applyRestAfterCastIfNeeded(casterBuffs, casterID, logic, int32(skillLevel)); ok {
-			emit(casterID, battleActionClientFloat, 0, 0, 0, 0, "休息", restEff)
+		if len(postEffects) > 0 {
+			label := "休息"
+			if logic.RestAfterCastTurns <= 0 {
+				label = skillName
+			}
+			emit(casterID, battleActionClientFloat, 0, 0, 0, 0, label, postEffects...)
 		}
 		return landedTargets
 	}
@@ -558,8 +580,26 @@ func executePvEMultiHitEnemySkill(
 			}
 		}
 		if hitIdx == len(logic.HitRates)-1 || enemy.HP <= 0 {
+			if len(landedTargets) > 0 && enemy.HP > 0 && logic.Buff != nil && logic.Buff.BuffType == config.BuffTypeDotDamage {
+				var dotBuff ActiveBuff
+				var hasDot bool
+				if logic.Buff.DotUsesCasterMagicDamage {
+					casterSnap := capturePlayerCombatantStats(casterPlayer, casterID)
+					dotBuff, hasDot = buildCasterMagicDotBuff(casterSnap, *casterBuffs, buildEnemyConfigBattleStats(*enemy, true), nil, logic, skillLevel)
+				} else {
+					dotBuff, hasDot = buildSkillDotBuff(logic, int32(skillLevel))
+				}
+				if hasDot {
+					stepEffects = append(stepEffects, applyStackableDotBuffWithVisual(enemy.ID, &enemy.Buffs, dotBuff))
+				}
+			}
 			if restEff, ok := applyRestAfterCastIfNeeded(casterBuffs, casterID, logic, int32(skillLevel)); ok {
 				stepEffects = append(stepEffects, restEff)
+			}
+			if logic.ConsumesShadowStep {
+				if clearEff, ok := consumeShadowStepBuff(casterID, casterBuffs); ok {
+					stepEffects = append(stepEffects, clearEff)
+				}
 			}
 		}
 		if onStepSync != nil {
@@ -647,7 +687,7 @@ func tryApplyPvEEnemySkillDebuffs(
 					continue
 				}
 				if ep := findEnemy(hit.TargetID); ep != nil && ep.HP > 0 {
-					effects = append(effects, applyTimedBuffWithVisual(hit.TargetID, &ep.Buffs, dotBuff, dotBuff.DisplayText))
+					effects = append(effects, applyStackableDotBuffWithVisual(hit.TargetID, &ep.Buffs, dotBuff))
 				}
 			}
 		}

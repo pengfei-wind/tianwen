@@ -7,6 +7,22 @@ import (
 // changanArenaMasterModel 擂主模型 ID
 const changanArenaMasterModel int32 = 100512
 
+func init() {
+	if CrystalMallDefinition.Shop == nil {
+		return
+	}
+	for _, tpl := range config.VisibleCostumeTemplates() {
+		CrystalMallDefinition.Shop.Goods = append(CrystalMallDefinition.Shop.Goods, ShopGoods{
+			PrototypeID:  tpl.TemplateID,
+			Name:         tpl.Name,
+			PriceCrystal: tpl.PriceCrystal,
+			Slot:         15,
+			MaxBuyCount:  1,
+			Description:  tpl.Description,
+		})
+	}
+}
+
 // CrystalMallDefinition 仙晶商店全局虚拟商铺定义，不绑定具体地图
 var CrystalMallDefinition = Definition{
 	ID:              CrystalMallNPCID,
@@ -22,18 +38,18 @@ var CrystalMallDefinition = Definition{
 		Goods: []ShopGoods{
 			{
 				PrototypeID:  1903953300,
-				Name:         "曜崩之羽",
+				Name:         "荧·冥血翼",
 				PriceCrystal: 50,
 				Slot:         17,
 				EquipStats: CombatStats{
 					PhysAtk: 52,
 				},
 				MaxBuyCount: 99,
-				Description: "此羽毛有双层的光环，里面那一环为褐色外面的为橙色，售价 50 仙晶",
+				Description: "血苍穹，夜鬼祭，赤月晃。售价 50 仙晶",
 			},
 			{
 				PrototypeID:  1903953301,
-				Name:         "罗象之羽",
+				Name:         "荧·凰焰翼",
 				PriceCrystal: 50,
 				Slot:         17,
 				EquipStats: CombatStats{
@@ -44,70 +60,63 @@ var CrystalMallDefinition = Definition{
 			},
 			{
 				PrototypeID:  1903953302,
-				Name:         "影彩之羽",
+				Name:         "荧·寒灵翼",
 				PriceCrystal: 50,
 				Slot:         17,
 				EquipStats: CombatStats{
 					MaxHP: 256,
 				},
 				MaxBuyCount: 99,
-				Description: "影子般忽闪忽显的华彩羽毛，但它却没有自己的影子，售价 50 仙晶",
-			},
-			{
-				PrototypeID:  config.GemSpeedLevel4ID,
-				Name:         "四等速度石",
-				PriceCrystal: 50,
-				MaxBuyCount:  999,
-				Description:  "四等灵石，可在天工铸造师处镶嵌至装备凹槽，速度 +4，售价 50 仙晶",
+				Description: "寒灵显，阻神魔，天下定，售价 50 仙晶",
 			},
 			{
 				PrototypeID:  config.GemPhysAtkLevel4ID,
-				Name:         "四等攻击石",
+				Name:         "四等钻石",
 				PriceCrystal: 50,
 				MaxBuyCount:  999,
-				Description:  "四等灵石，可在天工铸造师处镶嵌至装备凹槽，攻击 +8，售价 50 仙晶",
-			},
-			{
-				PrototypeID:  config.GemMagAtkLevel4ID,
-				Name:         "四等法攻石",
-				PriceCrystal: 50,
-				MaxBuyCount:  999,
-				Description:  "四等灵石，可在天工铸造师处镶嵌至装备凹槽，法攻 +8，售价 50 仙晶",
-			},
-			{
-				PrototypeID:  config.GemMaxHPLevel4ID,
-				Name:         "四等生命石",
-				PriceCrystal: 50,
-				MaxBuyCount:  999,
-				Description:  "四等灵石，可在天工铸造师处镶嵌至装备凹槽，生命 +40，售价 50 仙晶",
+				Description:  "镶嵌到装备上，可增加8点攻击值。",
 			},
 			{
 				PrototypeID:  config.GemPhysDefLevel4ID,
-				Name:         "四等物防石",
+				Name:         "四等石英",
 				PriceCrystal: 50,
 				MaxBuyCount:  999,
-				Description:  "四等灵石，可在天工铸造师处镶嵌至装备凹槽，物防 +8，售价 50 仙晶",
+				Description:  "镶嵌到装备上，可增加8点防御值。",
+			},
+			{
+				PrototypeID:  config.GemMagAtkLevel4ID,
+				Name:         "四等翡翠",
+				PriceCrystal: 50,
+				MaxBuyCount:  999,
+				Description:  "镶嵌到装备上，可增加8点法攻值。",
 			},
 			{
 				PrototypeID:  config.GemMagDefLevel4ID,
-				Name:         "四等法防石",
+				Name:         "四等黄玉",
 				PriceCrystal: 50,
 				MaxBuyCount:  999,
-				Description:  "四等灵石，可在天工铸造师处镶嵌至装备凹槽，法防 +8，售价 50 仙晶",
+				Description:  "镶嵌到装备上，可增加8点法防值。",
+			},
+			{
+				PrototypeID:  config.GemSpeedLevel4ID,
+				Name:         "四等锆石",
+				PriceCrystal: 50,
+				MaxBuyCount:  999,
+				Description:  "镶嵌到装备上，可增加4点速度值。",
 			},
 			{
 				PrototypeID:  config.GemHitLevel4ID,
-				Name:         "四等命中石",
+				Name:         "四等珍珠",
 				PriceCrystal: 50,
 				MaxBuyCount:  999,
-				Description:  "四等灵石，可在天工铸造师处镶嵌至装备凹槽，命中 +8，售价 50 仙晶",
+				Description:  "镶嵌到装备上，可增加8点命中值。",
 			},
 			{
-				PrototypeID:  config.GemDodgeLevel4ID,
-				Name:         "四等闪避石",
+				PrototypeID:  config.GemMaxHPLevel4ID,
+				Name:         "四等琥珀",
 				PriceCrystal: 50,
 				MaxBuyCount:  999,
-				Description:  "四等灵石，可在天工铸造师处镶嵌至装备凹槽，闪避 +8，售价 50 仙晶",
+				Description:  "镶嵌到装备上，可增加40点生命值。",
 			},
 			{
 				PrototypeID:  config.FeatherTier1ID,
@@ -150,6 +159,13 @@ var CrystalMallDefinition = Definition{
 				PriceCrystal: config.BronzeShopPriceCrystal,
 				MaxBuyCount:  999,
 				Description:  "装备锻造材料，可在装备锻造大师处锻造各部位装备，亦可在材料合成处融合或分解，售价 5 仙晶",
+			},
+			{
+				PrototypeID:  config.MaterialSilverTier5ID,
+				Name:         "五等纯银",
+				PriceCrystal: config.SilverTier5ShopPriceCrystal,
+				MaxBuyCount:  999,
+				Description:  "装备升级材料，可在天工铸造师处用于普通装备升级，亦可在材料合成处融合或分解，售价 25 仙晶",
 			},
 			{
 				PrototypeID:  config.WingWutongCrystalID,
@@ -492,14 +508,13 @@ var ChanganNPCDefinitions = []Definition{
 				{PrototypeID: 1000002, Name: "回气丹", PriceSilver: 150, MaxBuyCount: 999, Description: "聚气凝神，使用后恢复 150 点法力"},
 				{PrototypeID: 1000003, Name: "飞行符", PriceSilver: 200, MaxBuyCount: 50, Description: "默念口诀可瞬间传送回长安主城中心"},
 				{PrototypeID: 1000004, Name: "摄妖香", PriceSilver: 500, MaxBuyCount: 20, Description: "点燃后可避退荒郊弱小妖兽 30 分钟"},
-				{PrototypeID: config.GemSpeedLevel4ID, Name: "四等速度石", PriceCrystal: 50, MaxBuyCount: 999, Description: "四等灵石，可在天工铸造师处镶嵌至装备凹槽，速度 +4，售价 50 仙晶"},
-				{PrototypeID: config.GemPhysAtkLevel4ID, Name: "四等攻击石", PriceCrystal: 50, MaxBuyCount: 999, Description: "四等灵石，可在天工铸造师处镶嵌至装备凹槽，攻击 +8，售价 50 仙晶"},
-				{PrototypeID: config.GemMagAtkLevel4ID, Name: "四等法攻石", PriceCrystal: 50, MaxBuyCount: 999, Description: "四等灵石，可在天工铸造师处镶嵌至装备凹槽，法攻 +8，售价 50 仙晶"},
-				{PrototypeID: config.GemMaxHPLevel4ID, Name: "四等生命石", PriceCrystal: 50, MaxBuyCount: 999, Description: "四等灵石，可在天工铸造师处镶嵌至装备凹槽，生命 +40，售价 50 仙晶"},
-				{PrototypeID: config.GemPhysDefLevel4ID, Name: "四等物防石", PriceCrystal: 50, MaxBuyCount: 999, Description: "四等灵石，可在天工铸造师处镶嵌至装备凹槽，物防 +8，售价 50 仙晶"},
-				{PrototypeID: config.GemMagDefLevel4ID, Name: "四等法防石", PriceCrystal: 50, MaxBuyCount: 999, Description: "四等灵石，可在天工铸造师处镶嵌至装备凹槽，法防 +8，售价 50 仙晶"},
-				{PrototypeID: config.GemHitLevel4ID, Name: "四等命中石", PriceCrystal: 50, MaxBuyCount: 999, Description: "四等灵石，可在天工铸造师处镶嵌至装备凹槽，命中 +8，售价 50 仙晶"},
-				{PrototypeID: config.GemDodgeLevel4ID, Name: "四等闪避石", PriceCrystal: 50, MaxBuyCount: 999, Description: "四等灵石，可在天工铸造师处镶嵌至装备凹槽，闪避 +8，售价 50 仙晶"},
+				{PrototypeID: config.GemPhysAtkLevel4ID, Name: "四等钻石", PriceCrystal: 50, MaxBuyCount: 999, Description: "镶嵌到装备上，可增加8点攻击值。"},
+				{PrototypeID: config.GemPhysDefLevel4ID, Name: "四等石英", PriceCrystal: 50, MaxBuyCount: 999, Description: "镶嵌到装备上，可增加8点防御值。"},
+				{PrototypeID: config.GemMagAtkLevel4ID, Name: "四等翡翠", PriceCrystal: 50, MaxBuyCount: 999, Description: "镶嵌到装备上，可增加8点法攻值。"},
+				{PrototypeID: config.GemMagDefLevel4ID, Name: "四等黄玉", PriceCrystal: 50, MaxBuyCount: 999, Description: "镶嵌到装备上，可增加8点法防值。"},
+				{PrototypeID: config.GemSpeedLevel4ID, Name: "四等锆石", PriceCrystal: 50, MaxBuyCount: 999, Description: "镶嵌到装备上，可增加4点速度值。"},
+				{PrototypeID: config.GemHitLevel4ID, Name: "四等珍珠", PriceCrystal: 50, MaxBuyCount: 999, Description: "镶嵌到装备上，可增加8点命中值。"},
+				{PrototypeID: config.GemMaxHPLevel4ID, Name: "四等琥珀", PriceCrystal: 50, MaxBuyCount: 999, Description: "镶嵌到装备上，可增加40点生命值。"},
 			},
 		},
 	},

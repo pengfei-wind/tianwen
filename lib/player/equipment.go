@@ -28,6 +28,7 @@ const (
 	EquipSlotWeapon   EquipSlot = 13 // 武器
 	EquipSlotTalisman EquipSlot = 15 // 法宝
 	EquipSlotArtifact EquipSlot = 15 // 法宝别名
+	EquipSlotCostume  EquipSlot = 15 // 时装（背包 15 号栏位，与独立法宝栏区分）
 	EquipSlotWing     EquipSlot = 17 // 翅膀
 )
 
@@ -198,9 +199,43 @@ func (item *Item) applyComputedBaseStats(tpl *config.EquipmentTemplate, quality 
 	item.Stats.PhysCrit = int16(computed.Crit) * 100
 }
 
+// IsCostume 判断物品是否为套装时装
+func (item *Item) IsCostume() bool {
+	return item != nil && config.IsCostumeTemplateID(item.TemplateID)
+}
+
+// SyncCostumeFromTemplate 从套装时装模板对齐基础元数据
+func (item *Item) SyncCostumeFromTemplate() bool {
+	if item == nil || !config.IsCostumeTemplateID(item.TemplateID) {
+		return false
+	}
+	tpl, ok := config.GetCostumeTemplate(item.TemplateID)
+	if !ok || tpl == nil {
+		return false
+	}
+	item.Type = ItemTypeEquip
+	item.Slot = EquipSlotCostume
+	item.Name = tpl.Name
+	item.Quality = config.QualityImmortal
+	item.RequiredLevel = 1
+	item.RequiredSect = 0
+	item.RequiredGender = tpl.RequiredGender
+	item.MaxStack = 1
+	item.MaxDurability = 200
+	if item.Durability <= 0 || item.Durability > 200 {
+		item.Durability = 200
+	}
+	item.IsIdentified = true
+	item.Stats = CombatStats{}
+	return true
+}
+
 // SyncMetaFromTemplate 从模板同步静态属性并迁移旧版羽翼模板 ID
 func (item *Item) SyncMetaFromTemplate() {
 	if item == nil || item.TemplateID == 0 {
+		return
+	}
+	if item.SyncCostumeFromTemplate() {
 		return
 	}
 	if item.SyncFabaoFromTemplate() {
@@ -226,8 +261,19 @@ func (item *Item) SyncMetaFromTemplate() {
 	if !ok || tpl == nil {
 		return
 	}
-	if tpl.Name != "" && (item.Name == "" || migrated) {
-		item.Name = tpl.Name
+	if item.Quality <= 0 {
+		item.Quality = config.ParseQualityTier(tpl.Quality)
+	}
+	if config.IsWingTemplate(tpl) {
+		isLegacyWingName := item.Name == "曜崩之羽" || item.Name == "罗象之羽" || item.Name == "影彩之羽"
+		stripped := config.StripWingQualityPrefix(item.Name)
+		if tpl.Name != "" && (item.Name == "" || migrated || isLegacyWingName || stripped == tpl.Name) {
+			item.Name = config.FormatWingDisplayName(tpl.Name, item.Quality)
+		}
+	} else {
+		if tpl.Name != "" && (item.Name == "" || migrated) {
+			item.Name = tpl.Name
+		}
 	}
 	if tpl.Slot > 0 {
 		item.Slot = EquipSlot(tpl.Slot)
@@ -237,9 +283,6 @@ func (item *Item) SyncMetaFromTemplate() {
 	}
 	if tpl.RequiredSect != "" {
 		item.RequiredSect = config.ParseSectCode(tpl.RequiredSect)
-	}
-	if item.Quality <= 0 {
-		item.Quality = config.ParseQualityTier(tpl.Quality)
 	}
 	if tpl.MaxDurability > 0 && (item.MaxDurability <= 0 || migrated) {
 		item.MaxDurability = tpl.MaxDurability
@@ -481,8 +524,35 @@ func (p *Player) GetFirstEquippedItem() (*Item, bool) {
 	return nil, false
 }
 
+// NewCostumeItemFromTemplate 按套装时装模板编号创建时装物品
+func NewCostumeItemFromTemplate(templateID int32) (*Item, error) {
+	tpl, ok := config.GetCostumeTemplate(templateID)
+	if !ok || tpl == nil {
+		return nil, fmt.Errorf("未找到套装模板 %d", templateID)
+	}
+	item := &Item{
+		InstanceID:    NextItemInstanceID(),
+		TemplateID:    tpl.TemplateID,
+		Name:          tpl.Name,
+		Type:          ItemTypeEquip,
+		Slot:          EquipSlotCostume,
+		RequiredLevel: 1,
+		Quality:       config.QualityImmortal,
+		Count:         1,
+		MaxStack:      1,
+		IsIdentified:  true,
+		Durability:    200,
+		MaxDurability: 200,
+	}
+	item.SyncCostumeFromTemplate()
+	return item, nil
+}
+
 // NewEquipmentItemFromTemplate 按模板与品质创建新装备
 func NewEquipmentItemFromTemplate(templateID int32, qualityTier int8) (*Item, error) {
+	if config.IsCostumeTemplateID(templateID) {
+		return NewCostumeItemFromTemplate(templateID)
+	}
 	tpl, ok := config.GetEquipmentTemplate(templateID)
 	if !ok || tpl == nil {
 		return nil, fmt.Errorf("未找到装备模板 %d", templateID)
@@ -515,6 +585,7 @@ func NewEquipmentItemFromTemplate(templateID int32, qualityTier int8) (*Item, er
 		item.SpecialEffects = config.ParseEquipSpecialEffectsCSV(tpl.SpecialEffects)
 	}
 	if config.IsWingTemplate(tpl) {
+		item.Name = config.FormatWingDisplayName(tpl.Name, qualityTier)
 		item.WingLayer = config.WingMinLayer
 		item.SocketCount = config.MaxEquipmentSockets
 	}
@@ -535,6 +606,12 @@ func (p *Player) ValidateEquipRequirements(item *Item) error {
 	}
 	if item.RequiredSect > 0 && p.SectCode > 0 && !config.CanSectEquip(item.RequiredSect, p.SectCode) {
 		return fmt.Errorf("门派不符！穿戴【%s】限%s使用", item.Name, config.SectDisplayName(item.RequiredSect))
+	}
+	if item.RequiredGender == 1 && isFemaleAppearance(p.SpriteID, p.Gender) {
+		return fmt.Errorf("性别不符！穿戴【%s】限男性角色使用", item.Name)
+	}
+	if item.RequiredGender == 2 && !isFemaleAppearance(p.SpriteID, p.Gender) {
+		return fmt.Errorf("性别不符！穿戴【%s】限女性角色使用", item.Name)
 	}
 	return nil
 }
@@ -572,6 +649,120 @@ func (p *Player) ClearAllEquipmentEnhancements() bool {
 	return changed
 }
 
+// cloneItemForPreview 浅拷贝装备实例并独立其切片字段，置空 InstanceID 避免详情查询回源背包旧数据
+func cloneItemForPreview(item *Item) Item {
+	preview := *item
+	preview.InstanceID = 0
+	if len(item.Qualifications) > 0 {
+		preview.Qualifications = append([]config.QualificationEntry(nil), item.Qualifications...)
+	}
+	if len(item.InlaidGems) > 0 {
+		preview.InlaidGems = append([]InlaidGem(nil), item.InlaidGems...)
+	}
+	if len(item.SpecialSkills) > 0 {
+		preview.SpecialSkills = append([]int32(nil), item.SpecialSkills...)
+	}
+	if len(item.SpecialEffects) > 0 {
+		preview.SpecialEffects = append([]int32(nil), item.SpecialEffects...)
+	}
+	return preview
+}
+
+// BuildLevelUpgradePreviewSnapshot 构造装备升至下一等级段或羽翼升层后的只读预览快照
+func BuildLevelUpgradePreviewSnapshot(item *Item, sectCode int8) (*Item, bool) {
+	if item == nil {
+		return nil, false
+	}
+	preview := cloneItemForPreview(item)
+	preview.SyncMetaFromTemplate()
+	if preview.IsCostume() || preview.IsFabao() || preview.HasSpecialEffect(config.EquipEffectWuJiBie) {
+		return nil, false
+	}
+	tpl, hasTpl := config.GetEquipmentTemplate(preview.TemplateID)
+	if !hasTpl || tpl == nil {
+		return nil, false
+	}
+
+	if preview.Slot == EquipSlotWing || config.IsWingTemplate(tpl) {
+		curLayer := config.NormalizeWingLayer(preview.WingLayer)
+		if curLayer < config.WingMaxLayer {
+			preview.WingLayer = curLayer + 1
+			preview.SyncMetaFromTemplate()
+			preview.CalculateScore()
+			return &preview, true
+		}
+		nextTpl, hasNext := config.FindNextLevelTemplate(tpl, sectCode)
+		if !hasNext || nextTpl == nil {
+			return nil, false
+		}
+		preview.TemplateID = nextTpl.TemplateID
+		preview.Name = nextTpl.Name
+		preview.Slot = EquipSlot(nextTpl.Slot)
+		preview.RequiredLevel = nextTpl.RequiredLevel
+		preview.RequiredSect = config.ParseSectCode(nextTpl.RequiredSect)
+		preview.EnhanceLevel = 0
+		preview.WingLayer = config.WingMinLayer
+		if nextTpl.MaxDurability > 0 {
+			preview.MaxDurability = nextTpl.MaxDurability
+			preview.Durability = nextTpl.MaxDurability
+		}
+		preview.SyncMetaFromTemplate()
+		preview.CalculateScore()
+		return &preview, true
+	}
+
+	nextTpl, hasNext := config.FindNextLevelTemplate(tpl, sectCode)
+	if !hasNext || nextTpl == nil {
+		return nil, false
+	}
+	preview.TemplateID = nextTpl.TemplateID
+	preview.Name = nextTpl.Name
+	preview.Slot = EquipSlot(nextTpl.Slot)
+	preview.RequiredLevel = nextTpl.RequiredLevel
+	preview.RequiredSect = config.ParseSectCode(nextTpl.RequiredSect)
+	preview.EnhanceLevel = 0
+	if nextTpl.MaxDurability > 0 {
+		preview.MaxDurability = nextTpl.MaxDurability
+		preview.Durability = nextTpl.MaxDurability
+	}
+	preview.SyncMetaFromTemplate()
+	preview.applyComputedBaseStats(nextTpl, preview.Quality)
+	if preview.IsIdentified {
+		preview.Qualifications = nextTpl.AdaptQualifications(preview.Quality, preview.Qualifications)
+	}
+	preview.CalculateScore()
+	return &preview, true
+}
+
+// BuildQualityUpgradePreviewSnapshot 构造装备提升一档品质后的只读预览快照
+func BuildQualityUpgradePreviewSnapshot(item *Item) (*Item, bool) {
+	if item == nil {
+		return nil, false
+	}
+	preview := cloneItemForPreview(item)
+	preview.SyncMetaFromTemplate()
+	if preview.IsCostume() || preview.IsFabao() || preview.HasSpecialEffect(config.EquipEffectWuJiBie) {
+		return nil, false
+	}
+	if preview.Quality >= config.QualityImmortal {
+		return nil, false
+	}
+	oldQuality := preview.Quality
+	if oldQuality < config.QualityCommon {
+		oldQuality = config.QualityCommon
+	}
+	newQuality := oldQuality + 1
+	preview.Quality = newQuality
+	if tpl, hasTpl := config.GetEquipmentTemplate(preview.TemplateID); hasTpl && tpl != nil {
+		if config.IsWingTemplate(tpl) {
+			preview.Name = config.FormatWingDisplayName(tpl.Name, newQuality)
+		}
+		preview.applyComputedBaseStats(tpl, newQuality)
+	}
+	preview.CalculateScore()
+	return &preview, true
+}
+
 // UpgradeItemQuality 提升背包装备品质（凡品到仙品）
 func (p *Player) UpgradeItemQuality(instanceID int64) (*Item, int8, int8, error) {
 	if p == nil {
@@ -589,6 +780,9 @@ func (p *Player) UpgradeItemQuality(instanceID int64) (*Item, int8, int8, error)
 	}
 
 	item.SyncMetaFromTemplate()
+	if item.IsCostume() {
+		return nil, item.Quality, item.Quality, fmt.Errorf("套装时装无需进行该操作")
+	}
 	if item.IsFabao() {
 		return nil, item.Quality, item.Quality, fmt.Errorf("法宝无法在此提品，请前往法宝大师处进行法宝升品")
 	}
@@ -600,12 +794,19 @@ func (p *Player) UpgradeItemQuality(instanceID int64) (*Item, int8, int8, error)
 		oldQuality = config.QualityCommon
 	}
 	if oldQuality >= config.QualityImmortal {
-		return nil, oldQuality, oldQuality, fmt.Errorf("【%s】已达到最高品质（仙品），无法继续提升品质", item.Name)
+		maxName := config.QualityTierName(config.QualityImmortal)
+		if item.IsWing() {
+			maxName = config.WingQualityTierName(config.QualityImmortal)
+		}
+		return nil, oldQuality, oldQuality, fmt.Errorf("【%s】已达到最高品质（%s），无法继续提升品质", item.Name, maxName)
 	}
 
 	newQuality := oldQuality + 1
 	item.Quality = newQuality
 	if tpl, hasTpl := config.GetEquipmentTemplate(item.TemplateID); hasTpl {
+		if config.IsWingTemplate(tpl) {
+			item.Name = config.FormatWingDisplayName(tpl.Name, newQuality)
+		}
 		item.applyComputedBaseStats(tpl, newQuality)
 	}
 	item.CalculateScore()
@@ -632,6 +833,9 @@ func (p *Player) UpgradeItemLevelTier(instanceID int64) (*Item, string, int16, e
 	}
 
 	item.SyncMetaFromTemplate()
+	if item.IsCostume() {
+		return nil, item.Name, item.RequiredLevel, fmt.Errorf("套装时装无需进行该操作")
+	}
 	if item.IsFabao() {
 		return nil, item.Name, item.RequiredLevel, fmt.Errorf("法宝无法在此升级，请前往法宝大师处进行法宝升级")
 	}
@@ -713,6 +917,9 @@ func (p *Player) DowngradeItemLevelTier(instanceID int64) (*Item, string, int16,
 	}
 
 	item.SyncMetaFromTemplate()
+	if item.IsCostume() {
+		return nil, item.Name, item.RequiredLevel, fmt.Errorf("套装时装无需进行该操作")
+	}
 	if item.IsFabao() {
 		return nil, item.Name, item.RequiredLevel, fmt.Errorf("法宝不支持装备降级")
 	}

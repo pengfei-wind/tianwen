@@ -121,6 +121,107 @@ func (item *Item) AppendBonusStats() CombatStats {
 	}
 }
 
+// CountSilverByTier 统计材料背包中指定等阶纯银的总数量（含绑定与非绑定）
+func (p *Player) CountSilverByTier(tier int8) int32 {
+	if p == nil {
+		return 0
+	}
+	silverTpl, ok := config.GetSilverTemplateByTier(tier)
+	if !ok || silverTpl == nil {
+		return 0
+	}
+	return p.CountSynthMaterials(silverTpl.TemplateID, true, false) +
+		p.CountSynthMaterials(silverTpl.TemplateID, true, true)
+}
+
+// ConsumeSilverByTier 从材料背包扣减指定等阶纯银，优先消耗非绑定再消耗绑定
+func (p *Player) ConsumeSilverByTier(tier int8, count int32) (removedIDs []int64, updated []ConsumableSlotSync, usedBind bool, err error) {
+	if p == nil {
+		return nil, nil, false, fmt.Errorf("角色尚未就绪")
+	}
+	if count <= 0 {
+		return nil, nil, false, fmt.Errorf("纯银消耗数量必须大于 0")
+	}
+	silverTpl, ok := config.GetSilverTemplateByTier(tier)
+	if !ok || silverTpl == nil {
+		return nil, nil, false, fmt.Errorf("无效的纯银等阶：%d", tier)
+	}
+
+	matBag := p.EnsureMaterialBag()
+	if matBag == nil {
+		return nil, nil, false, fmt.Errorf("材料背包尚未就绪")
+	}
+
+	matBag.mu.Lock()
+	defer matBag.mu.Unlock()
+
+	type slotItem struct {
+		slot int16
+		item *Item
+	}
+	var unboundSlots []slotItem
+	var boundSlots []slotItem
+	var totalAvail int64
+
+	for slot, it := range matBag.Slots {
+		if it == nil || it.Type == ItemTypeEquip || it.Slot != EquipSlotNone || it.Count <= 0 {
+			continue
+		}
+		if it.TemplateID != silverTpl.TemplateID {
+			continue
+		}
+		totalAvail += int64(it.Count)
+		if it.IsBind {
+			boundSlots = append(boundSlots, slotItem{slot: slot, item: it})
+		} else {
+			unboundSlots = append(unboundSlots, slotItem{slot: slot, item: it})
+		}
+	}
+
+	if totalAvail < int64(count) {
+		return nil, nil, false, fmt.Errorf("%s不足（需%d个，当前%d个）", silverTpl.Name, count, totalAvail)
+	}
+
+	sort.Slice(unboundSlots, func(i, j int) bool { return unboundSlots[i].slot < unboundSlots[j].slot })
+	sort.Slice(boundSlots, func(i, j int) bool { return boundSlots[i].slot < boundSlots[j].slot })
+
+	ordered := make([]slotItem, 0, len(unboundSlots)+len(boundSlots))
+	ordered = append(ordered, unboundSlots...)
+	ordered = append(ordered, boundSlots...)
+
+	remain := count
+	for _, entry := range ordered {
+		if remain <= 0 {
+			break
+		}
+		it := entry.item
+		take := it.Count
+		if take > remain {
+			take = remain
+		}
+		if it.IsBind {
+			usedBind = true
+		}
+		remain -= take
+		if it.Count > take {
+			it.Count -= take
+			gSlot := MaterialBagGridSlotOffset + entry.slot - 1
+			if gSlot < MaterialBagGridSlotOffset {
+				gSlot = MaterialBagGridSlotOffset
+			}
+			updated = append(updated, ConsumableSlotSync{
+				Item:     it,
+				GridSlot: gSlot,
+			})
+		} else {
+			delete(matBag.Slots, entry.slot)
+			removedIDs = append(removedIDs, it.InstanceID)
+		}
+	}
+
+	return removedIDs, updated, usedBind, nil
+}
+
 // CountFireEssenceByTier 统计材料背包中指定等阶火精的总数量（含绑定与非绑定）
 func (p *Player) CountFireEssenceByTier(tier int8) int32 {
 	if p == nil {

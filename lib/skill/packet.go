@@ -32,6 +32,9 @@ func BuildDisplayRows(sectCode, tab, page int, activeToggle string, lookup func(
 	rows := make([]ui.SkillDisplayRow, len(catalogRows))
 	for i, cat := range catalogRows {
 		level := int16(1)
+		if tab == TabMenXiu {
+			level = 0
+		}
 		isToggled := false
 		if lookup != nil {
 			lvl, autoCast := lookup(cat.Name, cat.ShownName())
@@ -111,8 +114,8 @@ func BuildBattleRecords(sectCode int, lookup func(clientID int32, name string) (
 						permille = 10
 					}
 					cost = permille*10 + 4
-				} else if logic.CostMP > 0 {
-					cost = logic.CostMP*10 + 2
+				} else if effCost := logic.EffectiveCostMP(int32(lvl)); effCost > 0 {
+					cost = effCost*10 + 2
 				}
 			}
 

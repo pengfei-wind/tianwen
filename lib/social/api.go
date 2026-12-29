@@ -126,6 +126,10 @@ func (e *Env[S]) BroadcastPlayerAppearance(s S, extraClearClasses ...int8) {
 	e.broadcastPlayerAppearance(s, extraClearClasses...)
 }
 
+func (e *Env[S]) BroadcastPlayerAppearanceWithFullReset(s S, forceFullArmor bool, extraClearClasses ...int8) {
+	e.broadcastPlayerAppearanceWithFullReset(s, forceFullArmor, extraClearClasses...)
+}
+
 func (e *Env[S]) BroadcastSceneMovementWithSnapshot(s S, mapID, charID int32, oldX, oldY, x, y int16, selfSnap ScenePlayerSnapshot, hasSelf bool) {
 	e.broadcastSceneMovementWithSnapshot(s, mapID, charID, oldX, oldY, x, y, selfSnap, hasSelf)
 }

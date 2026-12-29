@@ -9,12 +9,13 @@ import (
 )
 
 const (
-	SubViewMain       = 0
-	SubViewSetInfo    = 1
-	SubViewStarInfo   = 2
-	SubViewSoulInfo   = 3
-	SubViewActInfo    = 4
-	SubViewSlotDetail = 5
+	SubViewMain        = 0
+	SubViewSetInfo     = 1
+	SubViewStarInfo    = 2
+	SubViewSoulInfo    = 3
+	SubViewActInfo     = 4
+	SubViewSlotDetail  = 5
+	SubViewSlotUpgrade = 6
 
 	SilverUnconfirmed int8 = 0
 	SilverWarned      int8 = 1
@@ -246,6 +247,52 @@ func openSlotDetailSubPage(s SessionBridge, st *PanelState, slotIdx int) {
 	s.SendUIText(ui.WuhunFormBase, fmt.Sprintf("%s武魂_@_@返回", def.StarName))
 }
 
+func openSlotUpgradeSubPage(s SessionBridge, st *PanelState, slotIdx int) {
+	if slotIdx < 0 || slotIdx >= SlotCount {
+		return
+	}
+	s.ClearSilverFallbackConfirm()
+	st.SelectedSlot = slotIdx
+	st.SubView = SubViewSlotUpgrade
+	s.SendUIFormOpen(ui.WuhunFormID, "365.ui", ui.BuildWuhunUpgradeUI())
+	_ = s.SendPacket(ui.WuhunUpgradeFlagsPacket())
+	refreshSlotUpgradeSubPage(s, st, slotIdx)
+}
+
+func refreshSlotUpgradeSubPage(s SessionBridge, st *PanelState, slotIdx int) {
+	if slotIdx < 0 || slotIdx >= SlotCount {
+		return
+	}
+	slotStars := s.EnsureSlotStars()
+	def := SlotDefs[slotIdx]
+	level := slotStars[slotIdx]
+	_, _, colorDigit := QualityTier(level)
+	nextLevel := level + 1
+	if nextLevel > MaxLevel {
+		nextLevel = MaxLevel
+	}
+
+	s.SendUIText(ui.WuhunFormBase, "武魂升星_@确定_@返回")
+	s.SendUIText(ui.WuhunUpgradeSlotIcon, UpgradeIconCellSpec(slotIdx, level))
+	s.SendUIText(ui.WuhunUpgradeTitleLabel, fmt.Sprintf("%c%s %d星", colorDigit, def.StarName, level))
+	s.SendUIText(ui.WuhunUpgradeCurEffectLabel, fmt.Sprintf("*0当前效果:*3%s*4属性+%d%%", def.PartName, level))
+	s.SendUIText(ui.WuhunUpgradeNextEffectLabel, fmt.Sprintf("*0升星效果:*3%s*4属性+%d%%", def.PartName, nextLevel))
+	if level < MaxLevel {
+		cost := UpgradeCostSilver(level)
+		prefix := "0"
+		if s.GetReserveCoins()+s.GetSilver() < cost {
+			prefix = "2"
+		}
+		s.SendUIText(ui.WuhunUpgradeRateLabel, fmt.Sprintf("0成功率:%d%%", UpgradeSuccessRate(level)))
+		s.SendUIText(ui.WuhunUpgradeCostLabel, fmt.Sprintf("%s消耗银两:%d", prefix, cost))
+		s.SendUIText(ui.WuhunUpgradeBtnDo, "0开始升星")
+	} else {
+		s.SendUIText(ui.WuhunUpgradeRateLabel, "5已达满星上限")
+		s.SendUIText(ui.WuhunUpgradeCostLabel, "0消耗银两:0")
+		s.SendUIText(ui.WuhunUpgradeBtnDo, "9已满星")
+	}
+}
+
 func closePanel(s SessionBridge, st *PanelState) {
 	st.Close()
 	st.SilverConfirmState = SilverUnconfirmed
@@ -253,12 +300,23 @@ func closePanel(s SessionBridge, st *PanelState) {
 	s.SendUIFormClose(ui.WuhunFormID)
 }
 
-func performUpgrade(s SessionBridge, st *PanelState, slotIdx int, reopenDetail bool) {
+func performUpgrade(s SessionBridge, st *PanelState, slotIdx int, refreshView int) {
 	if slotIdx < 0 || slotIdx >= SlotCount {
 		s.SendNotice(fmt.Sprintf("无效的武魂槽位: %d", slotIdx))
 		return
 	}
 	allowFallback := st.SilverConfirmState != SilverUnconfirmed
+
+	refresh := func() {
+		switch refreshView {
+		case SubViewSlotUpgrade:
+			refreshSlotUpgradeSubPage(s, st, slotIdx)
+		case SubViewSlotDetail:
+			openSlotDetailSubPage(s, st, slotIdx)
+		default:
+			RefreshMainInPlace(s, st)
+		}
+	}
 
 	res, usedReserve, usedSilver, needConfirm, err := s.UpgradeSlotWithConfirm(slotIdx, s.RollChance(), s.RollChance(), allowFallback)
 	if needConfirm {
@@ -278,16 +336,12 @@ func performUpgrade(s SessionBridge, st *PanelState, slotIdx int, reopenDetail b
 			msg = fmt.Sprintf("储备金不足（需 %d，当前储备金为 0），再次点击升级%s武魂将直接使用 %d 银两替代抵扣，退出武魂页面前不再重复提示！", res.CostSilver, res.Slot.StarName, needSilver)
 		}
 		s.SendNotice(msg)
-		if !reopenDetail {
-			RefreshMainInPlace(s, st)
-		}
+		refresh()
 		return
 	}
 	if err != nil {
 		s.SendNotice(err.Error())
-		if !reopenDetail {
-			RefreshMainInPlace(s, st)
-		}
+		refresh()
 		return
 	}
 	if usedSilver > 0 || allowFallback {
@@ -309,12 +363,7 @@ func performUpgrade(s SessionBridge, st *PanelState, slotIdx int, reopenDetail b
 		msg = fmt.Sprintf("%s武魂(%s)升级失败，%s，武魂回落至 %d 星", res.Slot.StarName, res.Slot.PartName, costDesc, res.NewLevel)
 	}
 	s.SendNotice(msg)
-
-	if reopenDetail {
-		openSlotDetailSubPage(s, st, slotIdx)
-		return
-	}
-	RefreshMainInPlace(s, st)
+	refresh()
 }
 
 func performUpgradeBatch(s SessionBridge, st *PanelState, slotIdx int, times int) {
@@ -467,7 +516,7 @@ func HandleUIForm(s SessionBridge, st *PanelState, pkt *protocol.Packet, subCmd,
 
 		switch menuAction {
 		case 1:
-			performUpgrade(s, st, slotIdx, false)
+			openSlotUpgradeSubPage(s, st, slotIdx)
 		case 2:
 			openSlotDetailSubPage(s, st, slotIdx)
 		case 3:
@@ -481,6 +530,10 @@ func HandleUIForm(s SessionBridge, st *PanelState, pkt *protocol.Packet, subCmd,
 	}
 
 	switch resourceID {
+	case ui.WuhunUpgradeBtnDo, ui.WuhunSoftLeft:
+		if st.SubView == SubViewSlotUpgrade {
+			performUpgrade(s, st, st.SelectedSlot, SubViewSlotUpgrade)
+		}
 	case ui.WuhunBtnSetInfo:
 		openExplanationSubPage(s, st, SubViewSetInfo)
 	case ui.WuhunBtnStarInfo:

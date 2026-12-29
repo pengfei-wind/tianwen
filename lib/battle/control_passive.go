@@ -77,8 +77,58 @@ func isRestingBuffs(buffs []ActiveBuff) bool {
 	return false
 }
 
+func isStunnedBuffs(buffs []ActiveBuff) bool {
+	for _, bf := range buffs {
+		if bf.BuffType == config.BuffTypeStun && bf.RemainingTurns > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func isSilencedBuffs(buffs []ActiveBuff) bool {
+	for _, bf := range buffs {
+		if bf.BuffType == config.BuffTypeSilence && bf.RemainingTurns > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func isPhysSealedBuffs(buffs []ActiveBuff) bool {
+	for _, bf := range buffs {
+		if bf.BuffType == config.BuffTypePhysSeal && bf.RemainingTurns > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// isSkillSealedByBuffs 检查技能是否被封法或封物状态阻止施放（忽略封印与祭宝特技不受限制）
+func isSkillSealedByBuffs(buffs []ActiveBuff, logic *config.SkillLogic) (bool, string) {
+	if logic == nil || logic.ShouldFallbackToNormalAttack() || logic.IgnoreSeal || isSpecialStuntSkill(logic) {
+		return false, ""
+	}
+	if isSilencedBuffs(buffs) {
+		return true, "当前处于封法状态，无法使用法术，改用普通攻击。"
+	}
+	if isPhysSealedBuffs(buffs) && logic.Formula.EffectType == config.EffectTypePhysicalDamage {
+		return true, "当前处于物理封印状态，无法使用物理技能，改用普通攻击。"
+	}
+	return false, ""
+}
+
+func hasShadowStepBuff(buffs []ActiveBuff) bool {
+	for _, bf := range buffs {
+		if bf.BuffType == config.BuffTypeShadowStep && (bf.RemainingTurns > 0 || bf.IsPermanent) {
+			return true
+		}
+	}
+	return false
+}
+
 func isIncapacitatedBuffs(buffs []ActiveBuff) bool {
-	return isFrozenBuffs(buffs) || isSleepingBuffs(buffs) || isRestingBuffs(buffs)
+	return isFrozenBuffs(buffs) || isSleepingBuffs(buffs) || isRestingBuffs(buffs) || isStunnedBuffs(buffs)
 }
 
 func incapacitatedActionName(buffs []ActiveBuff) string {
@@ -88,10 +138,146 @@ func incapacitatedActionName(buffs []ActiveBuff) string {
 	if isSleepingBuffs(buffs) {
 		return "昏睡"
 	}
+	if isStunnedBuffs(buffs) {
+		return "昏迷"
+	}
 	if isRestingBuffs(buffs) {
 		return "休息"
 	}
 	return "无法行动"
+}
+
+// applyShadowStepBuff 按残影诀配置与指定等级挂载或刷新残影诀状态
+func applyShadowStepBuff(unitID int32, buffs *[]ActiveBuff, skillLevel int16) BattleEffect {
+	if skillLevel < 1 {
+		skillLevel = 1
+	}
+	logic := config.GetSkillLogic("残影诀")
+	var ab ActiveBuff
+	if logic != nil && logic.Buff != nil {
+		ab = buildActiveBuffFromSkill(logic, "残影诀", skillLevel)
+	} else {
+		ab = ActiveBuff{
+			Name:           "残影诀状态",
+			RemainingTurns: 99,
+			DisplayText:    "影",
+			SkillLevel:     int32(skillLevel),
+		}
+	}
+	ab.BuffType = config.BuffTypeShadowStep
+	ab.IsPermanent = false
+	ab.Undispellable = true
+	ab.SkipNextTick = false
+	ab.DisplayVisual = 10
+	if ab.DisplayText == "" {
+		ab.DisplayText = "影"
+	}
+	return applyTimedBuffWithVisual(unitID, buffs, ab, ab.DisplayText)
+}
+
+// consumeShadowStepBuff 移除残影诀状态并在无同图标残留时返回清除表现效果
+func consumeShadowStepBuff(unitID int32, buffs *[]ActiveBuff) (BattleEffect, bool) {
+	if buffs == nil || len(*buffs) == 0 {
+		return BattleEffect{}, false
+	}
+	var removed []ActiveBuff
+	kept := make([]ActiveBuff, 0, len(*buffs))
+	for _, bf := range *buffs {
+		if bf.BuffType == config.BuffTypeShadowStep {
+			removed = append(removed, bf)
+			continue
+		}
+		kept = append(kept, bf)
+	}
+	if len(removed) == 0 {
+		return BattleEffect{}, false
+	}
+	*buffs = kept
+	if clears := clearExpiredVisuals(unitID, removed, kept); len(clears) > 0 {
+		return clears[0], true
+	}
+	return BattleEffect{}, false
+}
+
+// applyStartOfBattleShadowHeart 在开战时为已学会残影心法的存活角色自动挂载 1 级残影诀
+func applyStartOfBattleShadowHeart(unitID int32, hp int32, p *player.Player, buffs *[]ActiveBuff) []BattleEffect {
+	if hp <= 0 || p == nil || buffs == nil || p.Skills.Skills == nil {
+		return nil
+	}
+	learned := false
+	for _, sk := range p.Skills.Skills {
+		if sk != nil && sk.Name == "残影心法" && sk.Level > 0 {
+			learned = true
+			break
+		}
+	}
+	if !learned {
+		return nil
+	}
+	eff := applyShadowStepBuff(unitID, buffs, 1)
+	eff.Trailing = 0
+	return []BattleEffect{eff}
+}
+
+// applyPostHitStunAndSilence 在暗影突袭等技能命中存活目标后施加昏迷与封法状态
+func applyPostHitStunAndSilence(logic *config.SkillLogic, targetID int32, targetHP int32, targetBuffs *[]ActiveBuff, targetAlreadyActed bool) []BattleEffect {
+	if logic == nil || targetHP <= 0 || targetBuffs == nil {
+		return nil
+	}
+	var effects []BattleEffect
+	if logic.PostHitStunTurns > 0 {
+		ab := ActiveBuff{
+			SkillID:        logic.ClientID,
+			Name:           logic.Name + "昏迷",
+			BuffType:       config.BuffTypeStun,
+			RemainingTurns: logic.PostHitStunTurns,
+			SkipNextTick:   targetAlreadyActed,
+			DisplayText:    "昏迷",
+			DisplayVisual:  42,
+			SkillLevel:     1,
+		}
+		effects = append(effects, applyTimedBuffWithVisual(targetID, targetBuffs, ab, ab.DisplayText))
+	}
+	if logic.PostHitSilenceTurns > 0 {
+		ab := ActiveBuff{
+			SkillID:        logic.ClientID,
+			Name:           logic.Name + "封法",
+			BuffType:       config.BuffTypeSilence,
+			RemainingTurns: logic.PostHitSilenceTurns,
+			SkipNextTick:   targetAlreadyActed,
+			DisplayText:    "封法",
+			DisplayVisual:  20,
+			SkillLevel:     1,
+		}
+		effects = append(effects, applyTimedBuffWithVisual(targetID, targetBuffs, ab, ab.DisplayText))
+	}
+	return effects
+}
+
+// applyPostHitPhysSeal 在天雷斩等技能命中存活目标后按几率与诅咒抗性施加物理技能封印
+func applyPostHitPhysSeal(logic *config.SkillLogic, skillLevel int16, targetID int32, targetHP int32, targetCurseResist int16, targetBuffs *[]ActiveBuff, targetAlreadyActed bool) []BattleEffect {
+	if logic == nil || logic.PostHitPhysSealTurns <= 0 || targetHP <= 0 || targetBuffs == nil {
+		return nil
+	}
+	lvl := int32(skillLevel)
+	if lvl < 1 {
+		lvl = 1
+	}
+	baseChance := logic.PostHitPhysSealBaseChance + logic.PostHitPhysSealChanceGrowth*float64(lvl-1)
+	if !rollSleepByCurseResist(baseChance, targetCurseResist) {
+		return []BattleEffect{textBattleEffect(targetID, "抵抗")}
+	}
+	ab := ActiveBuff{
+		SkillID:        logic.ClientID,
+		Name:           logic.Name + "封物",
+		BuffType:       config.BuffTypePhysSeal,
+		RemainingTurns: logic.PostHitPhysSealTurns,
+		SkipNextTick:   targetAlreadyActed,
+		DisplayText:    "封物",
+		DisplayVisual:  20,
+		SkillLevel:     lvl,
+	}
+	return []BattleEffect{applyTimedBuffWithVisual(targetID, targetBuffs, ab, ab.DisplayText)}
 }
 
 func resolveSleepBaseChance(logic *config.SkillLogic, skillLevel int16) float64 {
@@ -367,6 +553,137 @@ func resolveEffectiveCounterSpec(p *player.Player, skills map[int32]*player.Lear
 }
 
 // resolveCounterAttackVisuals 返回反击动作编码与特效，未单独配置时复用普攻
+type parryCounterSpec struct {
+	Rate         float64
+	AtkRate      float64
+	FlatBonus    int32
+	Element      string
+	SkillName    string
+	SkillLevel   int16
+	TargetEffect int32
+}
+
+func resolveParryCounterParams(effects []config.BuffEffectStat, lvl int32, name, elem string, customVisual int32) parryCounterSpec {
+	if lvl < 1 {
+		lvl = 1
+	}
+	var rate, atkRate float64
+	var flatBonus int32
+	hasRate, hasAtkRate, hasFlat := false, false, false
+	for _, eff := range effects {
+		switch eff.EffectKey {
+		case "招架率":
+			rate = eff.Calc(lvl)
+			hasRate = true
+		case "招架系数", "反击系数":
+			atkRate = eff.Calc(lvl)
+			hasAtkRate = true
+		case "招架提成", "反击提成":
+			flatBonus = int32(math.Round(eff.Calc(lvl)))
+			hasFlat = true
+		}
+	}
+	if !hasRate {
+		rate = 0.036 * float64(lvl)
+	}
+	if rate < 0 {
+		rate = 0
+	} else if rate > 1 {
+		rate = 1
+	}
+	if !hasAtkRate {
+		atkRate = 0.30
+	}
+	if !hasFlat {
+		flatBonus = 30 * lvl
+	}
+	if name == "" {
+		name = "心剑回锋"
+	}
+	if elem == "" {
+		elem = "雷"
+	}
+	targetEffect := customVisual
+	if targetEffect <= 0 {
+		targetEffect = config.VisualLightning
+	}
+	return parryCounterSpec{
+		Rate:         rate,
+		AtkRate:      atkRate,
+		FlatBonus:    flatBonus,
+		Element:      elem,
+		SkillName:    name,
+		SkillLevel:   int16(lvl),
+		TargetEffect: targetEffect,
+	}
+}
+
+// resolveEffectiveParryCounterSpec 优先读取激活中的招架反击状态，其次查找已学被动招架技能（如心剑回锋）
+func resolveEffectiveParryCounterSpec(p *player.Player, skills map[int32]*player.LearnedSkill, buffs []ActiveBuff) (parryCounterSpec, bool) {
+	for _, bf := range buffs {
+		if bf.BuffType != config.BuffTypeParryCounter {
+			continue
+		}
+		if bf.RemainingTurns <= 0 && !bf.IsPermanent {
+			continue
+		}
+		name := "心剑回锋"
+		elem := bf.Element
+		var customVis int32
+		if bf.SkillID > 0 {
+			if logic := config.GetSkillLogicByID(bf.SkillID); logic != nil {
+				name = logic.Name
+				if elem == "" {
+					elem = logic.Element
+				}
+				customVis = logic.Visuals.TargetEffect
+			}
+		} else if logic := config.GetSkillLogic(name); logic != nil {
+			if elem == "" {
+				elem = logic.Element
+			}
+			customVis = logic.Visuals.TargetEffect
+		}
+		return resolveParryCounterParams(bf.Effects, bf.SkillLevel, name, elem, customVis), true
+	}
+	if skills == nil && p != nil {
+		skills = p.Skills.Skills
+	}
+	for _, sk := range skills {
+		if sk == nil || sk.Level <= 0 {
+			continue
+		}
+		logic := config.GetSkillLogic(sk.Name)
+		if logic == nil && sk.SkillID > 0 {
+			logic = config.GetSkillLogicByID(sk.SkillID)
+		}
+		if logic == nil || !logic.IsPassive || logic.Buff == nil || logic.Buff.BuffType != config.BuffTypeParryCounter {
+			continue
+		}
+		name := logic.Name
+		if name == "" {
+			name = sk.Name
+		}
+		return resolveParryCounterParams(logic.Buff.Effects, int32(sk.Level), name, logic.Element, logic.Visuals.TargetEffect), true
+	}
+	return parryCounterSpec{}, false
+}
+
+// tryRollParry 在单位存活且未受控时判定是否触发招架免伤与雷系法术还击
+func tryRollParry(p *player.Player, skills map[int32]*player.LearnedSkill, buffs []ActiveBuff, hp int32) (parryCounterSpec, bool) {
+	if hp <= 0 || isIncapacitatedBuffs(buffs) {
+		return parryCounterSpec{}, false
+	}
+	spec, ok := resolveEffectiveParryCounterSpec(p, skills, buffs)
+	if !ok || spec.Rate <= 0 {
+		return parryCounterSpec{}, false
+	}
+	if battleRandFloat() < spec.Rate {
+		return spec, true
+	}
+	return parryCounterSpec{}, false
+}
+
 func resolveCounterAttackVisuals(p *player.Player, customTargetEffect int32) (actionType, attackerEffect, targetEffect int32) {
 	var sectCode, weaponClass int8
 	if p != nil {

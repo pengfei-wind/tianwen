@@ -306,6 +306,10 @@ func (s *GameSession) broadcastPlayerAppearance(extraClearClasses ...int8) {
 	socialEnv.BroadcastPlayerAppearance(s, extraClearClasses...)
 }
 
+func (s *GameSession) broadcastPlayerAppearanceWithFullReset(forceFullArmor bool, extraClearClasses ...int8) {
+	socialEnv.BroadcastPlayerAppearanceWithFullReset(s, forceFullArmor, extraClearClasses...)
+}
+
 func (s *GameSession) broadcastSceneMovementWithSnapshot(mapID, charID int32, oldX, oldY, x, y int16, selfSnap scenePlayerSnapshot, hasSelf bool) {
 	socialEnv.BroadcastSceneMovementWithSnapshot(s, mapID, charID, oldX, oldY, x, y, selfSnap, hasSelf)
 }

@@ -176,6 +176,17 @@ func SlotCellSpec(slotIdx int, level int16) string {
 	return fmt.Sprintf("#%d@%d@0@%d", SlotDefs[slotIdx].ClientProtoID, GlowCode(level), slotIdx)
 }
 
+// UpgradeIconCellSpec 生成武魂升星页槽位图标渲染串（tag 设为 25 避免误弹主界面菜单）
+func UpgradeIconCellSpec(slotIdx int, level int16) string {
+	if slotIdx < 0 || slotIdx >= SlotCount {
+		return ""
+	}
+	if level < 39 {
+		return fmt.Sprintf("%%5731616@%d@25@%d", slotIdx, slotIdx)
+	}
+	return fmt.Sprintf("#%d@%d@25@%d", SlotDefs[slotIdx].ClientProtoID, GlowCode(level), slotIdx)
+}
+
 func scaleStatPercentInt32(val int32, rate float64) int32 {
 	if val <= 0 || rate <= 0 {
 		return 0
@@ -269,7 +280,7 @@ func ApplySetBonus(stats *StatVector, setTier int16) {
 	stats.MagDef += scaleStatPercentInt32(stats.MagDef, rate)
 }
 
-// UpgradeCostSilver 返回武魂升到下一级的银两消耗（1级起 1000，每级乘 1.08）
+// UpgradeCostSilver 返回武魂升到下一级的银两消耗（按原版视频 76-79 星采样分段线性计算）
 func UpgradeCostSilver(curLevel int16) int64 {
 	if curLevel < 0 {
 		curLevel = 0
@@ -277,20 +288,36 @@ func UpgradeCostSilver(curLevel int16) int64 {
 	if curLevel > MaxLevel {
 		curLevel = MaxLevel
 	}
-	val := float64(BaseCostSilver) * math.Pow(CostGrowth, float64(curLevel))
-	const safeMax = float64(math.MaxInt64 / 2)
-	if math.IsNaN(val) || math.IsInf(val, 0) || val >= safeMax {
-		return math.MaxInt64 / 2
+	cur := int64(curLevel)
+	switch {
+	case cur < 10:
+		return 10000 + cur*2000
+	case cur < 20:
+		return 30000 + (cur-10)*5000
+	case cur < 30:
+		return 80000 + (cur-20)*12000
+	case cur < 40:
+		return 200000 + (cur-30)*30000
+	case cur < 50:
+		return 500000 + (cur-40)*70000
+	case cur < 60:
+		return 1200000 + (cur-50)*130000
+	case cur < 70:
+		return 2500000 + (cur-60)*184800
+	default:
+		return 4348000 + (cur-70)*222000
 	}
-	return int64(math.Round(val))
 }
 
-// UpgradeSuccessRate 返回武魂升级成功率（0-40 级 100%，之后每级降 1%）
+// UpgradeSuccessRate 返回武魂升级成功率（0-20 星每星降 1%，20 星起每 2 星降 1%，最低 1%）
 func UpgradeSuccessRate(curLevel int16) int {
-	if curLevel <= SafeSuccessMaxLevel {
+	if curLevel <= 0 {
 		return 100
 	}
-	rate := 100 - int(curLevel-SafeSuccessMaxLevel)
+	if curLevel <= 20 {
+		return 100 - int(curLevel)
+	}
+	rate := 90 - int(curLevel/2)
 	if rate < 1 {
 		return 1
 	}

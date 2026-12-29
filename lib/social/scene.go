@@ -639,6 +639,30 @@ func newPlayerArmorAppearancePacket(charID int32, visual player.PlayerArmorAppea
 	if wingEquipped {
 		posture = 2
 	}
+	if visual.IncludeFullLayers {
+		return protocol.NewPacket(protocol.OpAppearance).
+			AddByte(1).
+			AddInt(charID).
+			AddByte(0).
+			AddByte(8).
+			AddByte(int8(player.EquipSlotHelmet)).
+			AddInt(visual.HelmetID).
+			AddByte(int8(player.EquipSlotShoulder)).
+			AddInt(visual.ShoulderID).
+			AddByte(int8(player.EquipSlotArmor)).
+			AddInt(visual.ArmorID).
+			AddByte(int8(player.EquipSlotBelt)).
+			AddInt(visual.BeltID).
+			AddByte(int8(player.EquipSlotPants)).
+			AddInt(visual.PantsID).
+			AddByte(int8(player.EquipSlotCloak)).
+			AddInt(visual.CloakID).
+			AddByte(int8(player.EquipSlotGloves)).
+			AddInt(visual.GlovesID).
+			AddByte(int8(player.EquipSlotShoes)).
+			AddInt(visual.ShoesID).
+			AddByte(posture)
+	}
 	return protocol.NewPacket(protocol.OpAppearance).
 		AddByte(1).
 		AddInt(charID).
@@ -905,6 +929,11 @@ func (e *Env[S]) syncSceneRealmBadge(s S) {
 
 // broadcastPlayerAppearance 向同图其他玩家广播羽翼、防具与武器外观变更
 func (e *Env[S]) broadcastPlayerAppearance(s S, extraClearClasses ...int8) {
+	e.broadcastPlayerAppearanceWithFullReset(s, false, extraClearClasses...)
+}
+
+// broadcastPlayerAppearanceWithFullReset 向同图其他玩家广播外观变更；forceFullArmor 为 true 时强制下发八部位重置
+func (e *Env[S]) broadcastPlayerAppearanceWithFullReset(s S, forceFullArmor bool, extraClearClasses ...int8) {
 	if !s.IsInWorld() || s.Player() == nil {
 		return
 	}
@@ -913,10 +942,14 @@ func (e *Env[S]) broadcastPlayerAppearance(s S, extraClearClasses ...int8) {
 		return
 	}
 	e.Scene.RegisterOrUpdate(s, snap)
+	broadcastVisual := snap.ArmorVisual
+	if forceFullArmor {
+		broadcastVisual.IncludeFullLayers = true
+	}
 	for _, peer := range e.Scene.ListOtherSessions(snap.MapID, snap.CharID) {
 		if !peer.IsClosed() {
 			_ = peer.SendPacket(newPlayerWingAppearancePacket(snap.CharID, snap.WingEquipped, snap.WingMainID, snap.WingMirrorID, snap.WingAccentID))
-			_ = peer.SendPacket(newPlayerArmorAppearancePacket(snap.CharID, snap.ArmorVisual, snap.WingEquipped))
+			_ = peer.SendPacket(newPlayerArmorAppearancePacket(snap.CharID, broadcastVisual, snap.WingEquipped))
 			for _, pkt := range buildPlayerWeaponAppearancePackets(snap.CharID, snap.SpriteID, snap.WeaponClass, snap.WeaponImageID, snap.WeaponEffectID, snap.WingEquipped, extraClearClasses...) {
 				_ = peer.SendPacket(pkt)
 			}

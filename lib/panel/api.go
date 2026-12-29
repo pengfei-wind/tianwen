@@ -114,7 +114,11 @@ func (e *Env[S]) HandleFormClose(s S, resourceID int32) (handled bool, clearSilv
 }
 
 func (e *Env[S]) HandleAdvancedUIForm(s S, subCmd, resourceID int32) {
-	e.handleAdvancedUIForm(s, subCmd, resourceID)
+	e.handleAdvancedUIForm(s, nil, subCmd, resourceID, 0)
+}
+
+func (e *Env[S]) HandleAdvancedUIFormPacket(s S, pkt *protocol.Packet, subCmd, resourceID, extra int32) {
+	e.handleAdvancedUIForm(s, pkt, subCmd, resourceID, extra)
 }
 
 func (e *Env[S]) RefreshAdvancedPanelInPlace(s S) {

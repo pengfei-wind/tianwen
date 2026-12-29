@@ -123,6 +123,7 @@ type battleSkillAvailContext struct {
 	FabaoUsedCounts   map[int32]int32
 	OwnPet            *battlePetCombatant
 	HasLivingEnemyPet bool
+	Buffs             []ActiveBuff
 }
 
 func normalizedBattleSectCode(p *player.Player) int {
@@ -153,12 +154,18 @@ func lookupPlayerSkillForBattlePacket(p *player.Player) func(clientID int32, nam
 	}
 }
 
-func isBattleSkillTemporarilyUnavailable(logic *config.SkillLogic, skillName string, ctx battleSkillAvailContext) bool {
+func isBattleSkillTemporarilyUnavailable(logic *config.SkillLogic, skillName string, skillLevel int16, ctx battleSkillAvailContext) bool {
 	if logic == nil || logic.ShouldFallbackToNormalAttack() || logic.IsPassive {
 		return false
 	}
 	if getSkillCooldownRemaining(ctx.Cooldowns, logic.ClientID) > 0 {
 		return false
+	}
+	if blocked, _ := isSkillSealedByBuffs(ctx.Buffs, logic); blocked {
+		return true
+	}
+	if logic.RequiresShadowStep && !hasShadowStepBuff(ctx.Buffs) {
+		return true
 	}
 	if logic.TargetOwnPet && (ctx.OwnPet == nil || ctx.OwnPet.HP <= 0) {
 		return true
@@ -174,7 +181,7 @@ func isBattleSkillTemporarilyUnavailable(logic *config.SkillLogic, skillName str
 	}
 	if logic.CostMaxHPRate > 0 {
 		costHP := logic.CalcHPCost(ctx.MaxHP)
-		if costHP > 0 && ctx.HP <= costHP {
+		if !logic.AllowLowHPCast && costHP > 0 && ctx.HP <= costHP {
 			return true
 		}
 		if logic.CostMP == 0 {
@@ -184,8 +191,8 @@ func isBattleSkillTemporarilyUnavailable(logic *config.SkillLogic, skillName str
 	costMP := defaultBattleSkillMPCost
 	if skill.IsToggleable(skillName) && logic.CostMP == 0 {
 		costMP = 0
-	} else if logic.CostMP > 0 {
-		costMP = logic.CostMP
+	} else if effCost := logic.EffectiveCostMP(int32(skillLevel)); effCost > 0 {
+		costMP = effCost
 	}
 	return costMP > 0 && ctx.MP < costMP
 }
@@ -196,6 +203,9 @@ func isPetSkillTempUnavailable(logic *config.SkillLogic, pet *battlePetCombatant
 	}
 	if getSkillCooldownRemaining(pet.Cooldowns, logic.ClientID) > 0 {
 		return false
+	}
+	if blocked, _ := isSkillSealedByBuffs(pet.Buffs, logic); blocked {
+		return true
 	}
 	return logic.CostMP > 0 && pet.MP < logic.CostMP
 }
@@ -229,7 +239,7 @@ func buildBattleSkillAvailabilityPackets(state *battleSkillAvailState, ctx battl
 		if logic == nil {
 			logic = config.GetSkillLogic(rec.Name)
 		}
-		disabled := isBattleSkillTemporarilyUnavailable(logic, rec.Name, ctx)
+		disabled := isBattleSkillTemporarilyUnavailable(logic, rec.Name, rec.Level, ctx)
 		rec.Disabled = disabled
 		if disabled {
 			newPlayerDisabled[rec.ClientID] = true

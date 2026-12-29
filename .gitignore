@@ -19,6 +19,8 @@ test/
 *_test.go
 *.test
 *.out
+tools
+
 
 # Build outputs & binaries
 build/

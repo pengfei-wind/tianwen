@@ -7,12 +7,19 @@ import (
 )
 
 var descriptionTable = map[string]string{
-	"御剑诀":  "御使飞剑直击敌方单个目标，造成凌厉物理剑伤。",
-	"万剑归宗": "召唤万千飞剑齐落，对敌方多个目标造成群体剑气伤害。",
+	"剑气通天": "消耗全部怒气，治疗友方单体生命，并附加每回合回复生命的治疗效果，持续5回合。",
+	"心剑回锋": "招架对方攻击时还击，造成雷系法术伤害。",
+	"五岳剑阵": "坚如五岳的剑阵，令己方全员攻击、防御值提高，并降低受到的物理暴击伤害。每人同一时间只能施放一种剑阵，且同类剑阵效果不能叠加。",
+	"剑气纵横": "纵横无尽的剑气，令己方全员攻击与物理伤害提高，持续4回合。多个剑气纵横效果不叠加。",
+	"飞云剑阵": "仙风云体的剑阵，令己方全员速度与物理暴击几率提高。每人同一时间只能施放一种剑阵，且同类剑阵效果不能叠加。",
+	"五雷轰法": "蜀山最强守护飞剑，消耗全部怒气，令己方全体受到的所有伤害减少，持续4回合。",
+	"御剑飞天": "平时使用，可瞬间返回自己的门派。",
+	"万剑归宗": "召唤万千飞剑齐落，对敌方至多3个目标造成群体物理剑伤。",
+	"静心咒":  "运转清心咒诀，为己方单个目标回复生命。",
+	"天雷斩":  "引动九天玄雷劈击敌方单体造成雷系法术伤害，并有几率封印目标物理技能2回合。",
+	"夺魂斩":  "蜀山斩妖剑法，单体2连击并导致目标在3回合内持续掉血，冷却4回合，此技能不受物理与法术技能封印影响。",
 	"神剑闪华": "御使飞剑化作剑芒倾泻而下，对敌方至多5个目标造成群体物理剑伤。",
-	"剑气纵横": "催动护身剑气激荡而出，重创近身之敌。",
-	"飞云剑阵": "开启后自动运转飞云剑阵，持续守护己方全员。",
-	"五岳剑阵": "布下五岳剑阵护佑己方全员，强化团队作战能力。",
+	"剑宗专精": "蜀山独有的派系技能，以剑驭气，自身物攻不变，能将自身的一定比例的物理攻击转化为法术攻击。",
 	"无双突":  "疾驰突刺敌方单体目标，造成高额物理穿刺伤害。",
 	"东风破":  "凝聚劲风直击敌方单体造成物理伤害，并降低目标物理防御持续三回合。",
 	"无懈可击": "运转护体罡气大幅降低自身受到的所有伤害，期间自身攻击力有所降低。",
@@ -22,7 +29,18 @@ var descriptionTable = map[string]string{
 	"横扫千军": "消耗自身气血连续冲刺攻击敌方单体四次，施放后自身需休息一回合。",
 	"回马枪":  "被动常驻枪法，攻击敌方时有一定几率追加一次回马枪伤害，不占用战斗出手。",
 	"威震四方": "震荡真气横扫敌方至多5个目标，威慑四方。",
-	"丧魂斩":  "隐匿身形暴起一斩，对敌方单体造成凌厉物理重击。",
+	"丧魂斩":  "攻击敌方至多5个目标，造成75%物理伤害并附带额外伤害。",
+	"毒牙斩":  "攻击敌方单体，提高伤害并使对方中毒，中毒效果最高可叠加3层，持续5回合。",
+	"无影催命": "攻击敌方单体的暗杀刀法，提高伤害，需要残影诀状态。",
+	"残影诀":  "影舞门暗杀身法，使用后遁入暗影并提高速度，残影诀状态下可使用各种后续技能。",
+	"移行换影": "平时使用，可瞬间返回自己的门派。",
+	"残影心法": "影舞门暗杀心法，学习后可在进入战斗时自动使用1级残影诀。",
+	"疾影索魂": "攻击敌方一排的暗杀刀法，造成110%普通攻击+额外伤害。需要残影诀状态，技能使用后休息一回合。",
+	"血影狂刀": "连续攻击单体6次的暗杀刀法，需要残影诀状态，使用后休息一回合，并脱离残影诀状态。",
+	"天目":   "开启后仅对自身生效，提高必杀攻击值，提升物理暴击几率。",
+	"空冥":   "开启后仅对自身生效，提高自身法术防御力。",
+	"暗影突袭": "攻击敌方单体的暗杀刀法，令目标昏迷1回合且2回合内无法使用法术（不包含装备特技），使用后脱离残影诀状态。",
+	"绝影身法": "消耗全部怒气，降低自身受到的所有法术伤害，持续4回合。",
 	"百步穿杨": "百步之外张弓连射敌方单体，箭矢精准致命。",
 	"双龙之箭": "连发双矢直取敌方单体，两段独立计算暴击，防御与护卫仅能格挡第一箭。",
 	"神龙摆尾": "被动常驻身法，受敌方攻击后有一定几率以弓箭反击攻击者，不占用战斗出手。",
@@ -32,10 +50,13 @@ var descriptionTable = map[string]string{
 	"乘风破浪": "借风势催动箭雨破浪而出，攻击敌方多个目标。",
 	"流星赶月": "连射星矢打击敌方至多5个目标，并降低目标速度3回合。",
 	"漫天星雨": "万箭化作星雨倾泻而下，同时打击敌方至多5个目标。",
-	"三昧真火": "凝聚三昧真火灼烧敌方单体，造成炽烈法术伤害。",
-	"天火燎原": "唤动天火焚烧敌阵全体，造成范围法术灼伤。",
-	"九天神雷": "引九霄神雷劈落，对敌方至多5个目标造成雷系法伤。",
-	"雷霆万钧": "汇聚雷霆万钧之力轰击敌方单体，爆发极高雷系法伤。",
+	"三昧真火": "攻击敌方单个目标，造成120%的法术攻击+额外伤害。",
+	"天火燎原": "攻击敌方九个目标，对每个目标造成50%的法术攻击+额外伤害。",
+	"唤雷咒":  "使自身雷系法术伤害提升，无法被驱散，持续4回合，冷却5回合。",
+	"火海刀山": "攻击敌方单个目标，造成110%的法术攻击+额外伤害。",
+	"离火攻心": "攻击敌方多个目标，对每个目标造成90%的法术攻击+额外伤害。",
+	"九天神雷": "攻击敌方五个目标，对每个目标造成90%的法术攻击+额外伤害。",
+	"雷霆万钧": "攻击敌方单个目标，造成120%的法术攻击+额外伤害。",
 	"飞仙护体": "开启后全队获得仙灵护体，兼顾减伤与每回合气血恢复。",
 	"雷神护体": "开启后全队受雷神庇佑，显著提升法术攻击与法术暴击。",
 	"海纳百川": "消耗法力恢复自身全部气血，并在随后3回合内每回合自动恢复四分之一气血，自身物防与法防减半持续5回合，期间无法清除且5回合内无法再次施放。",
@@ -120,6 +141,122 @@ func Description(name string, tab int, logic *config.SkillLogic, canToggle bool)
 		return "日常采集与制作技艺，提升生活产出与专精等级。"
 	default:
 		return "本门传承秘技，随技能等级提升逐步增强实战威力。"
+	}
+}
+
+func chineseTargetCountWord(n int) string {
+	switch n {
+	case 1:
+		return "单"
+	case 2:
+		return "两"
+	case 3:
+		return "三"
+	case 4:
+		return "四"
+	case 5:
+		return "五"
+	case 6:
+		return "六"
+	case 7:
+		return "七"
+	case 8:
+		return "八"
+	case 9:
+		return "九"
+	case 10:
+		return "十"
+	default:
+		return fmt.Sprintf("%d", n)
+	}
+}
+
+func skillFormulaExtraDamage(logic *config.SkillLogic, fallbackBase, fallbackScale int32, lvl int32) int32 {
+	if logic != nil {
+		return logic.Formula.BaseAmount + logic.Formula.LevelScaling*(lvl-1)
+	}
+	return fallbackBase + fallbackScale*(lvl-1)
+}
+
+func skillFormulaRatePercent(logic *config.SkillLogic, fallback int) int {
+	if logic != nil && logic.Formula.AttackRate > 0 {
+		return int(logic.Formula.AttackRate*100 + 0.5)
+	}
+	return fallback
+}
+
+// DescriptionAtLevel 返回技能在指定等级下的动态效果描述
+func DescriptionAtLevel(name string, tab int, level int16, logic *config.SkillLogic, canToggle bool) string {
+	lvl := int32(level)
+	if lvl < 1 {
+		lvl = 1
+	}
+	switch name {
+	case "离火攻心":
+		targets := 2
+		if logic != nil && logic.TargetCountFunc != nil {
+			targets = logic.TargetCountFunc(lvl)
+		} else if lvl >= 6 {
+			targets = 3
+		}
+		ratePct := skillFormulaRatePercent(logic, 90)
+		extra := skillFormulaExtraDamage(logic, 48, 48, lvl)
+		return fmt.Sprintf("攻击敌方%s个目标，对每个目标造成%d%%的法术攻击+额外%d点伤害。", chineseTargetCountWord(targets), ratePct, extra)
+	case "唤雷咒":
+		pct := 40 + int(lvl)
+		dur := 4
+		cd := 5
+		if logic != nil {
+			if logic.Buff != nil {
+				for _, eff := range logic.Buff.Effects {
+					if eff.EffectKey == "雷伤" {
+						pct = int(eff.Calc(lvl)*100 + 0.5)
+						break
+					}
+				}
+				if logic.Buff.Duration > 0 {
+					dur = logic.Buff.Duration
+				}
+			}
+			if logic.CooldownTurns > 0 {
+				cd = logic.CooldownTurns
+			}
+		}
+		return fmt.Sprintf("使自身雷系法术伤害提升%d%%，无法被驱散，持续%d回合，冷却%d回合。", pct, dur, cd)
+	case "九天神雷":
+		ratePct := skillFormulaRatePercent(logic, 90)
+		extra := skillFormulaExtraDamage(logic, 50, 50, lvl)
+		return fmt.Sprintf("攻击敌方五个目标，对每个目标造成%d%%的法术攻击+额外%d点伤害。", ratePct, extra)
+	case "雷霆万钧":
+		ratePct := skillFormulaRatePercent(logic, 120)
+		extra := skillFormulaExtraDamage(logic, 70, 70, lvl)
+		return fmt.Sprintf("攻击敌方单个目标，造成%d%%的法术攻击+额外%d点伤害。", ratePct, extra)
+	case "三昧真火":
+		ratePct := skillFormulaRatePercent(logic, 120)
+		extra := skillFormulaExtraDamage(logic, 60, 60, lvl)
+		return fmt.Sprintf("攻击敌方单个目标，造成%d%%的法术攻击+额外%d点伤害。", ratePct, extra)
+	case "天火燎原":
+		ratePct := skillFormulaRatePercent(logic, 50)
+		extra := skillFormulaExtraDamage(logic, 40, 40, lvl)
+		return fmt.Sprintf("攻击敌方九个目标，对每个目标造成%d%%的法术攻击+额外%d点伤害。", ratePct, extra)
+	case "火海刀山":
+		ratePct := skillFormulaRatePercent(logic, 110)
+		extra := skillFormulaExtraDamage(logic, 55, 55, lvl)
+		return fmt.Sprintf("攻击敌方单个目标，造成%d%%的法术攻击+额外%d点伤害。", ratePct, extra)
+	case "飞仙护体":
+		reducePct := 5.0 + 0.2*float64(lvl)
+		regen := 50 + 5*int(lvl)
+		return fmt.Sprintf("开启后己方全员受到伤害降低%.1f%%，每回合回复%d点生命。", reducePct, regen)
+	case "雷神护体":
+		magAtk := 50 + 2*int(lvl)
+		critPct := 10.0 + 0.2*float64(lvl)
+		return fmt.Sprintf("开启后己方全员法术攻击提升%d点，法术暴击几率提升%.1f%%。", magAtk, critPct)
+	case "疾影索魂":
+		ratePct := skillFormulaRatePercent(logic, 110)
+		extra := skillFormulaExtraDamage(logic, 45, 45, lvl)
+		return fmt.Sprintf("攻击敌方一排的暗杀刀法，造成%d%%普通攻击+%d点伤害。需要残影诀状态，技能使用后休息一回合。", ratePct, extra)
+	default:
+		return Description(name, tab, logic, canToggle)
 	}
 }
 

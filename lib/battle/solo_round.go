@@ -49,6 +49,8 @@ func (e *Env) executeEnemySkillInSoloBattle(s Session, enemy *BattleEnemyCombata
 	var effects []BattleEffect
 	playerTookMagicDamage := false
 	isMagicDamage := logic.Formula.EffectType == config.EffectTypeMagicalDamage
+	var parrySpec parryCounterSpec
+	playerParried := false
 	for _, hit := range plan.Hits {
 		tid := hit.TargetID
 		if tid == 0 {
@@ -89,6 +91,12 @@ func (e *Env) executeEnemySkillInSoloBattle(s Session, enemy *BattleEnemyCombata
 			continue
 		}
 
+		if spec, ok := tryRollParry(p, nil, b.playerBuffs, p.HP); ok {
+			playerParried = true
+			parrySpec = spec
+			effects = append(effects, textBattleEffect(b.playerUnitID, "招架"))
+			continue
+		}
 		guardedByPet := b.pet != nil && b.pet.HP > 0 && b.pet.guardTargetID == b.playerUnitID && !isIncapacitatedBuffs(b.pet.Buffs) && !isCharmedActionActive(b.pet.Buffs) &&
 			canGuardApplyToHit(isGroupAttack, hitTargets, b.pet.ID)
 		playerDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, playerDefending, guardedByPet, false)
@@ -134,6 +142,11 @@ func (e *Env) executeEnemySkillInSoloBattle(s Session, enemy *BattleEnemyCombata
 		logic.Name,
 		effects...,
 	)
+	if playerParried && p.HP > 0 && enemy.HP > 0 && !isIncapacitatedBuffs(b.playerBuffs) {
+		if e.emitSoloParryCounterLocked(s, enemy, parrySpec) {
+			return BattleOutcomeVictory
+		}
+	}
 	if playerTookMagicDamage && p.HP > 0 {
 		if healAmt, healName, healVis, triggered := tryTriggerMagicDamageHeal(p, nil, b.playerBuffs, &p.HP, p.TotalStats.MaxHP); triggered {
 			e.sendBattleActionWithEffects(s,
@@ -208,7 +221,9 @@ func (e *Env) runSoloEnemyActionLocked(s Session, enemy *BattleEnemyCombatant, p
 	if skillName := resolveEnemyActionSkillName(enemy, b.round); skillName != "" {
 		if enemyLogic := config.GetSkillLogic(skillName); enemyLogic != nil &&
 			enemyLogic.Scope == config.SkillScopeEnemy && enemyLogic.Formula.EffectType != 0 && len(enemyLogic.HitRates) <= 1 {
-			return e.executeEnemySkillInSoloBattle(s, enemy, enemyLogic, playerDefending)
+			if blocked, _ := isSkillSealedByBuffs(enemy.Buffs, enemyLogic); !blocked {
+				return e.executeEnemySkillInSoloBattle(s, enemy, enemyLogic, playerDefending)
+			}
 		}
 	}
 
@@ -254,8 +269,14 @@ func (e *Env) runSoloEnemyActionLocked(s Session, enemy *BattleEnemyCombatant, p
 	hit := config.ResolveDamageHit(enemyStats, buffedPlayer, config.NormalAttackSpec())
 	var effects []BattleEffect
 	actType, attEff := battleActionNormal, int32(0)
+	var parrySpec parryCounterSpec
+	playerParried := false
 	if hit.IsDodged {
 		effects = append(effects, textBattleEffect(b.playerUnitID, "闪避"))
+	} else if spec, ok := tryRollParry(p, nil, b.playerBuffs, p.HP); ok {
+		playerParried = true
+		parrySpec = spec
+		effects = append(effects, textBattleEffect(b.playerUnitID, "招架"))
 	} else {
 		guardedByPet := b.pet != nil && b.pet.HP > 0 && b.pet.guardTargetID == b.playerUnitID && !isIncapacitatedBuffs(b.pet.Buffs)
 		playerDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, playerDefending, guardedByPet, false)
@@ -283,7 +304,12 @@ func (e *Env) runSoloEnemyActionLocked(s Session, enemy *BattleEnemyCombatant, p
 		return BattleOutcomeDefeat
 	}
 
-	if !hit.IsDodged && p.HP > 0 && !isIncapacitatedBuffs(b.playerBuffs) {
+	if playerParried && p.HP > 0 && enemy.HP > 0 && !isIncapacitatedBuffs(b.playerBuffs) {
+		if e.emitSoloParryCounterLocked(s, enemy, parrySpec) {
+			return BattleOutcomeVictory
+		}
+	}
+	if !hit.IsDodged && !playerParried && p.HP > 0 && !isIncapacitatedBuffs(b.playerBuffs) {
 		if ok, cRate, atkRate, flatBonus, cName, cLvl, cVis := resolveEffectiveCounterSpec(p, nil, b.playerBuffs); ok && battleRandFloat() < cRate {
 			cHit := config.ResolveDamageHit(buffedPlayer, enemyStats, config.CounterAttackSpec(atkRate, flatBonus, int32(cLvl)))
 			var cEffects []BattleEffect
@@ -309,6 +335,36 @@ func (e *Env) runSoloEnemyActionLocked(s Session, enemy *BattleEnemyCombatant, p
 		}
 	}
 	return BattleOutcomeContinue
+}
+
+func (e *Env) emitSoloParryCounterLocked(s Session, enemy *BattleEnemyCombatant, spec parryCounterSpec) bool {
+	b := s.BattleState().Battle
+	p := s.Player()
+	if b == nil || p == nil || enemy == nil || enemy.HP <= 0 || p.HP <= 0 {
+		return b != nil && b.allEnemiesDead()
+	}
+	playerSnap := capturePlayerCombatantStats(p, b.playerUnitID)
+	caster := buildConfigBattleStats(playerSnap, b.playerBuffs, true)
+	applySkillElementBonusToCaster(&caster, playerSnap, spec.Element)
+	enemyStats := buildEnemyConfigBattleStats(*enemy, true)
+	cHit := config.ResolveDamageHit(caster, enemyStats, config.MagicCounterAttackSpec(spec.AtkRate, spec.FlatBonus, int32(spec.SkillLevel)))
+	var cEffects []BattleEffect
+	if cHit.IsDodged {
+		cEffects = append(cEffects, textBattleEffect(enemy.ID, "闪避"))
+	} else {
+		cEffects = append(cEffects, applyBattleDamageToHPWithBuffs(enemy.ID, &enemy.HP, cHit.Amount, &enemy.Buffs)...)
+	}
+	b.syncPrimaryEnemy()
+	e.sendBattleActionWithEffects(s,
+		b.playerUnitID,
+		battleActionSkill,
+		0,
+		enemy.ID,
+		spec.TargetEffect,
+		spec.SkillName,
+		cEffects...,
+	)
+	return b.allEnemiesDead()
 }
 
 func (e *Env) buildSoloRevivedPlayerCmdLocked(s Session) (BattleCommand, bool) {
@@ -404,6 +460,7 @@ func (e *Env) completeBattleRound(s Session, playerCmd BattleCommand, petCmd *Ba
 	b.roundActionCount = 0
 	b.roundSync.reset()
 	b.needTurnReopen = false
+	b.roundActedUnits = make(map[int32]bool)
 	b.playerGuardPet = false
 	b.playerDefending = false
 	if b.pet != nil {
@@ -568,6 +625,7 @@ func (e *Env) completeBattleRound(s Session, playerCmd BattleCommand, petCmd *Ba
 		entry := entries[nextIdx]
 		switch entry.kind {
 		case 0:
+			b.roundActedUnits[b.playerUnitID] = true
 			playerActed = true
 			if b.allEnemiesDead() {
 				var pLogic *config.SkillLogic
@@ -601,6 +659,9 @@ func (e *Env) completeBattleRound(s Session, playerCmd BattleCommand, petCmd *Ba
 				}
 			}
 		case 1:
+			if b.pet != nil {
+				b.roundActedUnits[b.pet.ID] = true
+			}
 			petActed = true
 			if b.allEnemiesDead() {
 				if petCmd != nil && !isIncapacitatedBuffs(b.pet.Buffs) && !isCharmedActionActive(b.pet.Buffs) {
@@ -636,6 +697,7 @@ func (e *Env) completeBattleRound(s Session, playerCmd BattleCommand, petCmd *Ba
 				}
 			}
 		case 2:
+			b.roundActedUnits[b.enemies[entry.enemyIdx].ID] = true
 			_ = e.runSoloEnemyActionLocked(s, &b.enemies[entry.enemyIdx], b.playerDefending)
 		}
 	}

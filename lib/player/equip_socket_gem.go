@@ -86,22 +86,20 @@ func resolveInlaidGemTemplateID(isWing bool, gem InlaidGem) int32 {
 			}
 		}
 		switch {
-		case strings.Contains(name, "速度石"):
+		case strings.Contains(name, "锆石") || strings.Contains(name, "速度石"):
 			return config.GemSpeedLevel5ID
-		case strings.Contains(name, "法攻石"):
+		case strings.Contains(name, "翡翠") || strings.Contains(name, "法攻石"):
 			return config.GemMagAtkLevel5ID
-		case strings.Contains(name, "攻击石"):
+		case strings.Contains(name, "钻石") || strings.Contains(name, "攻击石"):
 			return config.GemPhysAtkLevel5ID
-		case strings.Contains(name, "生命石"):
+		case strings.Contains(name, "琥珀") || strings.Contains(name, "生命石"):
 			return config.GemMaxHPLevel5ID
-		case strings.Contains(name, "物防石"):
+		case strings.Contains(name, "石英") || strings.Contains(name, "物防石"):
 			return config.GemPhysDefLevel5ID
-		case strings.Contains(name, "法防石"):
+		case strings.Contains(name, "黄玉") || strings.Contains(name, "法防石"):
 			return config.GemMagDefLevel5ID
-		case strings.Contains(name, "命中石"):
+		case strings.Contains(name, "珍珠") || strings.Contains(name, "命中石"):
 			return config.GemHitLevel5ID
-		case strings.Contains(name, "闪避石"):
-			return config.GemDodgeLevel5ID
 		}
 	}
 	switch {
@@ -119,8 +117,6 @@ func resolveInlaidGemTemplateID(isWing bool, gem InlaidGem) int32 {
 		return config.GemMagDefLevel5ID
 	case gem.Bonus.Hit > 0:
 		return config.GemHitLevel5ID
-	case gem.Bonus.Dodge > 0:
-		return config.GemDodgeLevel5ID
 	default:
 		return 0
 	}
@@ -133,6 +129,9 @@ func NormalizeItemLegacyGems(item *Item) {
 	}
 	if item.Type != ItemTypeEquip && item.Slot == EquipSlotNone {
 		item.TemplateID = config.NormalizeItemTemplateID(item.TemplateID)
+		if tpl, ok := config.GetGemTemplate(item.TemplateID); ok && tpl != nil {
+			item.Name = tpl.Name
+		}
 		return
 	}
 	if len(item.InlaidGems) == 0 {
@@ -144,9 +143,7 @@ func NormalizeItemLegacyGems(item *Item) {
 		g.GemID = resolveInlaidGemTemplateID(isWing, g)
 		if !isWing {
 			if tpl, ok := config.GetGemTemplate(g.GemID); ok && tpl != nil {
-				if g.Name == "" {
-					g.Name = tpl.Name
-				}
+				g.Name = tpl.Name
 				if g.Level <= 0 {
 					g.Level = tpl.Level
 				}

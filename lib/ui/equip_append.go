@@ -14,10 +14,15 @@ const (
 	EquipAppendEquipSlotTable int32 = 193006
 	EquipAppendFireSlotTable  int32 = 193007
 	EquipAppendBagTable       int32 = 193008
+	EquipAppendPreviewTable   int32 = 193009
 
-	EquipAppendStatusLabel int32 = 193031
-	EquipAppendCostLabel   int32 = 193032
-	EquipAppendSilverLabel int32 = 193033
+	EquipAppendStatusLabel       int32 = 193031
+	EquipAppendCostLabel         int32 = 193032
+	EquipAppendSilverLabel       int32 = 193033
+	EquipAppendPromptLabel       int32 = 193034
+	EquipAppendMatTitleLabel     int32 = 193035
+	EquipAppendExtraCostLabel    int32 = 193036
+	EquipAppendPreviewTitleLabel int32 = 193037
 
 	EquipAppendBtnDo      int32 = 193051
 	EquipAppendBtnInspect int32 = 193052
@@ -26,9 +31,15 @@ const (
 	EquipAppendSoftLeft  int32 = 193097
 	EquipAppendSoftRight int32 = 193098
 
-	EquipAppendSlotPopupMenuSpec = "追加装备@1_查看@2_取下@3"
-	WingAppendSlotPopupMenuSpec  = "追加羽翼@1_查看@2_取下@3"
-	EquipAppendBagPopupMenuSpec  = "放入@1_查看@2"
+	EquipAppendNativeBagFormID  int32 = 93
+	EquipAppendBagActionCode          = 110
+	EquipAppendDirectActionCode       = 25
+	EquipAppendEmptySlotIconID  int32 = 5610000
+
+	EquipAppendSlotPopupMenuSpec    = "追加装备@1_查看@2_取下@3"
+	WingAppendSlotPopupMenuSpec     = "追加羽翼@1_查看@2_取下@3"
+	EquipAppendBagPopupMenuSpec     = "放入@1_查看@2"
+	EquipAppendBagPickPopupMenuSpec = "放入@1_查看属性@2"
 )
 
 // Form 195 装备追加属性选择动态窗体及控件编号（对齐 Form 6 双列无框列表样式）
@@ -54,55 +65,36 @@ func IsEquipAppendFormResource(resourceID int32) bool {
 	return IsFormResource(resourceID, EquipAppendFormID, EquipAppendFormBase)
 }
 
-// BuildEquipAppendUI 构建 Form 193 装备追加界面布局（左槽装备，右槽火精）
-func BuildEquipAppendUI(bagRows int) []byte {
-	bagRows = ClampBagRows(bagRows)
-	maxRows := DefaultBagRows + MaxBagExpandCount
-
+// BuildEquipAppendUI 构建 Form 193 装备追加与羽翼追加界面布局（原生 Form 93 选装风格）
+func BuildEquipAppendUI(_ int) []byte {
 	body := new(bytes.Buffer)
 	var widgetCount byte
 
-	WriteTable(body, EquipAppendEquipSlotTable, equipAppendRel(EquipAppendBtnInspect), equipAppendRel(EquipAppendBtnDo), equipAppendRel(EquipAppendFireSlotTable), equipAppendRel(EquipAppendFireSlotTable), 68, 26, 20, 20, []int16{20}, []int8{20}, FlagButton)
+	WriteLabel(body, EquipAppendPromptLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 14, 26, 212, 16, FlagVisible, "请选择要追加的装备:")
 	widgetCount++
-	WriteTable(body, EquipAppendFireSlotTable, equipAppendRel(EquipAppendBtnClear), equipAppendRel(EquipAppendBtnDo), equipAppendRel(EquipAppendEquipSlotTable), equipAppendRel(EquipAppendEquipSlotTable), 152, 26, 20, 20, []int16{20}, []int8{20}, FlagButton)
-	widgetCount++
-
-	WriteLabel(body, EquipAppendBtnDo, equipAppendRel(EquipAppendEquipSlotTable), equipAppendRel(EquipAppendBagTable), NoNeighbor, NoNeighbor, 68, 52, 104, 22, FlagButton, "追加装备")
+	WriteTable(body, EquipAppendEquipSlotTable, NoNeighbor, NoNeighbor, equipAppendRel(EquipAppendBtnDo), equipAppendRel(EquipAppendPreviewTable), 14, 46, 212, 24, []int16{24, 188}, []int8{24}, FlagButton)
 	widgetCount++
 
-	WriteLabel(body, EquipAppendStatusLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 16, 78, 208, 15, FlagVisible, "请放入装备")
+	WriteLabel(body, EquipAppendMatTitleLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 14, 76, 212, 16, FlagVisible, "追加所需材料:")
 	widgetCount++
-	WriteLabel(body, EquipAppendCostLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 16, 95, 208, 15, FlagVisible, "消耗：—")
+	WriteTable(body, EquipAppendFireSlotTable, NoNeighbor, NoNeighbor, equipAppendRel(EquipAppendEquipSlotTable), equipAppendRel(EquipAppendPreviewTable), 14, 96, 20, 20, []int16{20}, []int8{20}, FlagButton)
 	widgetCount++
-	WriteLabel(body, EquipAppendSilverLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 16, 112, 208, 15, FlagVisible, "银两：0")
-	widgetCount++
-
-	cellH := int8(20)
-	btnOffset := int16(8)
-	btnH := int16(24)
-	if bagRows >= maxRows {
-		cellH = 19
-		btnOffset = 4
-		btnH = 22
-	}
-	cols := make([]int16, BagGridCols)
-	for i := range cols {
-		cols[i] = 20
-	}
-	rows := make([]int8, bagRows)
-	for i := range rows {
-		rows[i] = cellH
-	}
-	gridY := int16(132)
-	gridH := int16(bagRows) * int16(cellH)
-	btnY := gridY + gridH + btnOffset
-
-	WriteTable(body, EquipAppendBagTable, equipAppendRel(EquipAppendBtnDo), equipAppendRel(EquipAppendBtnInspect), NoNeighbor, NoNeighbor, 30, gridY, 180, gridH, cols, rows, FlagButton)
+	WriteLabel(body, EquipAppendCostLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 38, 98, 188, 18, FlagVisible, "—")
 	widgetCount++
 
-	WriteLabel(body, EquipAppendBtnInspect, equipAppendRel(EquipAppendBagTable), equipAppendRel(EquipAppendEquipSlotTable), equipAppendRel(EquipAppendBtnClear), equipAppendRel(EquipAppendBtnClear), 17, btnY, 84, btnH, FlagButton, "查看属性")
+	WriteLabel(body, EquipAppendSilverLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 14, 120, 212, 16, FlagVisible, "消耗银两: —")
 	widgetCount++
-	WriteLabel(body, EquipAppendBtnClear, equipAppendRel(EquipAppendBagTable), equipAppendRel(EquipAppendFireSlotTable), equipAppendRel(EquipAppendBtnInspect), equipAppendRel(EquipAppendBtnInspect), 140, btnY, 84, btnH, FlagButton, "取下装备")
+	WriteLabel(body, EquipAppendStatusLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 14, 138, 212, 16, FlagVisible, "当前追加: —")
+	widgetCount++
+	WriteLabel(body, EquipAppendExtraCostLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 14, 156, 212, 16, FlagVisible, "")
+	widgetCount++
+
+	WriteLabel(body, EquipAppendPreviewTitleLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 14, 176, 212, 16, FlagVisible, "追加后装备预览:")
+	widgetCount++
+	WriteTable(body, EquipAppendPreviewTable, NoNeighbor, NoNeighbor, equipAppendRel(EquipAppendEquipSlotTable), equipAppendRel(EquipAppendBtnDo), 14, 196, 212, 24, []int16{24, 188}, []int8{24}, FlagButton)
+	widgetCount++
+
+	WriteLabel(body, EquipAppendBtnDo, NoNeighbor, NoNeighbor, equipAppendRel(EquipAppendPreviewTable), equipAppendRel(EquipAppendEquipSlotTable), 14, 228, 88, 24, FlagButton, "确认追加")
 	widgetCount++
 
 	WriteLabel(body, EquipAppendSoftLeft, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 0, SoftKeyY, 45, 20, FlagVisible, "")
@@ -111,14 +103,39 @@ func BuildEquipAppendUI(bagRows int) []byte {
 	widgetCount++
 
 	out := new(bytes.Buffer)
-	WriteFormHeader(out, EquipAppendFormBase, 1, FormWidth, FormHeight, equipAppendRel(EquipAppendBagTable), equipAppendRel(EquipAppendSoftLeft), equipAppendRel(EquipAppendSoftRight), ThemedCmd, widgetCount)
+	WriteFormHeader(out, EquipAppendFormBase, 1, FormWidth, FormHeight, equipAppendRel(EquipAppendEquipSlotTable), equipAppendRel(EquipAppendSoftLeft), equipAppendRel(EquipAppendSoftRight), ThemedCmd, widgetCount)
 	_, _ = out.Write(body.Bytes())
 	return out.Bytes()
 }
 
-// EquipAppendPlainFlagsPacket 构造装备追加界面文字标签的无框样式包
+// EquipAppendPlainFlagsPacket 构造装备追加界面无框左对齐与表格整行高亮样式包
 func EquipAppendPlainFlagsPacket() *protocol.Packet {
-	return PlainFlagsPacket(EquipAppendFormID, EquipAppendStatusLabel, EquipAppendCostLabel, EquipAppendSilverLabel)
+	return StyleFlagsPacket(
+		EquipAppendFormID,
+		nil,
+		nil,
+		WidgetFlag{ID: EquipAppendPromptLabel, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: EquipAppendPromptLabel, Flag: CenterAlignFlag, Value: 0},
+		WidgetFlag{ID: EquipAppendMatTitleLabel, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: EquipAppendMatTitleLabel, Flag: CenterAlignFlag, Value: 0},
+		WidgetFlag{ID: EquipAppendCostLabel, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: EquipAppendCostLabel, Flag: CenterAlignFlag, Value: 0},
+		WidgetFlag{ID: EquipAppendSilverLabel, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: EquipAppendSilverLabel, Flag: CenterAlignFlag, Value: 0},
+		WidgetFlag{ID: EquipAppendStatusLabel, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: EquipAppendStatusLabel, Flag: CenterAlignFlag, Value: 0},
+		WidgetFlag{ID: EquipAppendExtraCostLabel, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: EquipAppendExtraCostLabel, Flag: CenterAlignFlag, Value: 0},
+		WidgetFlag{ID: EquipAppendPreviewTitleLabel, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: EquipAppendPreviewTitleLabel, Flag: CenterAlignFlag, Value: 0},
+		WidgetFlag{ID: EquipAppendEquipSlotTable, Flag: TableNoGridFlag, Value: 1},
+		WidgetFlag{ID: EquipAppendFireSlotTable, Flag: TableNoGridFlag, Value: 1},
+		WidgetFlag{ID: EquipAppendPreviewTable, Flag: TableNoGridFlag, Value: 1},
+		WidgetFlag{ID: EquipAppendEquipSlotTable, Flag: TableRowHighlightFlag, Value: 1},
+		WidgetFlag{ID: EquipAppendEquipSlotTable, Flag: TableCellHighlightMask, Value: 0},
+		WidgetFlag{ID: EquipAppendPreviewTable, Flag: TableRowHighlightFlag, Value: 1},
+		WidgetFlag{ID: EquipAppendPreviewTable, Flag: TableCellHighlightMask, Value: 0},
+	)
 }
 
 func equipAppendSelectRel(id int32) int8 {

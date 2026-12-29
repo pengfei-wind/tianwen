@@ -120,8 +120,8 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 		consumeAllSP := logic != nil && !logic.ShouldFallbackToNormalAttack() && logic.ConsumeAllSP
 		if consumeAllSP || (logic != nil && !logic.ShouldFallbackToNormalAttack() && logic.CostMaxHPRate > 0 && logic.CostMP == 0) || (logic != nil && !logic.ShouldFallbackToNormalAttack() && skill.IsToggleable(skillName) && logic.CostMP == 0) {
 			costMP = 0
-		} else if logic != nil && logic.CostMP > 0 {
-			costMP = logic.CostMP
+		} else if logic != nil && logic.EffectiveCostMP(int32(skillLevel)) > 0 {
+			costMP = logic.EffectiveCostMP(int32(skillLevel))
 		}
 		var costHP int32
 		effMaxHP := effectiveBattleMaxHP(p.TotalStats.MaxHP, b.playerBuffs)
@@ -132,28 +132,34 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 		if logic != nil && !logic.ShouldFallbackToNormalAttack() {
 			cooldownRemaining = getSkillCooldownRemaining(b.cooldowns, logic.ClientID)
 		}
+		silencedBlocked, sealNotice := isSkillSealedByBuffs(b.playerBuffs, logic)
+		shadowStepBlocked := logic != nil && !logic.ShouldFallbackToNormalAttack() && logic.RequiresShadowStep && !hasShadowStepBuff(b.playerBuffs)
 		fabaoBlocked, fabaoNotice := checkFabaoSkillCastLimit(p, b.fabaoCastCounts, logic)
-		if fabaoBlocked {
+		if silencedBlocked {
+			s.SendSystemNotice(sealNotice)
+		} else if shadowStepBlocked {
+			s.SendSystemNotice(fmt.Sprintf("当前未处于残影诀状态，无法施放%s，改用普通攻击。", skillName))
+		} else if fabaoBlocked {
 			s.SendSystemNotice(fabaoNotice)
 		} else if cooldownRemaining > 0 {
 			s.SendSystemNotice(fmt.Sprintf("技能【%s】尚在冷却中（剩余 %d 回合），改用普通攻击。", skillName, cooldownRemaining))
 		}
 		insufficientSP := consumeAllSP && p.SP <= 0
-		if !fabaoBlocked && cooldownRemaining == 0 && insufficientSP {
+		if !silencedBlocked && !shadowStepBlocked && !fabaoBlocked && cooldownRemaining == 0 && insufficientSP {
 			s.SendSystemNotice(fmt.Sprintf("怒气不足，无法施放%s，改用普通攻击。", skillName))
 		}
-		insufficientHP := (logic != nil && !logic.ShouldFallbackToNormalAttack() && !logic.MeetsMinHPRequirement(p.HP, effMaxHP)) || (costHP > 0 && p.HP <= costHP)
-		if !fabaoBlocked && cooldownRemaining == 0 && !insufficientSP && insufficientHP {
+		insufficientHP := (logic != nil && !logic.ShouldFallbackToNormalAttack() && !logic.MeetsMinHPRequirement(p.HP, effMaxHP)) || (logic != nil && !logic.AllowLowHPCast && costHP > 0 && p.HP <= costHP)
+		if !silencedBlocked && !shadowStepBlocked && !fabaoBlocked && cooldownRemaining == 0 && !insufficientSP && insufficientHP {
 			s.SendSystemNotice(fmt.Sprintf("气血不足，无法施放%s，改用普通攻击。", skillName))
 		}
 		missingOwnPet := logic != nil && !logic.ShouldFallbackToNormalAttack() && logic.TargetOwnPet && (b.pet == nil || b.pet.HP <= 0)
 		missingEnemyPet := logic != nil && !logic.ShouldFallbackToNormalAttack() && logic.TargetEnemyPet
-		if !fabaoBlocked && cooldownRemaining == 0 && !insufficientSP && !insufficientHP && missingOwnPet {
+		if !silencedBlocked && !shadowStepBlocked && !fabaoBlocked && cooldownRemaining == 0 && !insufficientSP && !insufficientHP && missingOwnPet {
 			s.SendSystemNotice("当前没有存活的出战宠物，改用普通攻击。")
-		} else if !fabaoBlocked && cooldownRemaining == 0 && !insufficientSP && !insufficientHP && missingEnemyPet {
+		} else if !silencedBlocked && !shadowStepBlocked && !fabaoBlocked && cooldownRemaining == 0 && !insufficientSP && !insufficientHP && missingEnemyPet {
 			s.SendSystemNotice(fmt.Sprintf("%s仅对敌方宠物生效，改用普通攻击。", skillName))
 		}
-		if !fabaoBlocked && cooldownRemaining == 0 && !insufficientSP && !insufficientHP && !missingOwnPet && !missingEnemyPet && p.MP >= costMP && logic != nil && !logic.ShouldFallbackToNormalAttack() {
+		if !silencedBlocked && !shadowStepBlocked && !fabaoBlocked && cooldownRemaining == 0 && !insufficientSP && !insufficientHP && !missingOwnPet && !missingEnemyPet && p.MP >= costMP && logic != nil && !logic.ShouldFallbackToNormalAttack() {
 			var spentSP int32
 			if consumeAllSP {
 				spentSP = int32(p.SP)
@@ -163,6 +169,12 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 				p.SP = clampInt16(int32(p.SP)+int32(defaultBattleSkillSPGain), 0, int32(resolvePlayerMaxSP(p)))
 			}
 			if costHP > 0 {
+				if logic.AllowLowHPCast && costHP >= p.HP {
+					costHP = p.HP - 1
+					if costHP < 0 {
+						costHP = 0
+					}
+				}
 				p.HP -= costHP
 			}
 
@@ -289,6 +301,15 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 					effects = append(effects, textBattleEffect(hit.TargetID, "闪避"))
 				} else if logic.Formula.EffectType != 0 {
 					applyPvEEnemyHitDamage(&effects, b.enemies, logic, b.playerUnitID, int32(skillLevel), hit)
+					if logic.PostHitStunTurns > 0 || logic.PostHitSilenceTurns > 0 || logic.PostHitPhysSealTurns > 0 {
+						for i := range b.enemies {
+							if b.enemies[i].ID == hit.TargetID && b.enemies[i].HP > 0 {
+								effects = append(effects, applyPostHitStunAndSilence(logic, b.enemies[i].ID, b.enemies[i].HP, &b.enemies[i].Buffs, b.roundActedUnits[b.enemies[i].ID])...)
+								effects = append(effects, applyPostHitPhysSeal(logic, skillLevel, b.enemies[i].ID, b.enemies[i].HP, b.enemies[i].CurseResist, &b.enemies[i].Buffs, b.roundActedUnits[b.enemies[i].ID])...)
+								break
+							}
+						}
+					}
 				}
 			}
 
@@ -326,6 +347,8 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 					if plan.TargetEffect <= 0 {
 						plan.TargetEffect = config.VisualCrescent
 					}
+				} else if logic.Buff.BuffType == config.BuffTypeShadowStep {
+					effects = append(effects, applyShadowStepBuff(b.playerUnitID, &b.playerBuffs, skillLevel))
 				} else if logic.Scope == config.SkillScopeAlly && !logic.Buff.IsPermanent && (logic.Buff.BuffType == config.BuffTypeSpeedMod || logic.Buff.BuffType == config.BuffTypeDamageBonus) {
 					for _, hit := range plan.Hits {
 						if b.pet != nil && hit.TargetID == b.pet.ID {
@@ -366,6 +389,11 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 			}
 
 			appendSelfExtraBuffEffects(&effects, b.playerUnitID, &b.playerBuffs, logic, skillName, skillLevel)
+			if logic.ConsumesShadowStep {
+				if clearEff, ok := consumeShadowStepBuff(b.playerUnitID, &b.playerBuffs); ok {
+					effects = append(effects, clearEff)
+				}
+			}
 			if restEff, ok := applyRestAfterCastIfNeeded(&b.playerBuffs, b.playerUnitID, logic, int32(skillLevel)); ok {
 				effects = append(effects, restEff)
 			}
@@ -439,6 +467,7 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 		snap := capturePlayerCombatantStats(p, b.playerUnitID)
 		isMagical := config.IsMagicSect(p.SectCode)
 		buffed := buildConfigBattleStats(snap, b.playerBuffs, isMagical)
+		buffed.DamageBonus += calcNormalAttackDamageBonusFromBuffs(b.playerBuffs, isMagical)
 		enemyStats := buildEnemyConfigBattleStats(*enemy, isMagical)
 		player.ApplyFabaoRandomAttackModifiers(&enemyStats, p, isMagical, false, isBackRowBattlePos(enemy.Position))
 		hit := config.ResolveDamageHit(buffed, enemyStats, config.NormalAttackSpecFor(isMagical))
@@ -633,6 +662,14 @@ func (e *Env) executePetBattleCommand(s Session, petCmd *BattleCommand) int8 {
 
 	case battleActionSkill:
 		if logic := config.GetPetSkillLogicByID(skillID); logic != nil {
+			if blocked, _ := isSkillSealedByBuffs(pet.Buffs, logic); blocked {
+				if isPhysSealedBuffs(pet.Buffs) && logic.Formula.EffectType == config.EffectTypePhysicalDamage {
+					s.SendSystemNotice("宠物处于物理封印状态，无法使用物理技能，已改为普通攻击。")
+				} else {
+					s.SendSystemNotice("宠物处于封法状态，无法使用技能，已改为普通攻击。")
+				}
+				return e.executePetNormalAttack(s, pet, targetID)
+			}
 			if !config.PetOwnsSkill(pet.ModelID, logic.ClientID) {
 				return e.executePetNormalAttack(s, pet, targetID)
 			}

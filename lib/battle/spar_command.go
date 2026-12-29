@@ -722,6 +722,7 @@ func (sb *SparBattle) SubmitPetCommand(s Session, sub *battleSubmittedCommand) {
 
 func (f *sparFighter) toCombatStats(isMagical bool) config.BattleStats {
 	snap := f.baseStats
+	snap.Position = f.position
 	snap.HP = f.hp
 	snap.MP = f.mp
 	return buildConfigBattleStats(snap, f.buffs, isMagical)

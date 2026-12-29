@@ -108,6 +108,8 @@ type SessionBridge interface {
 	SendPacket(pkt *protocol.Packet) error
 	SendNotice(msg string)
 	SendFloatingNotice(msg string)
+	BroadcastGeneralSystemNotice(msg string)
+	PlayerName() string
 	SendUIFormOpen(formID int32, fileName string, uiBytes []byte, popupMenus ...string)
 	SendUIFormClose(formID int32)
 	SendUIText(widgetID int32, text string)
@@ -835,6 +837,46 @@ func selectInitialEquippedFabao(s SessionBridge) int64 {
 	return 0
 }
 
+func selectInitialMasterFabao(s SessionBridge) int64 {
+	if id := selectInitialEquippedFabao(s); id > 0 {
+		return id
+	}
+	for _, it := range s.BagFabaos() {
+		if it != nil {
+			return it.InstanceID
+		}
+	}
+	return 0
+}
+
+func cycleAllFabaoTarget(s SessionBridge, st *MasterPanelState) bool {
+	slots, _ := s.EquippedFabaos()
+	candidates := make([]*ItemView, 0, EquipSlotCount+len(s.BagFabaos()))
+	for _, it := range slots {
+		if it != nil {
+			candidates = append(candidates, it)
+		}
+	}
+	for _, it := range s.BagFabaos() {
+		if it != nil {
+			candidates = append(candidates, it)
+		}
+	}
+	if len(candidates) == 0 {
+		s.SendNotice("当前没有可追加的法宝")
+		return false
+	}
+	nextIdx := 0
+	for i, it := range candidates {
+		if it.InstanceID == st.TargetID || int32(it.InstanceID) == int32(st.TargetID) {
+			nextIdx = (i + 1) % len(candidates)
+			break
+		}
+	}
+	st.TargetID = candidates[nextIdx].InstanceID
+	return true
+}
+
 func cycleEquippedTarget(s SessionBridge, st *MasterPanelState) bool {
 	slots, _ := s.EquippedFabaos()
 	equipped := make([]*ItemView, 0, EquipSlotCount)
@@ -902,12 +944,12 @@ func OpenMasterForm(s SessionBridge, st *MasterPanelState, formID int32, npcID i
 	bagRows := s.ForgeBagRowCount()
 	switch formID {
 	case AppendFormID:
+		st.TargetID = selectInitialMasterFabao(s)
 		s.SendUIFormOpen(
 			AppendFormID,
 			"197.ui",
 			BuildAppendUI(bagRows),
 			AppendSlotPopupMenuSpec,
-			AppendBagPopupMenuSpec,
 		)
 		_ = s.SendPacket(AppendPlainFlagsPacket())
 		refreshAppendInPlace(s, st)
@@ -949,41 +991,46 @@ func refreshAppendInPlace(s SessionBridge, st *MasterPanelState) {
 		st.TargetID = 0
 	}
 
-	s.SendUIText(AppendFormBase, "法宝追加_@操作_@返回")
-	s.SendUIText(AppendBtnDo, "0追加法宝")
+	s.SendUIText(AppendFormBase, "法宝追加_@确定_@返回")
+	s.SendUIText(AppendBtnDo, "0确认追加")
+	s.SendUIText(AppendBtnAutoProtect, "0自动添加保护符")
+	s.SendUIText(AppendCostTitleLabel, "0追加消耗:")
+	s.SendUIText(AppendProtectTitleLabel, "0追加保护符:")
+	s.SendUIText(AppendProtectSlotTable, fmt.Sprintf("$%d@0@25", emptySlotIconID))
+	s.SendUIText(AppendProtectDescLabel, "*0法宝追加保护符，可保护法宝_追加失败时不掉追加等级")
 
-	fireSpec := fmt.Sprintf("$%d@0@0", emptySlotIconID)
-	statusText := "0请放入法宝或点击下方背包选择"
-	costText := "9消耗：—"
+	owned := s.CountBagTemplate(AppendStoneID)
+	stoneID := AppendStoneID
+	fireSpec := fmt.Sprintf("#%d@0@25@%d", uint32(stoneID), stoneID)
+	slotSpec := fmt.Sprintf("$%d@0@25", emptySlotIconID)
+	statusText := "0请先选择法宝"
+	costText := fmt.Sprintf("0法宝追加石×0 【剩余%d】", owned)
+	dropText := "0失败等级降至: 0级"
 
 	if target != nil {
+		slotSpec = formatMasterSlotSpec(target)
 		colorDigit := forgeTitleColorDigit(target.Quality)
-		statusText = fmt.Sprintf("%d%s%s 追加:%d/%d级",
-			colorDigit, target.Name, formatMasterLocationSuffix(target.IsEquipped), target.AppendLevel, MaxAppendLevel)
+		statusText = fmt.Sprintf("%d%s", colorDigit, FormatFabaoDisplayTitle(target.Name, target.RequiredLevel, target.AppendLevel))
 
-		owned := s.CountBagTemplate(AppendStoneID)
-		stoneID := AppendStoneID
-		fireSpec = fmt.Sprintf("#%d@%d@0@%d", uint32(stoneID), owned, stoneID)
 		if _, stoneCount, coinCost, ok := AppendCost(target.AppendLevel); ok {
 			totalCoins := s.GetReserveCoins() + s.GetSilver()
 			prefix := "0"
 			if owned < stoneCount || totalCoins < coinCost {
 				prefix = "2"
 			}
-			costText = fmt.Sprintf("%s需法宝追加石x%d 币%d", prefix, stoneCount, coinCost)
+			costText = fmt.Sprintf("%s法宝追加石×%d 【剩余%d】", prefix, stoneCount, owned)
+			dropText = fmt.Sprintf("0失败等级降至: %d级", AppendFailDisplayLevel(target.AppendLevel))
 		} else {
-			costText = fmt.Sprintf("3已达追加上限(%d级)", MaxAppendLevel)
+			costText = "3已达追加上限"
+			dropText = fmt.Sprintf("0失败等级降至: %d级", MaxAppendLevel)
 		}
 	}
 
-	silverText := fmt.Sprintf("9储备:%d  银两:%d", s.GetReserveCoins(), s.GetSilver())
-
-	s.SendUIText(AppendSlotTable, formatMasterSlotSpec(target))
+	s.SendUIText(AppendSlotTable, slotSpec)
 	s.SendUIText(AppendFireSlotTable, fireSpec)
 	s.SendUIText(AppendStatusLabel, statusText)
 	s.SendUIText(AppendCostLabel, costText)
-	s.SendUIText(AppendSilverLabel, silverText)
-	s.SendUIText(AppendBagTable, s.RenderEquipAppendBagCells())
+	s.SendUIText(AppendDropLabel, dropText)
 }
 
 func refreshReforgeInPlace(s SessionBridge, st *MasterPanelState) {
@@ -1051,9 +1098,12 @@ func HandleAppendUIForm(s SessionBridge, st *MasterPanelState, pkt *protocol.Pac
 	case AppendBagTable:
 		handleMasterBagClick(s, st, pkt, extra, func() { refreshAppendInPlace(s, st) })
 	case AppendSlotTable:
-		handleMasterSlotClick(s, st, pkt, func() { doMasterAppend(s, st) }, func() { refreshAppendInPlace(s, st) })
+		handleAppendSlotClick(s, st, pkt)
 	case AppendFireSlotTable:
 		handleAppendFireSlotClick(s, st)
+	case AppendBtnAutoProtect, AppendProtectSlotTable:
+		s.SendNotice("法宝追加保护符暂未开放")
+		refreshAppendInPlace(s, st)
 	case AppendBtnDo, AppendSoftLeft:
 		doMasterAppend(s, st)
 	case AppendBtnInspect:
@@ -1159,6 +1209,38 @@ func handleMasterSlotClick(s SessionBridge, st *MasterPanelState, pkt *protocol.
 	}
 }
 
+func handleAppendSlotClick(s SessionBridge, st *MasterPanelState, pkt *protocol.Packet) {
+	actionCode := int64(0)
+	if pkt != nil && len(pkt.Elements) >= 7 {
+		if actVal, ok := pkt.GetInteger(6); ok {
+			actionCode = actVal
+		}
+	}
+
+	target := findSelectedMasterTarget(s, st)
+	if target == nil || actionCode == 4 {
+		s.ClearSilverFallbackConfirm()
+		if cycleAllFabaoTarget(s, st) {
+			refreshAppendInPlace(s, st)
+		}
+		return
+	}
+
+	switch actionCode {
+	case 1:
+		doMasterAppend(s, st)
+	case 2:
+		s.ClearSilverFallbackConfirm()
+		s.InspectItemByID(target.InstanceID)
+	case 3:
+		s.ClearSilverFallbackConfirm()
+		st.TargetID = 0
+		refreshAppendInPlace(s, st)
+	default:
+		s.InspectItemByID(target.InstanceID)
+	}
+}
+
 func handleAppendFireSlotClick(s SessionBridge, st *MasterPanelState) {
 	if spec, ok := GetMaterialSpec(AppendStoneID); ok && spec != nil {
 		owned := s.CountBagTemplate(AppendStoneID)
@@ -1234,6 +1316,9 @@ func doMasterAppend(s SessionBridge, st *MasterPanelState) {
 	switch {
 	case succeeded:
 		s.SendNotice(fmt.Sprintf("【%s】追加成功：%d级 → %d级", name, oldLvl, newLvl))
+		if ShouldBroadcastAppendMilestone(newLvl, succeeded) {
+			s.BroadcastGeneralSystemNotice(FormatAppendMilestoneBroadcast(s.PlayerName(), name, newLvl))
+		}
 	case dropped > 0 && protected:
 		s.SendNotice(fmt.Sprintf("【%s】追加失败，触发保级保护：%d级 → %d级", name, oldLvl, newLvl))
 	case dropped > 0:

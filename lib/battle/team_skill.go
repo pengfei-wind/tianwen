@@ -51,8 +51,8 @@ func (tb *TeamBattle) executeFighterCommandLocked(out *[]battleOutboundPacket, f
 		consumeAllSP := logic != nil && !logic.ShouldFallbackToNormalAttack() && logic.ConsumeAllSP
 		if consumeAllSP || (logic != nil && !logic.ShouldFallbackToNormalAttack() && logic.CostMaxHPRate > 0 && logic.CostMP == 0) || (logic != nil && !logic.ShouldFallbackToNormalAttack() && skill.IsToggleable(skillName) && logic.CostMP == 0) {
 			costMP = 0
-		} else if logic != nil && logic.CostMP > 0 {
-			costMP = logic.CostMP
+		} else if logic != nil && logic.EffectiveCostMP(int32(sub.skillLvl)) > 0 {
+			costMP = logic.EffectiveCostMP(int32(sub.skillLvl))
 		}
 		var costHP int32
 		effMaxHP := effectiveBattleMaxHP(f.maxHP, f.buffs)
@@ -63,8 +63,20 @@ func (tb *TeamBattle) executeFighterCommandLocked(out *[]battleOutboundPacket, f
 		if logic != nil && !logic.ShouldFallbackToNormalAttack() {
 			cooldownRemaining = getSkillCooldownRemaining(f.cooldowns, logic.ClientID)
 		}
+		silencedBlocked, sealNotice := isSkillSealedByBuffs(f.buffs, logic)
+		shadowStepBlocked := logic != nil && !logic.ShouldFallbackToNormalAttack() && logic.RequiresShadowStep && !hasShadowStepBuff(f.buffs)
 		fabaoBlocked, fabaoNotice := checkFabaoSkillCastLimit(f.player, f.fabaoCastCounts, logic)
-		if fabaoBlocked && f.session != nil {
+		if silencedBlocked && f.session != nil {
+			*out = append(*out, battleOutboundPacket{
+				dst: f.session,
+				pkt: newSystemNoticePacket(sealNotice),
+			})
+		} else if shadowStepBlocked && f.session != nil {
+			*out = append(*out, battleOutboundPacket{
+				dst: f.session,
+				pkt: newSystemNoticePacket(fmt.Sprintf("当前未处于残影诀状态，无法施放%s，改用普通攻击。", skillName)),
+			})
+		} else if fabaoBlocked && f.session != nil {
 			*out = append(*out, battleOutboundPacket{
 				dst: f.session,
 				pkt: newSystemNoticePacket(fabaoNotice),
@@ -76,14 +88,14 @@ func (tb *TeamBattle) executeFighterCommandLocked(out *[]battleOutboundPacket, f
 			})
 		}
 		insufficientSP := consumeAllSP && f.sp <= 0
-		if !fabaoBlocked && cooldownRemaining == 0 && insufficientSP && f.session != nil {
+		if !silencedBlocked && !shadowStepBlocked && !fabaoBlocked && cooldownRemaining == 0 && insufficientSP && f.session != nil {
 			*out = append(*out, battleOutboundPacket{
 				dst: f.session,
 				pkt: newSystemNoticePacket(fmt.Sprintf("怒气不足，无法施放%s，改用普通攻击。", skillName)),
 			})
 		}
-		insufficientHP := (logic != nil && !logic.ShouldFallbackToNormalAttack() && !logic.MeetsMinHPRequirement(f.hp, effMaxHP)) || (costHP > 0 && f.hp <= costHP)
-		if !fabaoBlocked && cooldownRemaining == 0 && !insufficientSP && insufficientHP && f.session != nil {
+		insufficientHP := (logic != nil && !logic.ShouldFallbackToNormalAttack() && !logic.MeetsMinHPRequirement(f.hp, effMaxHP)) || (logic != nil && !logic.AllowLowHPCast && costHP > 0 && f.hp <= costHP)
+		if !silencedBlocked && !shadowStepBlocked && !fabaoBlocked && cooldownRemaining == 0 && !insufficientSP && insufficientHP && f.session != nil {
 			*out = append(*out, battleOutboundPacket{
 				dst: f.session,
 				pkt: newSystemNoticePacket(fmt.Sprintf("气血不足，无法施放%s，改用普通攻击。", skillName)),
@@ -91,18 +103,18 @@ func (tb *TeamBattle) executeFighterCommandLocked(out *[]battleOutboundPacket, f
 		}
 		missingOwnPet := logic != nil && !logic.ShouldFallbackToNormalAttack() && logic.TargetOwnPet && (f.pet == nil || f.pet.HP <= 0)
 		missingEnemyPet := logic != nil && !logic.ShouldFallbackToNormalAttack() && logic.TargetEnemyPet
-		if !fabaoBlocked && cooldownRemaining == 0 && !insufficientSP && !insufficientHP && missingOwnPet && f.session != nil {
+		if !silencedBlocked && !shadowStepBlocked && !fabaoBlocked && cooldownRemaining == 0 && !insufficientSP && !insufficientHP && missingOwnPet && f.session != nil {
 			*out = append(*out, battleOutboundPacket{
 				dst: f.session,
 				pkt: newSystemNoticePacket("当前没有存活的出战宠物，改用普通攻击。"),
 			})
-		} else if !fabaoBlocked && cooldownRemaining == 0 && !insufficientSP && !insufficientHP && missingEnemyPet && f.session != nil {
+		} else if !silencedBlocked && !shadowStepBlocked && !fabaoBlocked && cooldownRemaining == 0 && !insufficientSP && !insufficientHP && missingEnemyPet && f.session != nil {
 			*out = append(*out, battleOutboundPacket{
 				dst: f.session,
 				pkt: newSystemNoticePacket(fmt.Sprintf("%s仅对敌方宠物生效，改用普通攻击。", skillName)),
 			})
 		}
-		if !fabaoBlocked && cooldownRemaining == 0 && !insufficientSP && !insufficientHP && !missingOwnPet && !missingEnemyPet && logic != nil && !logic.ShouldFallbackToNormalAttack() && f.mp >= costMP {
+		if !silencedBlocked && !shadowStepBlocked && !fabaoBlocked && cooldownRemaining == 0 && !insufficientSP && !insufficientHP && !missingOwnPet && !missingEnemyPet && logic != nil && !logic.ShouldFallbackToNormalAttack() && f.mp >= costMP {
 			var spentSP int32
 			if consumeAllSP {
 				spentSP = int32(f.sp)
@@ -112,6 +124,12 @@ func (tb *TeamBattle) executeFighterCommandLocked(out *[]battleOutboundPacket, f
 				f.sp = clampInt16(int32(f.sp)+int32(defaultBattleSkillSPGain), 0, int32(f.maxSP))
 			}
 			if costHP > 0 {
+				if logic.AllowLowHPCast && costHP >= f.hp {
+					costHP = f.hp - 1
+					if costHP < 0 {
+						costHP = 0
+					}
+				}
 				f.hp -= costHP
 			}
 
@@ -226,6 +244,15 @@ func (tb *TeamBattle) executeFighterCommandLocked(out *[]battleOutboundPacket, f
 					effects = append(effects, textBattleEffect(hit.TargetID, "闪避"))
 				} else if logic.Formula.EffectType != 0 {
 					applyPvEEnemyHitDamage(&effects, tb.enemies, logic, f.charID, int32(sub.skillLvl), hit)
+					if logic.PostHitStunTurns > 0 || logic.PostHitSilenceTurns > 0 || logic.PostHitPhysSealTurns > 0 {
+						for i := range tb.enemies {
+							if tb.enemies[i].ID == hit.TargetID && tb.enemies[i].HP > 0 {
+								effects = append(effects, applyPostHitStunAndSilence(logic, tb.enemies[i].ID, tb.enemies[i].HP, &tb.enemies[i].Buffs, tb.roundActedUnits[tb.enemies[i].ID])...)
+								effects = append(effects, applyPostHitPhysSeal(logic, sub.skillLvl, tb.enemies[i].ID, tb.enemies[i].HP, tb.enemies[i].CurseResist, &tb.enemies[i].Buffs, tb.roundActedUnits[tb.enemies[i].ID])...)
+								break
+							}
+						}
+					}
 				}
 			}
 
@@ -282,6 +309,8 @@ func (tb *TeamBattle) executeFighterCommandLocked(out *[]battleOutboundPacket, f
 					if plan.TargetEffect <= 0 {
 						plan.TargetEffect = config.VisualCrescent
 					}
+				} else if logic.Buff.BuffType == config.BuffTypeShadowStep {
+					effects = append(effects, applyShadowStepBuff(f.charID, &f.buffs, sub.skillLvl))
 				} else if logic.Scope == config.SkillScopeAlly && !logic.Buff.IsPermanent && (logic.Buff.BuffType == config.BuffTypeSpeedMod || logic.Buff.BuffType == config.BuffTypeDamageBonus) {
 					for _, hit := range plan.Hits {
 						for _, ally := range tb.fighters {
@@ -338,6 +367,11 @@ func (tb *TeamBattle) executeFighterCommandLocked(out *[]battleOutboundPacket, f
 			}
 
 			appendSelfExtraBuffEffects(&effects, f.charID, &f.buffs, logic, skillName, sub.skillLvl)
+			if logic.ConsumesShadowStep {
+				if clearEff, ok := consumeShadowStepBuff(f.charID, &f.buffs); ok {
+					effects = append(effects, clearEff)
+				}
+			}
 			if restEff, ok := applyRestAfterCastIfNeeded(&f.buffs, f.charID, logic, int32(sub.skillLvl)); ok {
 				effects = append(effects, restEff)
 			}
@@ -403,6 +437,7 @@ func (tb *TeamBattle) executeFighterCommandLocked(out *[]battleOutboundPacket, f
 		}
 		isMagical := config.IsMagicSect(sectCode)
 		buffed := f.toCombatStats(isMagical)
+		buffed.DamageBonus += calcNormalAttackDamageBonusFromBuffs(f.buffs, isMagical)
 		enemyStats := buildEnemyConfigBattleStats(*enemy, isMagical)
 		player.ApplyFabaoRandomAttackModifiers(&enemyStats, f.player, isMagical, false, isBackRowBattlePos(enemy.Position))
 		hit := config.ResolveDamageHit(buffed, enemyStats, config.NormalAttackSpecFor(isMagical))
@@ -552,19 +587,21 @@ func (tb *TeamBattle) executeSingleEnemyActionLocked(out *[]battleOutboundPacket
 	chosen := targets[rollBattleEnemyTargetIntn(len(targets))]
 	if skillName := resolveEnemyActionSkillName(enemy, tb.round); skillName != "" {
 		if enemyLogic := config.GetSkillLogic(skillName); enemyLogic != nil {
-			isMagical := enemyLogic.Formula.EffectType != config.EffectTypePhysicalDamage
-			casterStats := buildEnemyConfigBattleStats(*enemy, isMagical)
-			if len(enemyLogic.HitRates) > 1 {
-				if chosen.fighter != nil {
-					tb.ApplyGuardedMultiHitSkillLocked(out, enemy.ID, enemyLogic, casterStats, chosen.fighter, 1)
-				} else if chosen.pet != nil {
-					tb.applyGuardedMultiHitPetLocked(out, enemy.ID, enemyLogic, casterStats, chosen.pet, 1)
+			if blocked, _ := isSkillSealedByBuffs(enemy.Buffs, enemyLogic); !blocked {
+				isMagical := enemyLogic.Formula.EffectType != config.EffectTypePhysicalDamage
+				casterStats := buildEnemyConfigBattleStats(*enemy, isMagical)
+				if len(enemyLogic.HitRates) > 1 {
+					if chosen.fighter != nil {
+						tb.ApplyGuardedMultiHitSkillLocked(out, enemy.ID, enemyLogic, casterStats, chosen.fighter, 1)
+					} else if chosen.pet != nil {
+						tb.applyGuardedMultiHitPetLocked(out, enemy.ID, enemyLogic, casterStats, chosen.pet, 1)
+					}
+					return
 				}
-				return
-			}
-			if enemyLogic.Scope == config.SkillScopeEnemy && enemyLogic.Formula.EffectType != 0 {
-				tb.applyEnemyGroupOrSingleSkillLocked(out, enemy.ID, enemyLogic, casterStats, chosen.unitID(), isMagical)
-				return
+				if enemyLogic.Scope == config.SkillScopeEnemy && enemyLogic.Formula.EffectType != 0 {
+					tb.applyEnemyGroupOrSingleSkillLocked(out, enemy.ID, enemyLogic, casterStats, chosen.unitID(), isMagical)
+					return
+				}
 			}
 		}
 	}
@@ -597,8 +634,14 @@ func (tb *TeamBattle) executeSingleEnemyActionLocked(out *[]battleOutboundPacket
 	hit := config.ResolveDamageHit(enemyStats, buffedTarget, config.NormalAttackSpec())
 	var effects []BattleEffect
 	actType, attEff := battleActionNormal, int32(0)
+	var parrySpec parryCounterSpec
+	parried := false
 	if hit.IsDodged {
 		effects = append(effects, textBattleEffect(rawTarget.charID, "闪避"))
+	} else if spec, ok := tryRollParry(rawTarget.player, nil, rawTarget.buffs, rawTarget.hp); ok {
+		parried = true
+		parrySpec = spec
+		effects = append(effects, textBattleEffect(rawTarget.charID, "招架"))
 	} else {
 		guard, guarded := tb.findActiveGuardForTargetLocked(rawTarget.charID, 0, false)
 		playerDmg, guardDmg := config.ResolveDefenseAndGuard(hit.Amount, rawTarget.defending, guarded && guard.hp != nil, false)
@@ -614,7 +657,10 @@ func (tb *TeamBattle) executeSingleEnemyActionLocked(out *[]battleOutboundPacket
 		out, enemy.ID, actType, attEff, rawTarget.charID, 0, trialNormalAttackName, effects...,
 	)
 
-	if !hit.IsDodged && rawTarget.hp > 0 && !isIncapacitatedBuffs(rawTarget.buffs) {
+	if parried && rawTarget.hp > 0 && enemy.HP > 0 && !isIncapacitatedBuffs(rawTarget.buffs) {
+		tb.emitTeamParryCounterLocked(out, rawTarget, enemy, parrySpec)
+	}
+	if !hit.IsDodged && !parried && rawTarget.hp > 0 && !isIncapacitatedBuffs(rawTarget.buffs) {
 		if ok, cRate, atkRate, flatBonus, cName, cLvl, cVis := resolveEffectiveCounterSpec(rawTarget.player, nil, rawTarget.buffs); ok && battleRandFloat() < cRate {
 			cHit := config.ResolveDamageHit(buffedTarget, enemyStats, config.CounterAttackSpec(atkRate, flatBonus, int32(cLvl)))
 			var cEffects []BattleEffect
@@ -842,6 +888,7 @@ func (tb *TeamBattle) advanceRoundLocked(out *[]battleOutboundPacket) {
 				Cooldowns:       f.cooldowns,
 				FabaoUsedCounts: f.fabaoCastCounts,
 				OwnPet:          f.pet,
+				Buffs:           f.buffs,
 			}) {
 				*out = append(*out, battleOutboundPacket{dst: f.session, pkt: availPkt})
 			}

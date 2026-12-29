@@ -660,7 +660,7 @@ func (e *Env[S]) openVipEquipMenu(s S) {
 
 	s.SendTaskDialog(0, 0, 1, "【VIP装备养成】请选择要办理的业务：")
 	s.SendTaskDialog(0, 1, 2, "装备锻造")
-	s.SendTaskDialog(0, 2, 2, "装备升级与打孔")
+	s.SendTaskDialog(0, 2, 2, "天工铸造")
 	s.SendTaskDialog(0, 3, 2, "装备融合")
 	s.SendTaskDialog(0, 4, 2, "装备追加")
 	s.SendTaskDialog(0, 5, 2, "材料合成与分解")
@@ -721,8 +721,7 @@ func (e *Env[S]) handleVipTaskDialog(s S, idxTask int8) {
 		case 1:
 			e.OpenEquipCraftMenu(s, npc.EquipCraftNPCID)
 		case 2:
-			npcDef, _ := npc.GetNPC(70038)
-			e.OpenForgeWorkshop(s, npcDef)
+			e.OpenForgeMenu(s, 70038)
 		case 3:
 			npcDef, _ := npc.GetNPC(70038)
 			e.OpenForgeFuseWorkshop(s, npcDef)

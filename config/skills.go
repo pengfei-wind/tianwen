@@ -117,6 +117,11 @@ const (
 	BuffTypeDefenseMod       BuffType = 20 // 物防与法防百分比增减状态
 	BuffTypeAttackFollowUp   BuffType = 21 // 攻击敌方时按概率追加额外物理追击伤害
 	BuffTypeRest             BuffType = 22 // 施法后休息状态，无法行动且不可驱散
+	BuffTypeShadowStep       BuffType = 23 // 残影诀身法状态，不随回合衰减且不可驱散
+	BuffTypeStun             BuffType = 24 // 昏迷控制状态，无法行动且不可被打醒
+	BuffTypeSilence          BuffType = 25 // 封法控制状态，无法使用法术与门派技能
+	BuffTypePhysSeal         BuffType = 26 // 封物控制状态，无法使用物理主动技能
+	BuffTypeParryCounter     BuffType = 27 // 招架反击姿态，受击时按几率招架免伤并以雷系法术还击
 )
 
 // SkillDispelMode 净化或驱散技能的清除范围
@@ -159,13 +164,15 @@ type SkillBuffConfig struct {
 	TargetSkills  []string // 受增益生效的技能列表
 	Rate          float64  // 比例加成
 	Value         int32    // 固定点数加成
-	Duration      int
-	SkipFirstTick bool   // 当回合施加后跳过本回合末首次结算，确保自下一回合起完整触发规定回合数
-	IsPermanent   bool   // 是否常驻整场战斗
-	Undispellable bool   // 是否免疫净化与驱散
-	DisplayText   string // 头顶飘字文本
-	DisplayVisual int32  // 头顶光效编号
-	Effects       []BuffEffectStat
+	Duration                 int
+	MaxStacks                int    // 最大叠加层数（0 或 1 表示不可叠加）
+	SkipFirstTick            bool   // 当回合施加后跳过本回合末首次结算，确保自下一回合起完整触发规定回合数
+	IsPermanent              bool   // 是否常驻整场战斗
+	Undispellable            bool   // 是否免疫净化与驱散
+	DotUsesCasterMagicDamage bool   // 持续掉血是否按施法者法术与元素伤害比例均摊到各回合
+	DisplayText              string // 头顶飘字文本
+	DisplayVisual            int32  // 头顶光效编号
+	Effects                  []BuffEffectStat
 }
 
 // SkillFormula 技能伤害与治疗数值公式
@@ -174,6 +181,7 @@ type SkillFormula struct {
 	BaseAmount            int32
 	AttackRate            float64
 	TargetMaxHPRate       float64 // 按目标气血上限比例附加的治疗系数
+	TargetMaxHPRateGrowth float64 // 按技能等级附加的气血上限治疗系数（乘 level-1）
 	TargetMaxMPRate       float64 // 按目标法力上限比例附加的回蓝基础系数
 	TargetMaxMPRateGrowth float64 // 按技能等级附加的法力上限回蓝系数（乘 level-1）
 	TargetCurrentHPRate   float64 // 按目标当前气血比例附加的伤害系数
@@ -199,12 +207,23 @@ type SkillLogic struct {
 	TargetOwnPet            bool // 仅作用于施法者自身的出战宠物
 	TargetEnemyPet          bool // 仅作用于敌方出战宠物
 	TargetMode              SkillTargetMode
+	TargetSameRow           bool // 攻击与主目标同排的全部存活敌方单位
 	TargetCount             int
 	TargetCountFunc         func(level int32) int // 按技能等级动态计算目标数
 	CostMP                  int32
+	CostMPPerLevel          int32   // 每升 1 级增加的法力消耗
 	CostMaxHPRate           float64 // 施放时按自身最大生命值比例消耗气血
 	MinHPRate               float64 // 施放所需最低当前生命值比例，低于该比例时置灰不可用并回退普攻
-	RestAfterCastTurns      int     // 施放后自身进入休息状态的回合数
+	AllowLowHPCast          bool    // 施放不受当前气血门槛限制，气血不足消耗值时最多扣至保留 1 点气血
+	RequiresShadowStep      bool    // 需自身处于残影诀状态才能施放
+	ConsumesShadowStep      bool    // 施放后脱离残影诀状态
+	PostHitStunTurns            int     // 命中存活目标后施加昏迷的回合数
+	PostHitSilenceTurns         int     // 命中存活目标后施加封法的回合数
+	PostHitPhysSealTurns        int     // 命中存活目标后施加物理技能封印的回合数
+	PostHitPhysSealBaseChance   float64 // 物理技能封印基础命中率
+	PostHitPhysSealChanceGrowth float64 // 物理技能封印每级命中率成长（乘 level-1）
+	IgnoreSeal                  bool    // 施放不受物理与法术技能封印影响
+	RestAfterCastTurns          int     // 施放后自身进入休息状态的回合数
 	CooldownTurns           int     // 冷却回合数，0 为无冷却
 	AutoCastWithoutTarget   bool    // 免选目标直接施放
 	TargetKindOverride      int8    // 覆盖客户端目标交互模式 Kind
@@ -214,7 +233,8 @@ type SkillLogic struct {
 	HitBaseAmounts          []int32          // 多段连击每段基础威力，不足时取 Formula.BaseAmount
 	HitLevelScalings        []int32          // 多段连击每段成长，不足时取 Formula.LevelScaling
 	HitEffects              []int32          // 多段连击每段目标特效，未配置时取 Visuals.TargetEffect
-	ContinuousMeleeCombo    bool             // 冲刺至目标身前原地连续普攻多段后再返回
+	ContinuousMeleeCombo         bool             // 冲刺至目标身前原地连续普攻多段后再返回
+	ContinuousMeleeComboWaveSize int              // 单次冲刺原地连续普攻的最大段数，0 表示整段一次冲刺打完
 	BreakGuardAfterFirstHit bool             // 多段连击首段后是否无视减伤与护卫
 	SelectLowestHPPercent   bool             // 优先按当前生命值百分比升序选取目标（如冰心诀）
 	IsRevive                bool             // 复活技能，允许选取倒地友方并触发起身复活
@@ -285,6 +305,24 @@ func CalcPassivePanelBonus(skillName string, level int16) (physAtk, magAtk, maxH
 		}
 	}
 	return physAtk, magAtk, maxHP
+}
+
+// CalcPassivePhysToMagAtkRate 返回被动技能按等级提供的物攻转法攻比例
+func CalcPassivePhysToMagAtkRate(skillName string, level int16) float64 {
+	if level <= 0 {
+		return 0
+	}
+	logic := GetSkillLogic(skillName)
+	if logic == nil || !logic.IsPassive || len(logic.PassivePanelEffects) == 0 {
+		return 0
+	}
+	var rate float64
+	for _, eff := range logic.PassivePanelEffects {
+		if eff.EffectKey == "物攻转法攻" && eff.IsPercent {
+			rate += eff.Calc(int32(level))
+		}
+	}
+	return rate
 }
 
 // MultiHitStepParams 返回多段连击第 hitIdx 段的攻击系数、基础威力、每级成长与受击目标特效编号
@@ -382,9 +420,19 @@ var effectKeyTable = []keyAliasInfo{
 		isPercent: false,
 	},
 	{
+		canonical: "雷伤",
+		aliases:   []string{"雷系法术伤害", "雷系伤害", "雷法伤害", "雷伤"},
+		isPercent: true,
+	},
+	{
 		canonical: "法伤",
 		aliases:   []string{"法术伤害加成", "法术伤害", "法术加成", "法强加成", "全法伤害", "法伤", "法强"},
 		isPercent: true,
+	},
+	{
+		canonical: "全攻",
+		aliases:   []string{"全攻点数", "双攻点数", "攻击点数"},
+		isPercent: false,
 	},
 	{
 		canonical: "全攻",
@@ -407,9 +455,19 @@ var effectKeyTable = []keyAliasInfo{
 		isPercent: true,
 	},
 	{
+		canonical: "物攻转法攻",
+		aliases:   []string{"物攻转法攻", "物理攻击转法术攻击"},
+		isPercent: true,
+	},
+	{
 		canonical: "物攻",
 		aliases:   []string{"物理攻击力", "物理攻击", "物攻点数", "物理点数", "物攻", "攻击力"},
 		isPercent: false,
+	},
+	{
+		canonical: "物暴伤回避",
+		aliases:   []string{"物理暴击伤害回避", "物理暴击伤害降低", "物暴伤回避", "物暴伤减免"},
+		isPercent: true,
 	},
 	{
 		canonical: "暴伤回避",
@@ -428,6 +486,11 @@ var effectKeyTable = []keyAliasInfo{
 	},
 	{
 		canonical: "全防",
+		aliases:   []string{"全防点数", "双防点数", "防御点数"},
+		isPercent: false,
+	},
+	{
+		canonical: "全防",
 		aliases:   []string{"双防降低", "双防", "全防", "物防法防"},
 		isPercent: true,
 	},
@@ -435,6 +498,16 @@ var effectKeyTable = []keyAliasInfo{
 		canonical: "物防",
 		aliases:   []string{"物理防御力", "物理防御", "物防降低", "降低物防", "物防", "防御降低", "降低防御"},
 		isPercent: true,
+	},
+	{
+		canonical: "法术减伤",
+		aliases:   []string{"法术伤害减免", "法伤减免", "法术免伤", "法术减伤"},
+		isPercent: true,
+	},
+	{
+		canonical: "法防",
+		aliases:   []string{"法防点数", "固定法防"},
+		isPercent: false,
 	},
 	{
 		canonical: "法防",
@@ -484,6 +557,21 @@ var effectKeyTable = []keyAliasInfo{
 	{
 		canonical: "魅惑率",
 		aliases:   []string{"魅惑概率", "魅惑率", "魅惑"},
+		isPercent: true,
+	},
+	{
+		canonical: "招架系数",
+		aliases:   []string{"招架攻击比例", "招架倍率", "招架系数"},
+		isPercent: true,
+	},
+	{
+		canonical: "招架提成",
+		aliases:   []string{"招架附加伤害", "招架加成", "招架提成"},
+		isPercent: false,
+	},
+	{
+		canonical: "招架率",
+		aliases:   []string{"招架概率", "招架几率", "招架率", "招架"},
 		isPercent: true,
 	},
 	{
@@ -690,7 +778,7 @@ func parseSingleBuffEffect(item string) *BuffEffectStat {
 	}
 
 	isPercent := isDefaultPercent
-	if strings.HasSuffix(basePart, "%") {
+	if strings.HasSuffix(basePart, "%") || strings.HasSuffix(growthPart, "%") {
 		isPercent = true
 	}
 	cleanBase := strings.TrimSuffix(strings.TrimSpace(basePart), "%")
@@ -757,9 +845,10 @@ func isEffectKeyword(s string) bool {
 		"法术", "物理", "法攻", "法暴", "法伤", "物攻", "物暴", "物伤", "减伤", "暴伤", "暴伤回避", "暴击", "闪避",
 		"回血", "回蓝", "持续伤害", "增伤", "治疗", "中毒", "护盾", "金钟", "聚气", "回春",
 		"冰冻", "冻结", "冰冻率", "昏睡", "睡眠", "昏睡率", "反击", "反击率", "反击系数", "反击提成",
+		"招架", "招架率", "招架系数", "招架提成", "招架反击", "物攻转法攻",
 		"追击", "追击率", "追击系数", "追击提成",
 		"法伤回血", "法伤回血率", "魔伤回血",
-		"双防", "全防", "物防", "法防", "破防", "全攻", "双攻", "面板", "不可清除", "无法清除", "生命上限", "气血上限", "最大生命",
+		"双防", "全防", "全防点数", "物防", "法防", "法防点数", "法术减伤", "破防", "全攻", "全攻点数", "双攻", "物暴伤回避", "面板", "不可清除", "无法清除", "生命上限", "气血上限", "最大生命",
 		"速度", "减速", "加速",
 		"雷", "火", "水", "风", "冰", "毒":
 		return true
@@ -917,6 +1006,9 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 	modeStr := strings.TrimSpace(r.TargetMode)
 	parsedMode, modeIsPassive, modeRecognized := parseSkillTargetMode(modeStr, logic.TargetCount)
 	logic.TargetMode = parsedMode
+	if strings.Contains(modeStr, "排") {
+		logic.TargetSameRow = true
+	}
 	if !modeIsPassive {
 		if logic.TargetCount >= 10 {
 			logic.TargetMode = SkillTargetAll
@@ -1116,6 +1208,13 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 				displayVisual = 44
 				if dispText == "" {
 					dispText = "魅惑"
+				}
+			case strings.Contains(targetSkillsStr, "招架"):
+				bType = BuffTypeParryCounter
+				elem = "雷"
+				displayVisual = 41
+				if dispText == "" {
+					dispText = "心剑回锋"
 				}
 			case strings.Contains(targetSkillsStr, "反击"):
 				bType = BuffTypeCounter
@@ -1324,6 +1423,7 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 			hasSleep := false
 			hasCharm := false
 			hasCounter := false
+			hasParryCounter := false
 			hasFollowUp := false
 			hasSpeedDown := false
 			hasSpeedUp := false
@@ -1339,7 +1439,7 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 					}
 				case "法暴", "物暴", "暴击":
 					hasCrit = true
-				case "减伤", "防御":
+				case "减伤", "防御", "法术减伤", "物暴伤回避":
 					hasDef = true
 				case "全防", "物防", "法防":
 					if eff.BaseValue < 0 || eff.LevelGrowth < 0 {
@@ -1361,6 +1461,8 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 					hasSleep = true
 				case "魅惑率":
 					hasCharm = true
+				case "招架率":
+					hasParryCounter = true
 				case "反击率", "反击系数", "反击提成":
 					hasCounter = true
 				case "追击率", "追击系数", "追击提成":
@@ -1375,6 +1477,8 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 			}
 			if hasSleep {
 				bType = BuffTypeSleep
+			} else if hasParryCounter {
+				bType = BuffTypeParryCounter
 			} else if hasFollowUp {
 				bType = BuffTypeAttackFollowUp
 			} else if hasDefDown {
@@ -1391,7 +1495,7 @@ func (r SkillConfigRow) ToSkillLogic() *SkillLogic {
 					displayVisual = 43
 				} else if hasCharm {
 					displayVisual = 44
-				} else if hasCounter || hasFollowUp {
+				} else if hasParryCounter || hasCounter || hasFollowUp {
 					displayVisual = 41
 				} else if hasSpeedDown || hasDefDown {
 					displayVisual = 20

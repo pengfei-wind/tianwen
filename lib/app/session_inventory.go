@@ -102,7 +102,11 @@ func (s *GameSession) buildItemSyncPacket(subCmd int8, item *Item, slot int8, gr
 	pkt.AddInt(bindInt)           // 绑定状态（0未绑定，3已绑定）
 	pkt.AddInt(priceVal)          // 基准价格（SubCmd 15 时为原价回购金额）
 	pkt.AddInt(protoID)
-	pkt.AddString(item.Name)
+	displayName := item.Name
+	if item.IsWing() {
+		displayName = config.FormatWingDisplayName(item.Name, item.Quality)
+	}
+	pkt.AddString(displayName)
 	pkt.AddShort(ucMonopoly) // 0x80 允许叠堆，0x40 跳过商店批量自动筛选
 	userRule := int16(0)
 	if !isEquip && item.Type == ItemTypeConsumable {
@@ -238,6 +242,9 @@ func resolveItemDetail(viewer *Player, itemID int32) (int32, string) {
 		if protoID, desc, ok := viewer.FormatItemDetailByTemplateIDForViewer(itemID, viewerSect); ok {
 			return protoID, desc
 		}
+	}
+	if costumeTpl, ok := config.GetCostumeTemplate(itemID); ok && costumeTpl != nil {
+		return costumeTpl.TemplateID, config.FormatCostumeDetailDescription(costumeTpl)
 	}
 	if fabaoTpl, ok := fabao.GetTemplate(itemID); ok && fabaoTpl != nil {
 		return fabao.ClientProtoID(fabaoTpl.KindIndex, fabaoTpl.Quality, fabaoTpl.IconFrame),
@@ -516,6 +523,10 @@ func (s *GameSession) handleOpenInlayPanel(equipInstanceID int64) {
 		return
 	}
 	equip.SyncMetaFromTemplate()
+	if equip.IsCostume() {
+		s.SendNotice("套装时装无法进行镶嵌")
+		return
+	}
 	player.NormalizeItemLegacyGems(equip)
 	if !equip.IsWing() && equip.SocketCount <= 0 {
 		if equip.IsFabao() {
@@ -543,6 +554,10 @@ func (s *GameSession) sendInlayPanelData(equip *Item) {
 		return
 	}
 	equip.SyncMetaFromTemplate()
+	if equip.IsCostume() {
+		s.SendNotice("套装时装无法进行镶嵌")
+		return
+	}
 	player.NormalizeItemLegacyGems(equip)
 
 	isWing := equip.IsWing()
@@ -905,8 +920,13 @@ func (s *GameSession) handleUnequipItem(slot int8, instanceID int64) {
 				extraClear = append(extraClear, oldClass)
 			}
 		}
-		s.sendPlayerAppearance(extraClear...)
-		s.broadcastPlayerAppearance(extraClear...)
+		if unequippedItem.IsCostume() {
+			s.sendPlayerAppearanceWithFullReset(true, extraClear...)
+			s.broadcastPlayerAppearanceWithFullReset(true, extraClear...)
+		} else {
+			s.sendPlayerAppearance(extraClear...)
+			s.broadcastPlayerAppearance(extraClear...)
+		}
 	}
 
 	s.SyncWealth()

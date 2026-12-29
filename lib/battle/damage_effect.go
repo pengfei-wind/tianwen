@@ -369,7 +369,7 @@ func clearNonPermanentBuffsExcluding(targetID int32, buffs *[]ActiveBuff, alread
 	var removed []ActiveBuff
 	kept := make([]ActiveBuff, 0, len(*buffs))
 	for _, bf := range *buffs {
-		if bf.IsPermanent {
+		if bf.IsPermanent || bf.BuffType == config.BuffTypeShadowStep {
 			kept = append(kept, bf)
 			continue
 		}

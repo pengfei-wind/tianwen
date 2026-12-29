@@ -158,15 +158,21 @@ func (s *GameSession) sendCharacterList() {
 		resp.AddByte(sm.SlotIndex)
 
 		// 选角预览外观槽位顺序：{1,2,3,4,5,7,8,10,13,16,99,17,40,41} 及光环槽
+		var helmetSlot, shoulderSlot, shoesSlot int32
+		if appearance.Armor.IncludeFullLayers {
+			helmetSlot = appearance.Armor.HelmetID
+			shoulderSlot = appearance.Armor.ShoulderID
+			shoesSlot = appearance.Armor.ShoesID
+		}
 		extraSlots := [15]int32{
-			0,
-			0,
+			helmetSlot,
+			shoulderSlot,
 			appearance.Armor.ArmorID,
 			appearance.Armor.BeltID,
 			appearance.Armor.PantsID,
 			appearance.Armor.CloakID,
 			0,
-			0,
+			shoesSlot,
 			appearance.WeaponImageID,
 			appearance.WeaponEffectID,
 			0,
@@ -537,6 +543,10 @@ func resolveTeamReconnectSpawn(teamID, leaderID int32) (int32, int16, int16, boo
 
 // sendPlayerAppearance 下发羽翼、防具与武器外观图层（OpCode 1603）
 func (s *GameSession) sendPlayerAppearance(extraClearClasses ...int8) {
+	s.sendPlayerAppearanceWithFullReset(false, extraClearClasses...)
+}
+
+func (s *GameSession) sendPlayerAppearanceWithFullReset(forceFullArmor bool, extraClearClasses ...int8) {
 	if s.player == nil {
 		return
 	}
@@ -545,7 +555,11 @@ func (s *GameSession) sendPlayerAppearance(extraClearClasses ...int8) {
 	// 先发羽翼图层（未穿戴时下发恢复地面姿态包），再发防具与武器图层
 	wingEquipped, wingMainID, wingMirrorID, wingAccentID := player.ResolvePlayerWingAppearance(s.player)
 	_ = s.SendPacket(newPlayerWingAppearancePacket(charID, wingEquipped, wingMainID, wingMirrorID, wingAccentID))
-	_ = s.SendPacket(newPlayerArmorAppearancePacket(charID, player.ResolvePlayerArmorAppearance(s.player), wingEquipped))
+	armorVisual := player.ResolvePlayerArmorAppearance(s.player)
+	if forceFullArmor {
+		armorVisual.IncludeFullLayers = true
+	}
+	_ = s.SendPacket(newPlayerArmorAppearancePacket(charID, armorVisual, wingEquipped))
 
 	weaponClass, weaponImageID, weaponEffectID := player.ResolvePlayerWeaponAppearance(s.player)
 	for _, pkt := range buildPlayerWeaponAppearancePackets(charID, s.player.SpriteID, weaponClass, weaponImageID, weaponEffectID, wingEquipped, extraClearClasses...) {

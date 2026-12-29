@@ -8,11 +8,13 @@ import (
 	"strings"
 
 	"tw_wind/config"
+	"tw_wind/lib/fabao"
 	"tw_wind/lib/mohun"
 	"tw_wind/lib/pet"
 	"tw_wind/lib/player"
 	"tw_wind/lib/protocol"
 	"tw_wind/lib/ui"
+	"tw_wind/lib/wuhun"
 )
 
 var (
@@ -132,7 +134,7 @@ func formatSeePlayerEquipCells(target *player.Player, slots []player.EquipSlot, 
 		if i < len(emptyFrames) && emptyFrames[i] >= 0 {
 			emptyCell = fmt.Sprintf("%%5801616@%d@%d@0", emptyFrames[i], ui.SeePlayerEquipClickUp)
 		}
-		if slot == player.EquipSlotNone || slot == player.EquipSlotTalisman || equipMap == nil {
+		if slot == player.EquipSlotNone || equipMap == nil {
 			cells[i] = emptyCell
 			continue
 		}
@@ -174,12 +176,19 @@ func newSeePlayerEquipPhotoPacket(target *player.Player) *protocol.Packet {
 		pos int8
 		id  int32
 	}
-	pairs := make([]layerPair, 0, 10)
+	pairs := make([]layerPair, 0, 13)
 	if wingEquipped {
 		pairs = append(pairs,
 			layerPair{pos: 17, id: mainID},
 			layerPair{pos: 40, id: mirrorID},
 			layerPair{pos: 41, id: accentID},
+		)
+	}
+	if armor.IncludeFullLayers {
+		pairs = append(pairs,
+			layerPair{pos: int8(player.EquipSlotHelmet), id: armor.HelmetID},
+			layerPair{pos: int8(player.EquipSlotShoulder), id: armor.ShoulderID},
+			layerPair{pos: int8(player.EquipSlotShoes), id: armor.ShoesID},
 		)
 	}
 	pairs = append(pairs,
@@ -269,7 +278,7 @@ func formatSeePlayerDeedsText(target *player.Player) string {
 		return ""
 	}
 	pb := player.ComputePlayerPowerBreakdown(target)
-	badgeName := player.StrengthBadgeName(player.StrengthBadgeFromPower(pb.GrandTotal))
+	badgeName := player.StrengthBadgeName(player.StrengthBadgeFromBreakdown(pb))
 	vipText := "*0无"
 	if player.ClampVipLevel(target.VipLevel) > 0 {
 		vipText = "*6" + player.FormatVipLabel(target.VipLevel)
@@ -619,7 +628,7 @@ func (e *Env[S]) refreshSeePlayerView(s S, target *player.Player) {
 	}
 	target.RecalculateStats()
 	pb := player.ComputePlayerPowerBreakdown(target)
-	badge := player.StrengthBadgeFromPower(pb.GrandTotal)
+	badge := player.StrengthBadgeFromBreakdown(pb)
 
 	s.SendUIText(ui.SeePlayerFormBase, "查询玩家_@确定_@返回")
 
@@ -1266,6 +1275,29 @@ func FormatAdvancedTabBody(p *player.Player, tab int) string {
 			fmt.Sprintf("*0法宝优质        实力: %d", pb.TalismanSuperiorPower),
 			fmt.Sprintf("*0法宝追加        实力: %d", pb.TalismanEnhancePower),
 			fmt.Sprintf("*9总实力:%d", pb.GrandTotal),
+			fmt.Sprintf("*9实力称号: *6%s", player.StrengthBadgeTitle(player.StrengthBadgeFromBreakdown(pb))),
+			" ",
+			"*0【实力说明】",
+			"*0阁下实力达到一定程度后可获得下列称号:",
+			"*9实力称号    实力分数",
+			"*0平民        基础 0-49",
+			"*0武夫        基础 50-99",
+			"*0勇者        基础 100-149",
+			"*0侠士        基础 150-299",
+			"*0校尉        基础 300-349",
+			"*0都督        基础 350-399",
+			"*0将军        基础 400-449",
+			"*0王者        基础 450-499",
+			"*0追仙        基础 500-549",
+			"*0尊神        基础 550~",
+			"*0仙帝        基础 550~",
+			"*0            基础+额外 1000~",
+			"*0神皇        基础 950~",
+			"*0            基础+额外 2000~",
+			"*0神圣        基础 1200~",
+			"*0            基础+额外 3000~",
+			"*0无天        基础 1400~",
+			"*0            基础+额外 3500~",
 		}, "_")
 	case ui.AdvancedTabCurrencyIdx:
 		return strings.Join([]string{
@@ -1414,6 +1446,621 @@ func (e *Env[S]) OpenAdvancedPanel(s S) bool {
 	return e.OpenAdvancedPanelOnTab(s, ui.AdvancedTabStatusIdx)
 }
 
+const (
+	advancedPowerSubMain    int8 = 0
+	advancedPowerSubExplain int8 = 1
+	advancedPowerSubDetail  int8 = 2
+
+	powerDetailEquipQuality  int8 = 1
+	powerDetailEquipSocket   int8 = 2
+	powerDetailEquipSuperior int8 = 3
+	powerDetailEquipEnhance  int8 = 4
+	powerDetailEquipQual     int8 = 5
+	powerDetailCultivation   int8 = 6
+	powerDetailEquipRefine   int8 = 7
+	powerDetailEquipExtra    int8 = 8
+	powerDetailWingLevel     int8 = 9
+	powerDetailMohunCount    int8 = 10
+	powerDetailMohunQuality  int8 = 11
+	powerDetailMohunLevel    int8 = 12
+	powerDetailWuhunLevel    int8 = 13
+	powerDetailFabaoQuality  int8 = 14
+	powerDetailFabaoSocket   int8 = 15
+	powerDetailFabaoSuperior int8 = 16
+	powerDetailFabaoAppend   int8 = 17
+)
+
+var advancedPowerEquipSlotOrder = []player.EquipSlot{
+	player.EquipSlotHelmet,
+	player.EquipSlotShoulder,
+	player.EquipSlotArmor,
+	player.EquipSlotBelt,
+	player.EquipSlotPants,
+	player.EquipSlotNecklace,
+	player.EquipSlotCloak,
+	player.EquipSlotBracer,
+	player.EquipSlotGloves,
+	player.EquipSlotShoes,
+	player.EquipSlotRingLeft,
+	player.EquipSlotRingRgt,
+	player.EquipSlotWeapon,
+	player.EquipSlotWing,
+}
+
+type advancedPowerOverviewRow struct {
+	label string
+	value string
+	kind  int8
+	color string
+}
+
+func buildAdvancedPowerOverviewRows(pb player.PlayerPowerBreakdown) []advancedPowerOverviewRow {
+	return []advancedPowerOverviewRow{
+		{label: fmt.Sprintf("基础实力:%d", pb.BaseTotal), value: " ", kind: 0, color: "6"},
+		{label: "人物等级", value: fmt.Sprintf("实力: %d", pb.LevelPower), kind: 0, color: "0"},
+		{label: "装备品质", value: fmt.Sprintf("实力: %d", pb.EquipQualityPower), kind: powerDetailEquipQuality, color: "0"},
+		{label: "装备凹槽", value: fmt.Sprintf("实力: %d", pb.EquipSocketPower), kind: powerDetailEquipSocket, color: "0"},
+		{label: "装备优质", value: fmt.Sprintf("实力: %d", pb.EquipSuperiorPower), kind: powerDetailEquipSuperior, color: "0"},
+		{label: "装备追加", value: fmt.Sprintf("实力: %d", pb.EquipEnhancePower), kind: powerDetailEquipEnhance, color: "0"},
+		{label: "装备资质", value: fmt.Sprintf("实力: %d", pb.EquipQualPower), kind: powerDetailEquipQual, color: "0"},
+		{label: fmt.Sprintf("额外实力:%d", pb.ExtraTotal), value: " ", kind: 0, color: "6"},
+		{label: "人物潜能", value: fmt.Sprintf("实力: %d", pb.PotentialPower), kind: 0, color: "0"},
+		{label: "人物修炼", value: fmt.Sprintf("实力: %d", pb.CultivationPower), kind: powerDetailCultivation, color: "0"},
+		{label: "装备炼化", value: fmt.Sprintf("实力: %d", pb.EquipRefinePower), kind: powerDetailEquipRefine, color: "0"},
+		{label: "装备附加", value: fmt.Sprintf("实力: %d", pb.EquipExtraAttrPower), kind: powerDetailEquipExtra, color: "0"},
+		{label: "羽翼等级", value: fmt.Sprintf("实力: %d", pb.WingLevelPower), kind: powerDetailWingLevel, color: "0"},
+		{label: "魔魂数量", value: fmt.Sprintf("实力: %d", pb.MohunCountPower), kind: powerDetailMohunCount, color: "0"},
+		{label: "魔魂品质", value: fmt.Sprintf("实力: %d", pb.MohunQualityPower), kind: powerDetailMohunQuality, color: "0"},
+		{label: "魔魂等级", value: fmt.Sprintf("实力: %d", pb.MohunLevelPower), kind: powerDetailMohunLevel, color: "0"},
+		{label: "武魂等级", value: fmt.Sprintf("实力: %d", pb.WuhunLevelPower), kind: powerDetailWuhunLevel, color: "0"},
+		{label: "法宝品质", value: fmt.Sprintf("实力: %d", pb.TalismanQualityPower), kind: powerDetailFabaoQuality, color: "0"},
+		{label: "法宝凹槽", value: fmt.Sprintf("实力: %d", pb.TalismanSocketPower), kind: powerDetailFabaoSocket, color: "0"},
+		{label: "法宝优质", value: fmt.Sprintf("实力: %d", pb.TalismanSuperiorPower), kind: powerDetailFabaoSuperior, color: "0"},
+		{label: "法宝追加", value: fmt.Sprintf("实力: %d", pb.TalismanEnhancePower), kind: powerDetailFabaoAppend, color: "0"},
+		{label: fmt.Sprintf("总实力:%d", pb.GrandTotal), value: " ", kind: 0, color: "9"},
+	}
+}
+
+func advancedPowerEquipDisplayName(item *player.Item) string {
+	if item == nil {
+		return "无装备"
+	}
+	if item.Slot == player.EquipSlotWing || item.IsWing() {
+		return item.Name
+	}
+	if item.AppendLevel > 0 {
+		return fmt.Sprintf("%s%d★", item.Name, item.AppendLevel)
+	}
+	return item.Name
+}
+
+func advancedPowerBestQualName(item *player.Item) string {
+	if item == nil || !item.IsIdentified || len(item.Qualifications) == 0 {
+		return "普通"
+	}
+	bestTier := "普通"
+	bestScore := -1
+	for _, q := range item.Qualifications {
+		score := player.EquipQualificationPower(&player.Item{
+			IsIdentified:   true,
+			Qualifications: []config.QualificationEntry{q},
+		})
+		if score > bestScore {
+			bestScore = score
+			bestTier = q.TierName
+		}
+	}
+	if bestTier == "" {
+		return "普通"
+	}
+	return bestTier
+}
+
+func collectAdvancedPowerEquippedItems(p *player.Player) []*player.Item {
+	if p == nil || p.Equipment == nil {
+		return nil
+	}
+	var out []*player.Item
+	p.Equipment.RLock()
+	for _, slot := range advancedPowerEquipSlotOrder {
+		if it := p.Equipment.Slots[int16(slot)]; it != nil {
+			out = append(out, it)
+		}
+	}
+	p.Equipment.RUnlock()
+	return out
+}
+
+func collectAdvancedPowerFabaoSlots(p *player.Player) [player.FabaoEquipSlotCount]*player.Item {
+	var slots [player.FabaoEquipSlotCount]*player.Item
+	if p == nil {
+		return slots
+	}
+	if p.Fabao != nil {
+		for i := 0; i < player.FabaoEquipSlotCount; i++ {
+			slots[i] = p.Fabao.Slots[i]
+		}
+	}
+	if slots[0] == nil && slots[1] == nil && slots[2] == nil && p.Equipment != nil {
+		p.Equipment.RLock()
+		if it := p.Equipment.Slots[int16(player.EquipSlotTalisman)]; it != nil && !it.IsCostume() {
+			slots[0] = it
+		}
+		p.Equipment.RUnlock()
+	}
+	return slots
+}
+
+func formatAdvancedPowerItemIcon(item *player.Item, actionCode int, extra int64) string {
+	if item == nil {
+		return fmt.Sprintf("$%d@%d@%d", ui.AdvancedPowerEmptySlotIconID, actionCode, extra)
+	}
+	item.SyncMetaFromTemplate()
+	cProto := config.ClientPrototypeID(item.TemplateID, item.Quality)
+	return fmt.Sprintf("#%d@0@%d@%d", uint32(cProto), actionCode, extra)
+}
+
+func (e *Env[S]) openAdvancedPowerOverview(s S) {
+	p := s.Player()
+	if p == nil {
+		return
+	}
+	st := &s.PanelState().AdvancedUI
+	st.pageOpen = true
+	st.tab = ui.AdvancedTabPowerIdx
+	st.powerSubView = advancedPowerSubMain
+	st.powerDetailKind = 0
+
+	pb := player.ComputePlayerPowerBreakdown(p)
+	title := player.StrengthBadgeTitle(player.StrengthBadgeFromBreakdown(pb))
+	s.SendUIFormOpen(ui.AdvancedFormID, "180.ui", ui.BuildAdvancedPowerOverviewUI())
+	_ = s.SendPacket(ui.AdvancedPowerOverviewStylePacket())
+	s.SendUIText(ui.AdvancedFormBase, "实力详细评定_@确定_@返回")
+	s.SendUIText(ui.AdvancedPowerTitleLbl, fmt.Sprintf("0当前称号：%s", title))
+	s.SendUIText(ui.AdvancedPowerExplainBtn, "0说明")
+
+	rows := buildAdvancedPowerOverviewRows(pb)
+	cells := make([]string, 0, len(rows)*2)
+	for _, r := range rows {
+		cells = append(cells,
+			fmt.Sprintf("%s%s@%d@%d", r.color, r.label, ui.AdvancedPowerDirectActionCode, r.kind),
+			fmt.Sprintf("%s%s@%d@%d", r.color, r.value, ui.AdvancedPowerDirectActionCode, r.kind),
+		)
+	}
+	s.SendUIText(ui.AdvancedPowerTable, strings.Join(cells, "_@"))
+}
+
+func (e *Env[S]) openAdvancedPowerExplain(s S) {
+	st := &s.PanelState().AdvancedUI
+	st.pageOpen = true
+	st.tab = ui.AdvancedTabPowerIdx
+	st.powerSubView = advancedPowerSubExplain
+	st.powerDetailKind = 0
+
+	s.SendUIFormOpen(ui.AdvancedFormID, "180.ui", ui.BuildAdvancedPowerExplainUI())
+	_ = s.SendPacket(ui.AdvancedPowerExplainStylePacket())
+	s.SendUIText(ui.AdvancedFormBase, "实力说明_@确定_@返回")
+	s.SendUIText(ui.AdvancedPowerExplainIntro, "*0阁下实力达到一定程度后可获得下列称号:")
+
+	explainRows := [][2]string{
+		{"实力称号", "实力分数"},
+		{"平民", "基础 0-49"},
+		{"武夫", "基础 50-99"},
+		{"勇者", "基础 100-149"},
+		{"侠士", "基础 150-299"},
+		{"校尉", "基础 300-349"},
+		{"都督", "基础 350-399"},
+		{"将军", "基础 400-449"},
+		{"王者", "基础 450-499"},
+		{"追仙", "基础 500-549"},
+		{"尊神", "基础 550~"},
+		{"仙帝", "基础 550~"},
+		{" ", "基础+额外 1000~"},
+		{"神皇", "基础 950~"},
+		{" ", "基础+额外 2000~"},
+		{"神圣", "基础 1200~"},
+		{" ", "基础+额外 3000~"},
+		{"无天", "基础 1400~"},
+		{" ", "基础+额外 3500~"},
+	}
+	cells := make([]string, 0, len(explainRows)*2)
+	for _, r := range explainRows {
+		cells = append(cells, "9"+r[0], "9"+r[1])
+	}
+	s.SendUIText(ui.AdvancedPowerExplainTable, strings.Join(cells, "_@"))
+}
+
+func (e *Env[S]) openAdvancedPowerDetail(s S, kind int8) {
+	p := s.Player()
+	if p == nil {
+		return
+	}
+	st := &s.PanelState().AdvancedUI
+	st.pageOpen = true
+	st.tab = ui.AdvancedTabPowerIdx
+	st.powerSubView = advancedPowerSubDetail
+	st.powerDetailKind = kind
+
+	var (
+		title string
+		cols  []int16
+		rowH  int8 = 19
+		cells []string
+		rows  int
+		total int
+	)
+	act := ui.AdvancedPowerDirectActionCode
+
+	switch kind {
+	case powerDetailEquipQuality, powerDetailEquipSocket, powerDetailEquipSuperior,
+		powerDetailEquipEnhance, powerDetailEquipQual, powerDetailEquipRefine, powerDetailEquipExtra:
+		cols = []int16{22, 92, 54, 44}
+		switch kind {
+		case powerDetailEquipQuality:
+			title = "装备品质"
+		case powerDetailEquipSocket:
+			title = "装备凹槽"
+		case powerDetailEquipSuperior:
+			title = "装备优质"
+		case powerDetailEquipEnhance:
+			title = "装备追加"
+		case powerDetailEquipQual:
+			title = "装备资质"
+		case powerDetailEquipRefine:
+			title = "装备炼化"
+		case powerDetailEquipExtra:
+			title = "装备附加"
+		}
+		items := collectAdvancedPowerEquippedItems(p)
+		if len(items) == 0 {
+			rows = 1
+			cells = append(cells,
+				fmt.Sprintf("$%d@%d@0", ui.AdvancedPowerEmptySlotIconID, act),
+				fmt.Sprintf("0暂无已穿戴装备@%d@0", act),
+				fmt.Sprintf("0无@%d@0", act),
+				fmt.Sprintf("0+0@%d@0", act),
+			)
+		} else {
+			for _, it := range items {
+				isWing := it.Slot == player.EquipSlotWing || it.IsWing()
+				var stateText string
+				var score int
+				switch kind {
+				case powerDetailEquipQuality:
+					stateText = config.QualityTierName(it.Quality)
+					score = player.EquipQualityPower(it.Quality)
+				case powerDetailEquipSocket:
+					if isWing {
+						stateText = "无洞"
+					} else {
+						sc := player.ItemEffectiveSocketCount(it)
+						stateText = fmt.Sprintf("%d洞", sc)
+						score = sc
+					}
+				case powerDetailEquipSuperior:
+					if isWing {
+						cnt := 0
+						for _, g := range it.InlaidGems {
+							if config.IsCraftedFeatherTemplateID(g.GemID) {
+								cnt++
+							}
+						}
+						stateText = fmt.Sprintf("%d根羽", cnt)
+						score = player.WingFeatherSuperiorPower(it)
+					} else {
+						cnt := len(it.InlaidGems)
+						stateText = fmt.Sprintf("%d颗宝石", cnt)
+						score = player.EquipGemSuperiorPower(cnt)
+					}
+				case powerDetailEquipEnhance:
+					stateText = fmt.Sprintf("+%d", it.AppendLevel)
+					score = player.EquipAppendPower(it)
+				case powerDetailEquipQual:
+					if isWing {
+						stateText = "普通"
+					} else {
+						stateText = advancedPowerBestQualName(it)
+						score = player.EquipQualificationPower(it)
+					}
+				case powerDetailEquipRefine:
+					if isWing {
+						stateText = "无炼化"
+					} else {
+						stateText = "0星"
+					}
+				case powerDetailEquipExtra:
+					if isWing {
+						stateText = "无附加"
+					} else {
+						sum := player.EquipBonusPointsSum(it)
+						stateText = fmt.Sprintf("+%d", sum)
+						score = player.EquipExtraAttrItemPower(it)
+					}
+				}
+				total += score
+				colorDigit := forgeTitleColorDigit(it.Quality)
+				cells = append(cells,
+					formatAdvancedPowerItemIcon(it, act, it.InstanceID),
+					fmt.Sprintf("%d%s@%d@%d", colorDigit, advancedPowerEquipDisplayName(it), act, it.InstanceID),
+					fmt.Sprintf("0%s@%d@%d", stateText, act, it.InstanceID),
+					fmt.Sprintf("0+%d@%d@%d", score, act, it.InstanceID),
+				)
+				rows++
+			}
+		}
+
+	case powerDetailWingLevel:
+		title = "实力详细评定"
+		cols = []int16{22, 92, 54, 44}
+		var wingItem *player.Item
+		if p.Equipment != nil {
+			p.Equipment.RLock()
+			wingItem = p.Equipment.Slots[int16(player.EquipSlotWing)]
+			p.Equipment.RUnlock()
+		}
+		dispLv, score := player.WingLevelInfoAndPower(p, wingItem)
+		total = score
+		rows = 1
+		if wingItem != nil {
+			colorDigit := forgeTitleColorDigit(wingItem.Quality)
+			cells = append(cells,
+				formatAdvancedPowerItemIcon(wingItem, act, wingItem.InstanceID),
+				fmt.Sprintf("%d%s@%d@%d", colorDigit, wingItem.Name, act, wingItem.InstanceID),
+				fmt.Sprintf("0%d@%d@%d", dispLv, act, wingItem.InstanceID),
+				fmt.Sprintf("0+%d@%d@%d", score, act, wingItem.InstanceID),
+			)
+		} else {
+			cells = append(cells,
+				fmt.Sprintf("$%d@%d@0", ui.AdvancedPowerEmptySlotIconID, act),
+				fmt.Sprintf("0无装备@%d@0", act),
+				fmt.Sprintf("0%d@%d@0", dispLv, act),
+				fmt.Sprintf("0+%d@%d@0", score, act),
+			)
+		}
+
+	case powerDetailCultivation:
+		title = "人物修炼总和"
+		cols = []int16{118, 94}
+		rowH = 18
+		normal := 0
+		for _, lv := range []int8{p.Cultivations.AttackLevel, p.Cultivations.DefenseLevel, p.Cultivations.MagDefLevel, p.Cultivations.SealResLevel} {
+			if lv > 0 {
+				normal += int(lv)
+			}
+		}
+		total = normal
+		rows = 3
+		cells = []string{
+			"0普通修炼", fmt.Sprintf("0+%d", normal),
+			"0天书修炼", "0+0",
+			"0帮派修炼", "0+0",
+		}
+
+	case powerDetailMohunCount:
+		title = "魔魂数量"
+		cols = []int16{118, 94}
+		rowH = 18
+		cnt := 0
+		if p.Mohun != nil {
+			for _, orb := range p.Mohun.Equipped {
+				if orb != nil {
+					cnt++
+				}
+			}
+		}
+		total = cnt
+		rows = 1
+		cells = []string{"0魔魂装备数", fmt.Sprintf("0+%d", cnt)}
+
+	case powerDetailMohunQuality, powerDetailMohunLevel:
+		cols = []int16{22, 92, 54, 44}
+		if kind == powerDetailMohunQuality {
+			title = "魔魂品质"
+		} else {
+			title = "魔魂等级"
+		}
+		if p.Mohun != nil {
+			for _, orb := range p.Mohun.Equipped {
+				if orb == nil {
+					continue
+				}
+				name := orb.Name
+				if k, ok := mohun.FindKind(orb.KindID); ok && name == "" {
+					name = k.Name
+				}
+				lv := int(orb.Level)
+				if lv < 1 {
+					lv = 1
+				}
+				protoID := orb.ProtoID()
+				colorDigit := forgeTitleColorDigit(orb.Quality)
+				var stateText string
+				var score int
+				if kind == powerDetailMohunQuality {
+					name = fmt.Sprintf("%sLV%d", name, lv)
+					stateText = config.QualityTierName(orb.Quality)
+					score = player.FabaoQualityPower(orb.Quality)
+				} else {
+					stateText = fmt.Sprintf("LV%d", lv)
+					score = lv
+				}
+				total += score
+				cells = append(cells,
+					fmt.Sprintf("#%d@0@%d@0", uint32(protoID), act),
+					fmt.Sprintf("%d%s@%d@0", colorDigit, name, act),
+					fmt.Sprintf("0%s@%d@0", stateText, act),
+					fmt.Sprintf("0+%d@%d@0", score, act),
+				)
+				rows++
+			}
+		}
+		if rows == 0 {
+			rows = 1
+			cells = []string{
+				fmt.Sprintf("$%d@%d@0", ui.AdvancedPowerEmptySlotIconID, act),
+				"0未装备魔魂",
+				"0无",
+				"0+0",
+			}
+		}
+
+	case powerDetailWuhunLevel:
+		title = "实力详细评定"
+		cols = []int16{22, 128, 62}
+		rowH = 18
+		ws := p.EnsureMartialSoul()
+		for i := 0; i < wuhun.SlotCount; i++ {
+			star := ws.SlotStars[i]
+			if star < 0 {
+				star = 0
+			}
+			score := int(star) / 2
+			total += score
+			cells = append(cells,
+				player.WuhunSlotCellSpec(i, star),
+				fmt.Sprintf("0%s%d星", wuhun.SlotDefs[i].StarName, star),
+				fmt.Sprintf("0+%d", score),
+			)
+			rows++
+		}
+
+	case powerDetailFabaoQuality, powerDetailFabaoSocket, powerDetailFabaoSuperior, powerDetailFabaoAppend:
+		cols = []int16{22, 92, 54, 44}
+		switch kind {
+		case powerDetailFabaoQuality:
+			title = "法宝品质"
+		case powerDetailFabaoSocket:
+			title = "法宝凹槽"
+		case powerDetailFabaoSuperior:
+			title = "法宝优质"
+		case powerDetailFabaoAppend:
+			title = "法宝追加"
+		}
+		fSlots := collectAdvancedPowerFabaoSlots(p)
+		for i := 0; i < player.FabaoEquipSlotCount; i++ {
+			it := fSlots[i]
+			if it == nil {
+				cells = append(cells,
+					fmt.Sprintf("$%d@%d@0", ui.AdvancedPowerEmptySlotIconID, act),
+					fmt.Sprintf("0无装备@%d@0", act),
+					fmt.Sprintf("0无@%d@0", act),
+					fmt.Sprintf("0+0@%d@0", act),
+				)
+				rows++
+				continue
+			}
+			var stateText string
+			var score int
+			appendLv := it.FabaoAppendLevel
+			if appendLv <= 0 {
+				appendLv = int16(it.AppendLevel)
+			}
+			switch kind {
+			case powerDetailFabaoQuality:
+				stateText = config.QualityTierName(it.Quality)
+				score = player.FabaoQualityPower(it.Quality)
+			case powerDetailFabaoSocket:
+				sc := player.ItemEffectiveSocketCount(it)
+				stateText = fmt.Sprintf("%d洞", sc)
+				score = sc
+			case powerDetailFabaoSuperior:
+				cnt := len(it.InlaidGems)
+				stateText = fmt.Sprintf("%d颗宝石", cnt)
+				score = player.FabaoGemSuperiorPower(cnt)
+			case powerDetailFabaoAppend:
+				stateText = fmt.Sprintf("+%d", appendLv)
+				score = player.FabaoAppendPower(appendLv)
+			}
+			total += score
+			colorDigit := forgeTitleColorDigit(it.Quality)
+			display := fabao.FormatFabaoDisplayTitle(it.Name, it.RequiredLevel, 0)
+			cells = append(cells,
+				formatAdvancedPowerItemIcon(it, act, it.InstanceID),
+				fmt.Sprintf("%d%s@%d@%d", colorDigit, display, act, it.InstanceID),
+				fmt.Sprintf("0%s@%d@%d", stateText, act, it.InstanceID),
+				fmt.Sprintf("0+%d@%d@%d", score, act, it.InstanceID),
+			)
+			rows++
+		}
+
+	default:
+		e.openAdvancedPowerOverview(s)
+		return
+	}
+
+	s.SendUIFormOpen(ui.AdvancedFormID, "180.ui", ui.BuildAdvancedPowerDetailUI(cols, rows, rowH))
+	_ = s.SendPacket(ui.AdvancedPowerDetailStylePacket(rows > 0))
+	s.SendUIText(ui.AdvancedFormBase, title+"_@确定_@返回")
+	if rows > 0 {
+		s.SendUIText(ui.AdvancedPowerDetailTable, strings.Join(cells, "_@"))
+	}
+	s.SendUIText(ui.AdvancedPowerDetailTotalLbl, fmt.Sprintf("0本项总得分：  %d", total))
+}
+
+func (e *Env[S]) handleAdvancedPowerUIForm(s S, pkt *protocol.Packet, resourceID, extra int32) {
+	st := &s.PanelState().AdvancedUI
+	if resourceID == ui.AdvancedSoftRight {
+		if st.powerSubView == advancedPowerSubExplain || st.powerSubView == advancedPowerSubDetail {
+			e.openAdvancedPowerOverview(s)
+			return
+		}
+		e.OpenAdvancedPanelOnTab(s, ui.AdvancedTabStatusIdx)
+		return
+	}
+	if resourceID == ui.AdvancedPowerExplainBtn {
+		e.openAdvancedPowerExplain(s)
+		return
+	}
+	if resourceID == ui.AdvancedPowerTable {
+		var kind int8
+		if pkt != nil && len(pkt.Elements) >= 4 {
+			if kVal, ok := pkt.GetInteger(3); ok {
+				kind = int8(kVal)
+			}
+		}
+		if kind == 0 && extra > 0 {
+			kind = int8(extra)
+		}
+		if kind == 0 && pkt != nil && len(pkt.Elements) >= 9 {
+			if cellIdx, ok := pkt.GetInteger(8); ok && cellIdx >= 0 {
+				rows := buildAdvancedPowerOverviewRows(player.ComputePlayerPowerBreakdown(s.Player()))
+				row := int(cellIdx) / 2
+				if row >= 0 && row < len(rows) {
+					kind = rows[row].kind
+				}
+			}
+		}
+		if kind > 0 {
+			e.openAdvancedPowerDetail(s, kind)
+		}
+		return
+	}
+	if resourceID == ui.AdvancedPowerDetailTable {
+		if st.powerDetailKind == powerDetailCultivation ||
+			st.powerDetailKind == powerDetailMohunCount ||
+			st.powerDetailKind == powerDetailMohunQuality ||
+			st.powerDetailKind == powerDetailMohunLevel ||
+			st.powerDetailKind == powerDetailWuhunLevel {
+			return
+		}
+		var instID int64
+		if pkt != nil && len(pkt.Elements) >= 4 {
+			if v, ok := pkt.GetInteger(3); ok && v > 0 {
+				instID = v
+			}
+		}
+		if instID == 0 && extra > 0 {
+			instID = int64(extra)
+		}
+		if instID > 0 && e.ResolveItemDetail != nil {
+			protoID, desc := e.ResolveItemDetail(s.Player(), int32(instID))
+			if desc != "" {
+				s.SendItemDetail(protoID, desc)
+			}
+		}
+	}
+}
+
 // OpenAdvancedPanelOnTab 按指定页签（0状态、1实力、2货币、3活跃）打开人物高级界面
 func (e *Env[S]) OpenAdvancedPanelOnTab(s S, tab int) bool {
 	if s.IsNil() || s.Player() == nil {
@@ -1426,6 +2073,13 @@ func (e *Env[S]) OpenAdvancedPanelOnTab(s S, tab int) bool {
 	s.CloseMutuallyExclusivePanels()
 	s.PanelState().AdvancedUI.pageOpen = true
 	s.PanelState().AdvancedUI.tab = tab
+	s.PanelState().AdvancedUI.powerSubView = advancedPowerSubMain
+	s.PanelState().AdvancedUI.powerDetailKind = 0
+
+	if tab == ui.AdvancedTabPowerIdx {
+		e.openAdvancedPowerOverview(s)
+		return true
+	}
 
 	s.SendUIFormOpen(ui.AdvancedFormID, "180.ui", ui.BuildAdvancedPanelUI(tab))
 
@@ -1441,7 +2095,7 @@ func (e *Env[S]) closeAdvancedPanel(s S) {
 	s.SendUIFormClose(ui.AdvancedFormID)
 }
 
-func (e *Env[S]) handleAdvancedUIForm(s S, subCmd, resourceID int32) {
+func (e *Env[S]) handleAdvancedUIForm(s S, pkt *protocol.Packet, subCmd, resourceID, extra int32) {
 	if s.Player() == nil {
 		return
 	}
@@ -1449,8 +2103,9 @@ func (e *Env[S]) handleAdvancedUIForm(s S, subCmd, resourceID int32) {
 		s.PanelState().AdvancedUI.pageOpen = false
 		return
 	}
-	if resourceID == ui.AdvancedSoftLeft && s.PanelState().AdvancedUI.tab == ui.AdvancedTabPowerIdx {
-		e.OpenPowerRankPanelAt(s, ui.PowerRankKindPower, 0, false)
+	if s.PanelState().AdvancedUI.tab == ui.AdvancedTabPowerIdx &&
+		resourceID != ui.AdvancedTabStatus && resourceID != ui.AdvancedTabCurrency && resourceID != ui.AdvancedTabActive {
+		e.handleAdvancedPowerUIForm(s, pkt, resourceID, extra)
 		return
 	}
 	if resourceID == ui.AdvancedSoftRight {
@@ -1479,7 +2134,9 @@ func (e *Env[S]) handleAdvancedUIForm(s S, subCmd, resourceID int32) {
 		targetTab = s.PanelState().AdvancedUI.tab
 	}
 
-	layoutChanged := (targetTab == ui.AdvancedTabCurrencyIdx) != (s.PanelState().AdvancedUI.tab == ui.AdvancedTabCurrencyIdx)
+	curTab := s.PanelState().AdvancedUI.tab
+	layoutChanged := (targetTab == ui.AdvancedTabCurrencyIdx) != (curTab == ui.AdvancedTabCurrencyIdx) ||
+		(targetTab == ui.AdvancedTabPowerIdx) != (curTab == ui.AdvancedTabPowerIdx)
 	if !s.PanelState().AdvancedUI.pageOpen || layoutChanged {
 		e.OpenAdvancedPanelOnTab(s, targetTab)
 		return

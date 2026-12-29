@@ -21,6 +21,7 @@ type BattleSession struct {
 	round                int32
 	nextEffectKey        int16
 	followUpHitThisRound map[int32]bool
+	roundActedUnits      map[int32]bool
 	npcDef               *npc.Definition
 	playerUnitID         int32
 	playerPosition       int16
@@ -650,6 +651,11 @@ func (e *Env) startBattleWithEnemiesAndHook(s Session, npcDef *npc.Definition, e
 	e.sendBattleCombatants(s)
 	e.applyStartOfBattleToggleSkill(s)
 	if b := s.BattleState().Battle; b != nil {
+		if shadowEffs := applyStartOfBattleShadowHeart(b.playerUnitID, s.Player().HP, s.Player(), &b.playerBuffs); len(shadowEffs) > 0 {
+			immPkt := newBattleImmediateEffectsPacket(shadowEffs...)
+			_ = s.SendPacket(immPkt)
+			b.deliverToSpectators(immPkt)
+		}
 		for _, availPkt := range buildBattleSkillAvailabilityPackets(&b.skillAvail, battleSkillAvailContext{
 			Player:          s.Player(),
 			HP:              s.Player().HP,
@@ -659,6 +665,7 @@ func (e *Env) startBattleWithEnemiesAndHook(s Session, npcDef *npc.Definition, e
 			Cooldowns:       b.cooldowns,
 			FabaoUsedCounts: b.fabaoCastCounts,
 			OwnPet:          b.pet,
+			Buffs:           b.playerBuffs,
 		}) {
 			_ = s.SendPacket(availPkt)
 		}
@@ -830,12 +837,12 @@ func (e *Env) resolveBattleSkill(s Session, cmd BattleCommand) (*config.SkillLog
 			return logic, sk.Name, lvl
 		}
 	}
-	logic := config.GetSkillLogic("御剑诀")
-	lvl, _ := e.LookupLearnedSkillLevel(s, "御剑诀", 111081)
+	logic := config.GetSkillLogic("万剑归宗")
+	lvl, _ := e.LookupLearnedSkillLevel(s, "万剑归宗", 111082)
 	if lvl <= 0 {
 		lvl = 1
 	}
-	return logic, "御剑诀", lvl
+	return logic, "万剑归宗", lvl
 }
 
 func (e *Env) markSoloAutoRestoreOnDeathLocked(s Session) {

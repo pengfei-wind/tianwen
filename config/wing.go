@@ -10,9 +10,9 @@ type WingType int8
 
 const (
 	WingTypeNone     WingType = 0 // 非羽翼装备
-	WingTypePhysical WingType = 1 // 物理输出向（曜崩之羽）
-	WingTypeMagical  WingType = 2 // 法术输出向（罗象之羽）
-	WingTypeDefense  WingType = 3 // 气血双防回避向（影彩之羽）
+	WingTypePhysical WingType = 1 // 物理输出向（冥血翼）
+	WingTypeMagical  WingType = 2 // 法术输出向（凰焰翼）
+	WingTypeDefense  WingType = 3 // 气血双防回避向（寒灵翼）
 )
 
 const (
@@ -67,11 +67,11 @@ func ResolveWingType(templateID int32, name string) WingType {
 		}
 	}
 	switch {
-	case strings.Contains(name, "曜崩"):
+	case strings.Contains(name, "冥血"), strings.Contains(name, "曜崩"):
 		return WingTypePhysical
-	case strings.Contains(name, "罗象"):
+	case strings.Contains(name, "凰焰"), strings.Contains(name, "罗象"):
 		return WingTypeMagical
-	case strings.Contains(name, "影彩"), strings.Contains(name, "寒灵"), strings.Contains(name, "寒冰"):
+	case strings.Contains(name, "寒灵"), strings.Contains(name, "寒冰"), strings.Contains(name, "影彩"):
 		return WingTypeDefense
 	default:
 		return WingTypeNone
@@ -120,6 +120,56 @@ func WingTotalLayer(requiredLevel int16, layer int8) int {
 	realmIdx, _ := WingRealmInfo(requiredLevel)
 	normLayer := int(NormalizeWingLayer(layer))
 	return realmIdx*int(WingMaxLayer) + normLayer
+}
+
+// WingQualityTierName 返回羽翼五阶品质对应的原版名称（荧彩/辉金/耀烨/炽焰/煌仙）
+func WingQualityTierName(tier int8) string {
+	switch tier {
+	case QualityGood:
+		return "辉金"
+	case QualityFine:
+		return "耀烨"
+	case QualityExquisite:
+		return "炽焰"
+	case QualityImmortal:
+		return "煌仙"
+	default:
+		return "荧彩"
+	}
+}
+
+// WingQualityPrefix 返回羽翼五阶品质对应的名称前缀与中点
+func WingQualityPrefix(tier int8) string {
+	switch tier {
+	case QualityGood:
+		return "辉·"
+	case QualityFine:
+		return "耀·"
+	case QualityExquisite:
+		return "炽·"
+	case QualityImmortal:
+		return "煌·"
+	default:
+		return "荧·"
+	}
+}
+
+// StripWingQualityPrefix 去除羽翼名称开头可能存在的五阶品质前缀与中点
+func StripWingQualityPrefix(name string) string {
+	for _, prefix := range []string{"荧·", "辉·", "耀·", "炽·", "煌·"} {
+		if strings.HasPrefix(name, prefix) {
+			return strings.TrimPrefix(name, prefix)
+		}
+	}
+	return name
+}
+
+// FormatWingDisplayName 按品质阶位为羽翼基础名拼接对应单字前缀与中点
+func FormatWingDisplayName(baseName string, qualityTier int8) string {
+	if baseName == "" {
+		return ""
+	}
+	return WingQualityPrefix(qualityTier) + StripWingQualityPrefix(baseName)
 }
 
 // WingQualityBonusTenths 返回不同品质附带的羽翼强化十分比加成

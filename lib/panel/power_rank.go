@@ -127,7 +127,7 @@ func buildPowerRankEntryFromPlayer(p *player.Player, online bool) (PowerRankEntr
 		ExtraTotal:    pb.ExtraTotal,
 		GrandTotal:    pb.GrandTotal,
 		Wealth:        silver + storageSilver,
-		Badge:         player.StrengthBadgeFromPower(pb.GrandTotal),
+		Badge:         player.StrengthBadgeFromBreakdown(pb),
 		Online:        online,
 	}, true
 }

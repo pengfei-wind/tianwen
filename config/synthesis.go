@@ -7,8 +7,17 @@ import (
 
 // 一等打造材料模板编号（无符号值位于客户端合成/分解区间 2410012100..2418462508）
 const (
-	MaterialSilverTier1ID  int32 = -1884955196 // 无符号 2410012100，一等纯银
+	MaterialSilverTier1ID  int32 = -1884955192 // 无符号 2410012104，一等纯银
+	MaterialSilverTier2ID  int32 = -1884945192 // 无符号 2410022104，二等纯银
+	MaterialSilverTier3ID  int32 = -1884935192 // 无符号 2410032104，三等纯银
+	MaterialSilverTier4ID  int32 = -1884925192 // 无符号 2410042104，四等纯银
+	MaterialSilverTier5ID  int32 = -1884915192 // 无符号 2410052104，五等纯银
+	MaterialSilverTier6ID  int32 = -1884905192 // 无符号 2410062104，六等纯银
+	MaterialSilverTier7ID  int32 = -1884895192 // 无符号 2410072104，七等纯银
 	MaterialIronTier1ID    int32 = -1884855195 // 无符号 2410112101，一等玄铁
+
+	// 仙晶商城五等纯银售价
+	SilverTier5ShopPriceCrystal int32 = 25
 	MaterialWoodTier1ID    int32 = -1884755194 // 无符号 2410212102，一等灵木
 	MaterialSilkTier1ID    int32 = -1884655193 // 无符号 2410312103，一等云锦
 	MaterialLeatherTier1ID int32 = -1884555192 // 无符号 2410412104，一等兽皮
@@ -51,7 +60,7 @@ var materialTierLabels = [7]string{
 }
 
 var materialFamilySpecs = []materialFamilySpec{
-	{baseU32: 2410002100, family: "纯银", maxTier: 7, usage: "精炼饰品与兵刃的银质灵材"},
+	{baseU32: 2410002104, family: "纯银", maxTier: 7, usage: "精炼饰品与兵刃的银质灵材"},
 	{baseU32: 2410102101, family: "玄铁", maxTier: 7, usage: "锻造重甲与神兵的玄铁矿材"},
 	{baseU32: 2410202102, family: "灵木", maxTier: 7, usage: "雕琢法杖与长弓的灵木良材"},
 	{baseU32: 2410302103, family: "云锦", maxTier: 7, usage: "缝制法袍与披风的云锦织材"},
@@ -63,6 +72,7 @@ var materialFamilySpecs = []materialFamilySpec{
 var (
 	materialTemplateList []*MaterialTemplate
 	materialTemplateMap  map[int32]*MaterialTemplate
+	silverByTierMap      map[int8]*MaterialTemplate
 	bronzeByTierMap      map[int8]*MaterialTemplate
 	fireEssenceByTierMap map[int8]*MaterialTemplate
 )
@@ -70,6 +80,7 @@ var (
 func init() {
 	materialTemplateList = make([]*MaterialTemplate, 0, len(materialFamilySpecs)*7)
 	materialTemplateMap = make(map[int32]*MaterialTemplate, len(materialFamilySpecs)*7)
+	silverByTierMap = make(map[int8]*MaterialTemplate, 7)
 	bronzeByTierMap = make(map[int8]*MaterialTemplate, 6)
 	fireEssenceByTierMap = make(map[int8]*MaterialTemplate, 5)
 
@@ -96,13 +107,132 @@ func init() {
 			}
 			materialTemplateList = append(materialTemplateList, tpl)
 			materialTemplateMap[tplID] = tpl
-			if fam.family == "青铜" {
+			if fam.family == "纯银" {
+				silverByTierMap[tier] = tpl
+			} else if fam.family == "青铜" {
 				bronzeByTierMap[tier] = tpl
 			} else if fam.family == "火精" {
 				fireEssenceByTierMap[tier] = tpl
 			}
 		}
 	}
+}
+
+// SilverUpgradeCost 描述普通装备升级所需的单一等阶纯银需求
+type SilverUpgradeCost struct {
+	Tier       int8
+	TemplateID int32
+	Name       string
+	Count      int32
+}
+
+// NormalizeMaterialTemplateID 将旧版纯银模板编号迁移至第 4 帧新版图标编号
+func NormalizeMaterialTemplateID(id int32) int32 {
+	u32 := uint32(id)
+	if u32%10000 == 2100 && u32 >= 2410012100 && u32 <= 2410072100 {
+		tier := (u32 - 2410002100) / 10000
+		if tier >= 1 && tier <= 7 {
+			return int32(u32 + 4)
+		}
+	}
+	return id
+}
+
+// GetSilverTemplateByTier 按纯银等阶（1~7）查询对应纯银模板
+func GetSilverTemplateByTier(tier int8) (*MaterialTemplate, bool) {
+	tpl, ok := silverByTierMap[tier]
+	return tpl, ok
+}
+
+// IsSilverTemplateID 判断模板编号是否属于纯银升级材料
+func IsSilverTemplateID(templateID int32) bool {
+	tpl, ok := materialTemplateMap[NormalizeMaterialTemplateID(templateID)]
+	return ok && tpl != nil && tpl.Family == "纯银"
+}
+
+// SilverTierOfTemplateID 返回纯银模板对应的等阶（1~7）
+func SilverTierOfTemplateID(templateID int32) (int8, bool) {
+	tpl, ok := materialTemplateMap[NormalizeMaterialTemplateID(templateID)]
+	if !ok || tpl == nil || tpl.Family != "纯银" {
+		return 0, false
+	}
+	return tpl.Tier, true
+}
+
+// equipUpgradeSilverStep 将普通装备当前等级映射为纯银消耗阶梯，35 级以前不消耗纯银
+func equipUpgradeSilverStep(curLevel int16) int {
+	switch {
+	case curLevel < 35:
+		return 0
+	case curLevel <= 44:
+		return 1
+	case curLevel <= 54:
+		return 2
+	case curLevel <= 64:
+		return 3
+	case curLevel <= 74:
+		return 4
+	case curLevel <= 84:
+		return 5
+	case curLevel <= 94:
+		return 6
+	case curLevel <= 104:
+		return 7
+	case curLevel <= 109:
+		return 8
+	case curLevel <= 114:
+		return 9
+	case curLevel <= 119:
+		return 10
+	default:
+		return 11
+	}
+}
+
+// EquipUpgradeSilverCosts 按普通装备等级与品质计算升级所需纯银列表，按高阶在前排列
+func EquipUpgradeSilverCosts(curLevel int16, quality int8) []SilverUpgradeCost {
+	step := equipUpgradeSilverStep(curLevel)
+	if step <= 0 {
+		return nil
+	}
+
+	var baseTier int8
+	switch {
+	case quality >= QualityImmortal:
+		baseTier = 4
+	case quality == QualityExquisite:
+		baseTier = 3
+	case quality == QualityFine:
+		baseTier = 2
+	default:
+		baseTier = 1
+	}
+
+	highCount := int32(step / 4)
+	lowCount := int32(step % 4)
+	var out []SilverUpgradeCost
+	if highCount > 0 {
+		highTier := baseTier + 1
+		if tpl, ok := GetSilverTemplateByTier(highTier); ok && tpl != nil {
+			out = append(out, SilverUpgradeCost{
+				Tier:       highTier,
+				TemplateID: tpl.TemplateID,
+				Name:       tpl.Name,
+				Count:      highCount,
+			})
+		}
+	}
+	if lowCount > 0 {
+		if tpl, ok := GetSilverTemplateByTier(baseTier); ok && tpl != nil {
+			out = append(out, SilverUpgradeCost{
+				Tier:       baseTier,
+				TemplateID: tpl.TemplateID,
+				Name:       tpl.Name,
+				Count:      lowCount,
+			})
+		}
+	}
+	return out
 }
 
 // GetFireEssenceTemplateByTier 按火精等阶（1~5）查询对应火精模板
@@ -149,13 +279,13 @@ func BronzeTierOfTemplateID(templateID int32) (int8, bool) {
 
 // GetMaterialTemplate 按模板编号查询打造材料配置
 func GetMaterialTemplate(templateID int32) (*MaterialTemplate, bool) {
-	tpl, ok := materialTemplateMap[templateID]
+	tpl, ok := materialTemplateMap[NormalizeMaterialTemplateID(templateID)]
 	return tpl, ok
 }
 
 // IsMaterialTemplateID 判断模板编号是否属于打造材料
 func IsMaterialTemplateID(templateID int32) bool {
-	_, ok := materialTemplateMap[templateID]
+	_, ok := materialTemplateMap[NormalizeMaterialTemplateID(templateID)]
 	return ok
 }
 

@@ -36,7 +36,7 @@ func (p *Player) EnsureFabao() *FabaoSystem {
 
 // IsFabao 判断物品是否为法宝（Type 67 新法宝或旧版法宝槽位 15）
 func (item *Item) IsFabao() bool {
-	if item == nil {
+	if item == nil || item.IsCostume() {
 		return false
 	}
 	return item.Slot == EquipSlotTalisman || fabao.IsTemplateID(item.TemplateID)
@@ -469,7 +469,7 @@ func ComputeFabaoBonusStats(p *Player) CombatStats {
 	}
 	seen := make(map[int64]bool, FabaoEquipSlotCount)
 	if p.Equipment != nil {
-		if eq := p.Equipment.Slots[int16(EquipSlotTalisman)]; eq != nil && eq.InstanceID > 0 {
+		if eq := p.Equipment.Slots[int16(EquipSlotTalisman)]; eq != nil && eq.IsFabao() && eq.InstanceID > 0 {
 			seen[eq.InstanceID] = true
 		}
 	}

@@ -1031,7 +1031,7 @@ func (p *Player) RecalculateStats() {
 		p.Build.EquipmentBonus = p.Equipment.GetBonusPoints()
 	}
 	p.TotalStats = p.computeTotalStatsLocked()
-	p.RealmBadge = StrengthBadgeFromPower(ComputePlayerPowerBreakdown(p).GrandTotal)
+	p.RealmBadge = StrengthBadgeFromBreakdown(ComputePlayerPowerBreakdown(p))
 
 	if p.HP > p.TotalStats.MaxHP || p.HP == 0 {
 		p.HP = p.TotalStats.MaxHP
@@ -1129,6 +1129,17 @@ func (p *Player) computeTotalStatsLocked() CombatStats {
 	// 武魂套装五维百分比加成
 	if p.Soul != nil && len(p.Soul.SlotStars) > 0 {
 		ApplyWuhunSetBonus(&total, WuhunSetTier(p.Soul.SlotStars))
+	}
+
+	// 被动门修按最终物理攻击力比例转化为法术攻击力（如剑宗专精）
+	var physToMagRate float64
+	for _, sk := range p.Skills.Skills {
+		if sk != nil && sk.Level > 0 {
+			physToMagRate += config.CalcPassivePhysToMagAtkRate(sk.Name, sk.Level)
+		}
+	}
+	if physToMagRate > 0 && total.PhysAtk > 0 {
+		total.MagAtk += int32(math.Round(float64(total.PhysAtk) * physToMagRate))
 	}
 
 	return total
@@ -2052,13 +2063,34 @@ func ResolvePlayerWeaponAppearance(p *Player) (weaponClass int8, imageID int32, 
 	return weaponClass, imageID, effectID
 }
 
-// PlayerArmorAppearance 身体五部位防具贴图 ID（衣服、腰带、护腿、披风、手套）
+// PlayerArmorAppearance 身体部位防具贴图 ID（常规五部位及套装覆盖时的头、肩、鞋）
 type PlayerArmorAppearance struct {
-	ArmorID  int32
-	BeltID   int32
-	PantsID  int32
-	CloakID  int32
-	GlovesID int32
+	HelmetID          int32
+	ShoulderID        int32
+	ArmorID           int32
+	BeltID            int32
+	PantsID           int32
+	CloakID           int32
+	GlovesID          int32
+	ShoesID           int32
+	IncludeFullLayers bool // 穿戴套装或卸下套装需重置头盔、护肩与鞋子时为 true
+}
+
+// DefaultHeadSpriteID 返回角色种族与性别对应的默认头部发型贴图 ID
+func DefaultHeadSpriteID(spriteID int32, gender int8) int32 {
+	avatar := ResolveAvatarID(spriteID, gender)
+	if isFemaleAppearance(spriteID, gender) {
+		return 110000000 + avatar*10000 + 3030
+	}
+	return 109000000 + avatar*10000 + 3030
+}
+
+// DefaultShoesSpriteID 返回角色性别对应的默认鞋子贴图 ID
+func DefaultShoesSpriteID(spriteID int32, gender int8) int32 {
+	if isFemaleAppearance(spriteID, gender) {
+		return 116000000
+	}
+	return 115000000
 }
 
 type armorTierEntry struct {
@@ -2161,7 +2193,7 @@ func isFemaleAppearance(spriteID int32, gender int8) bool {
 
 // IsVisualEquipSlot 判断装备槽位是否影响地图外显
 func IsVisualEquipSlot(slot EquipSlot) bool {
-	if slot == EquipSlotWeapon || slot == EquipSlotWing {
+	if slot == EquipSlotWeapon || slot == EquipSlotWing || slot == EquipSlotCostume {
 		return true
 	}
 	_, ok := armorVisualSpecs[slot]
@@ -2212,11 +2244,40 @@ func resolveEquipmentRequiredLevel(item *Item) int16 {
 	return reqLevel
 }
 
-// ResolvePlayerArmorAppearance 解析玩家防具外观
+// ResolvePlayerArmorAppearance 解析玩家防具外观；若穿戴套装时装则覆盖全部八个部位
 func ResolvePlayerArmorAppearance(p *Player) PlayerArmorAppearance {
 	if p == nil || p.Equipment == nil {
 		return PlayerArmorAppearance{}
 	}
+	defaultHead := DefaultHeadSpriteID(p.SpriteID, p.Gender)
+	defaultShoes := DefaultShoesSpriteID(p.SpriteID, p.Gender)
+
+	p.Equipment.mu.RLock()
+	if costume := p.Equipment.Slots[int16(EquipSlotCostume)]; costume != nil && costume.IsCostume() {
+		if tpl, ok := config.GetCostumeTemplate(costume.TemplateID); ok && tpl != nil {
+			app := tpl.Male
+			if isFemaleAppearance(p.SpriteID, p.Gender) {
+				app = tpl.Female
+			}
+			helmetID := app.HelmetID
+			if helmetID == 0 {
+				helmetID = defaultHead
+			}
+			p.Equipment.mu.RUnlock()
+			return PlayerArmorAppearance{
+				HelmetID:          helmetID,
+				ShoulderID:        app.ShoulderID,
+				ArmorID:           app.ArmorID,
+				BeltID:            app.BeltID,
+				PantsID:           app.PantsID,
+				CloakID:           app.CloakID,
+				GlovesID:          app.GlovesID,
+				ShoesID:           app.ShoesID,
+				IncludeFullLayers: true,
+			}
+		}
+	}
+
 	resolveSlot := func(slot EquipSlot) int32 {
 		it := p.Equipment.Slots[int16(slot)]
 		if it == nil {
@@ -2225,13 +2286,15 @@ func ResolvePlayerArmorAppearance(p *Player) PlayerArmorAppearance {
 		return ResolveArmorAppearance(slot, p.SpriteID, p.Gender, true, resolveEquipmentRequiredLevel(it))
 	}
 
-	p.Equipment.mu.RLock()
 	visual := PlayerArmorAppearance{
-		ArmorID:  resolveSlot(EquipSlotArmor),
-		BeltID:   resolveSlot(EquipSlotBelt),
-		PantsID:  resolveSlot(EquipSlotPants),
-		CloakID:  resolveSlot(EquipSlotCloak),
-		GlovesID: resolveSlot(EquipSlotGloves),
+		HelmetID:   defaultHead,
+		ShoulderID: 0,
+		ArmorID:    resolveSlot(EquipSlotArmor),
+		BeltID:     resolveSlot(EquipSlotBelt),
+		PantsID:    resolveSlot(EquipSlotPants),
+		CloakID:    resolveSlot(EquipSlotCloak),
+		GlovesID:   resolveSlot(EquipSlotGloves),
+		ShoesID:    defaultShoes,
 	}
 	p.Equipment.mu.RUnlock()
 	return visual

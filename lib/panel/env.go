@@ -377,8 +377,10 @@ type giftPanelState struct {
 func (st *giftPanelState) reset() { *st = giftPanelState{} }
 
 type advancedPanelState struct {
-	pageOpen bool
-	tab      int
+	pageOpen        bool
+	tab             int
+	powerSubView    int8
+	powerDetailKind int8
 }
 
 func (st *advancedPanelState) reset() { *st = advancedPanelState{} }

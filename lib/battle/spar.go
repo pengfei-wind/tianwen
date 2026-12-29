@@ -137,6 +137,7 @@ type SparBattle struct {
 	round                int32
 	nextEffectKey        int16
 	followUpHitThisRound map[int32]bool
+	roundActedUnits      map[int32]bool
 	turnOpenedAt         time.Time
 	awaitingAck          bool
 	ackCtrl              battleAckController
@@ -730,6 +731,7 @@ func (sb *SparBattle) start() {
 	}
 	for _, f := range sb.fighters {
 		if sb.isActiveFighter(f) {
+			introEffects = append(introEffects, applyStartOfBattleShadowHeart(f.unitID, f.hp, f.player, &f.buffs)...)
 			introEffects = append(introEffects, collectStartOfRoundManaRegenEffects(f.unitID, f.hp, &f.mp, f.maxMP, f.buffs, f.baseStats.EquipEffects)...)
 			if f.pet != nil && f.pet.HP > 0 {
 				introEffects = append(introEffects, collectStartOfRoundManaRegenEffects(f.pet.ID, f.pet.HP, &f.pet.MP, f.pet.MaxMP, f.pet.Buffs, battleEquipEffects{})...)
@@ -753,6 +755,7 @@ func (sb *SparBattle) start() {
 				FabaoUsedCounts:   viewer.fabaoCastCounts,
 				OwnPet:            viewer.pet,
 				HasLivingEnemyPet: sb.hasLivingEnemyPetLocked(viewer.camp),
+				Buffs:             viewer.buffs,
 			}) {
 				out = append(out, battleOutboundPacket{dst: viewer.session, pkt: availPkt})
 			}

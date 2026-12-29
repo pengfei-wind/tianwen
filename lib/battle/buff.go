@@ -259,6 +259,8 @@ func buildActiveBuffFromConfig(cfg *config.SkillBuffConfig, clientSkillID int32,
 		DisplayText:    cfg.DisplayText,
 		DisplayVisual:  cfg.DisplayVisual,
 		SkillLevel:     int32(skillLevel),
+		Stacks:         1,
+		MaxStacks:      cfg.MaxStacks,
 		Effects:        cfg.Effects,
 	}
 	if ab.Name == "" {
@@ -316,6 +318,10 @@ func calcSkillDamageBonusFromBuffs(buffs []ActiveBuff, logic *config.SkillLogic)
 				continue
 			}
 			switch eff.EffectKey {
+			case "雷伤":
+				if logic.Formula.EffectType == config.EffectTypeMagicalDamage && logic.Element == "雷" {
+					bonus += eff.Calc(bf.SkillLevel)
+				}
 			case "法伤":
 				if logic.Formula.EffectType == config.EffectTypeMagicalDamage {
 					bonus += eff.Calc(bf.SkillLevel)
@@ -341,6 +347,30 @@ func calcSkillDamageBonusFromBuffs(buffs []ActiveBuff, logic *config.SkillLogic)
 				if bf.Element != "" && (bf.Element == logic.Element || strings.Contains(logic.Name, bf.Element)) {
 					bonus += bf.Rate
 				}
+			}
+		}
+	}
+	return bonus
+}
+
+// calcNormalAttackDamageBonusFromBuffs 计算生效状态对普通攻击的伤害百分比加成（物伤或法伤）
+func calcNormalAttackDamageBonusFromBuffs(buffs []ActiveBuff, isMagical bool) float64 {
+	if len(buffs) == 0 {
+		return 0
+	}
+	bonus := 0.0
+	for _, bf := range buffs {
+		if bf.RemainingTurns <= 0 && !bf.IsPermanent {
+			continue
+		}
+		for _, eff := range bf.Effects {
+			if !eff.IsPercent {
+				continue
+			}
+			if isMagical && eff.EffectKey == "法伤" {
+				bonus += eff.Calc(bf.SkillLevel)
+			} else if !isMagical && eff.EffectKey == "物伤" {
+				bonus += eff.Calc(bf.SkillLevel)
 			}
 		}
 	}
@@ -414,10 +444,14 @@ func applyBuffsToCombatStats(buffs []ActiveBuff, base config.BattleStats, isMagi
 				out.CritDamageBonus += v
 			case "暴伤回避":
 				out.CritDamageResist += v
+			case "物暴伤回避":
+				out.PhysCritDamageResist += v
 			case "闪避":
 				out.DodgeRate += v
 			case "减伤":
 				out.DefenseBonus += v
+			case "法术减伤":
+				out.MagicDefenseBonus += v
 			case "增伤":
 				out.DamageBonus += v
 			}
@@ -486,7 +520,7 @@ func buffCode(buff ActiveBuff) int32 {
 		}
 		return 2000 + int32(h&0x7fff)
 	}
-	if !buff.IsToggleBuff && (buff.BuffType == config.BuffTypeSpeedMod || buff.BuffType == config.BuffTypeDamageBonus) && !isNegativeBuff(buff) {
+	if !buff.IsToggleBuff && (buff.BuffType == config.BuffTypeSpeedMod || buff.BuffType == config.BuffTypeDamageBonus || buff.BuffType == config.BuffTypeShadowStep) && !isNegativeBuff(buff) {
 		return 150 + int32(buff.BuffType)
 	}
 	code := int32(100 + buff.BuffType)
@@ -509,12 +543,16 @@ func buffDisplay(buff ActiveBuff) int32 {
 		return 43
 	case config.BuffTypeCharm:
 		return 44
-	case config.BuffTypeCounter, config.BuffTypeAttackFollowUp:
+	case config.BuffTypeCounter, config.BuffTypeAttackFollowUp, config.BuffTypeParryCounter:
 		return 41
 	case config.BuffTypeMagicDamageHeal:
 		return 44
-	case config.BuffTypeMaxHPWeaken, config.BuffTypeRest:
+	case config.BuffTypeMaxHPWeaken, config.BuffTypeRest, config.BuffTypeSilence, config.BuffTypePhysSeal:
 		return 20
+	case config.BuffTypeStun:
+		return 42
+	case config.BuffTypeShadowStep:
+		return 10
 	case config.BuffTypeDefenseMod:
 		if hasNegativeBuffEffect(buff) {
 			return 20
@@ -578,6 +616,37 @@ func applyTimedBuffWithVisual(targetID int32, targetBuffs *[]ActiveBuff, ab Acti
 	}
 }
 
+// applyStackableDotBuffWithVisual 施加或叠加持续伤害状态，达到上限后仍刷新持续回合而不重复下发头顶图标
+func applyStackableDotBuffWithVisual(targetID int32, targetBuffs *[]ActiveBuff, dotBuff ActiveBuff) BattleEffect {
+	if dotBuff.Stacks <= 0 {
+		dotBuff.Stacks = 1
+	}
+	if dotBuff.MaxStacks > 1 && targetBuffs != nil {
+		for i := range *targetBuffs {
+			bf := &(*targetBuffs)[i]
+			if bf.Name != dotBuff.Name || (bf.RemainingTurns <= 0 && !bf.IsPermanent) {
+				continue
+			}
+			curStacks := bf.Stacks
+			if curStacks <= 0 {
+				curStacks = 1
+			}
+			if curStacks < dotBuff.MaxStacks {
+				curStacks++
+			}
+			bf.Stacks = curStacks
+			bf.MaxStacks = dotBuff.MaxStacks
+			bf.RemainingTurns = dotBuff.RemainingTurns
+			bf.SkipNextTick = dotBuff.SkipNextTick
+			if dotBuff.SkillLevel > bf.SkillLevel {
+				bf.SkillLevel = dotBuff.SkillLevel
+			}
+			return textBattleEffect(targetID, dotBuff.DisplayText)
+		}
+	}
+	return applyTimedBuffWithVisual(targetID, targetBuffs, dotBuff, dotBuff.DisplayText)
+}
+
 // buildSkillDotBuff 根据技能持续掉血配置构造中毒或风蚀等 DOT 状态
 func buildSkillDotBuff(logic *config.SkillLogic, skillLevel int32) (ActiveBuff, bool) {
 	if logic == nil || logic.Buff == nil || logic.Buff.BuffType != config.BuffTypeDotDamage || logic.Buff.Duration <= 0 {
@@ -602,7 +671,65 @@ func buildSkillDotBuff(logic *config.SkillLogic, skillLevel int32) (ActiveBuff, 
 		DisplayText:    logic.Buff.DisplayText,
 		DisplayVisual:  displayVis,
 		SkillLevel:     skillLevel,
+		Stacks:         1,
+		MaxStacks:      logic.Buff.MaxStacks,
 		Effects:        logic.Buff.Effects,
+	}, true
+}
+
+// buildCasterMagicDotBuff 根据施法者法术攻击与指定元素伤害比例构建每回合均摊的持续掉血状态（如夺魂斩）
+func buildCasterMagicDotBuff(
+	casterSnap battleCombatantStats,
+	casterBuffs []ActiveBuff,
+	targetBase config.BattleStats,
+	targetElementSnap *battleCombatantStats,
+	logic *config.SkillLogic,
+	skillLevel int16,
+) (ActiveBuff, bool) {
+	if logic == nil || logic.Buff == nil || logic.Buff.BuffType != config.BuffTypeDotDamage || logic.Buff.Duration <= 0 {
+		return ActiveBuff{}, false
+	}
+	if skillLevel < 1 {
+		skillLevel = 1
+	}
+	magCaster := buildConfigBattleStats(casterSnap, casterBuffs, true)
+	applySkillElementBonusToCaster(&magCaster, casterSnap, logic.Buff.Element)
+	targetStats := targetBase
+	if targetElementSnap != nil {
+		applySkillElementResistToTarget(&targetStats, *targetElementSnap, logic.Buff.Element)
+	}
+	fullHit := config.ResolveDamageHit(magCaster, targetStats, config.HitSpec{
+		EffectType: config.EffectTypeMagicalDamage,
+		AttackRate: 1.0,
+		SkillLevel: int32(skillLevel),
+		Variance:   0,
+		CanCrit:    false,
+	})
+	rate := logic.Buff.Rate
+	if rate <= 0 {
+		rate = 0.50
+	}
+	perTurn := int32(math.Round(float64(fullHit.Amount) * rate / float64(logic.Buff.Duration)))
+	if perTurn < 1 {
+		perTurn = 1
+	}
+	displayVis := logic.Buff.DisplayVisual
+	if displayVis <= 0 {
+		displayVis = config.DotMarkDisplayVisual
+	}
+	return ActiveBuff{
+		SkillID:        logic.ClientID,
+		Name:           logic.Buff.Name,
+		BuffType:       config.BuffTypeDotDamage,
+		Value:          perTurn,
+		RemainingTurns: logic.Buff.Duration,
+		SkipNextTick:   false,
+		Undispellable:  logic.Buff.Undispellable,
+		DisplayText:    logic.Buff.DisplayText,
+		DisplayVisual:  displayVis,
+		SkillLevel:     int32(skillLevel),
+		Stacks:         1,
+		MaxStacks:      1,
 	}, true
 }
 
@@ -723,6 +850,9 @@ func tickBuffsStartOfRound(buffs *[]ActiveBuff, opts buffTickOptions) []BattleEf
 			if dmg <= 0 {
 				dmg = opts.MinDotDamage
 			}
+			if bf.Stacks > 1 && dmg > 0 {
+				dmg *= int32(bf.Stacks)
+			}
 			if dmg > 0 {
 				prevHP := *opts.HP
 				if opts.GodBlessUsed != nil || opts.EquipEffects.HasNiZhuan || opts.EquipEffects.HasShenYou {
@@ -780,7 +910,7 @@ func tickBuffsEndOfRound(buffs *[]ActiveBuff, opts buffTickOptions) []BattleEffe
 		if bf.RemainingTurns <= 0 && !bf.IsPermanent {
 			continue
 		}
-		if bf.IsPermanent || isStartOfRoundPeriodicTimedBuff(bf) {
+		if bf.IsPermanent || isStartOfRoundPeriodicTimedBuff(bf) || bf.BuffType == config.BuffTypeShadowStep {
 			kept = append(kept, bf)
 			continue
 		}

@@ -41,6 +41,7 @@ func rollSkillRandFloat() float64 {
 // BattleStats 技能与战斗结算用的单位属性
 type BattleStats struct {
 	ID                   int32 // 参战单位编号
+	Position             int16 // 参战单位阵位（1..5 后排，6..10 前排）
 	Level                int32
 	HP                   int32
 	MaxHP                int32
@@ -56,8 +57,10 @@ type BattleStats struct {
 	DamageBonus          float64 // 附加伤害加成比例
 	IncomingDamageBonus  float64 // 攻方针对当前目标门派的附加增伤比例（如法宝祭宝后门派增伤特效）
 	DefenseBonus         float64 // 附加减伤比例
+	MagicDefenseBonus    float64 // 法术伤害专属减免比例（如绝影身法）
 	CritDamageBonus      float64 // 暴击伤害倍率加成
 	CritDamageResist     float64 // 暴击伤害回避比例
+	PhysCritDamageResist float64 // 物理暴击伤害回避比例
 	CurseResist          float64 // 诅咒控制抗性比例（0.0~1.0）
 	FlatDamage           int32   // 附加固定伤害点数
 	EnhanceBonus         float64 // 攻强增伤比例
@@ -129,6 +132,7 @@ type HitSpec struct {
 	BaseAmount            int32
 	AttackRate            float64
 	TargetMaxHPRate       float64
+	TargetMaxHPRateGrowth float64
 	TargetMaxMPRate       float64
 	TargetMaxMPRateGrowth float64
 	TargetCurrentHPRate   float64
@@ -177,6 +181,24 @@ func CounterAttackSpec(atkRate float64, flatBonus int32, skillLevel int32) HitSp
 	}
 }
 
+// MagicCounterAttackSpec 返回法术招架还击（如心剑回锋）的统一结算规格
+func MagicCounterAttackSpec(atkRate float64, flatBonus int32, skillLevel int32) HitSpec {
+	if atkRate <= 0 {
+		atkRate = 0.30
+	}
+	if skillLevel < 1 {
+		skillLevel = 1
+	}
+	return HitSpec{
+		EffectType: EffectTypeMagicalDamage,
+		BaseAmount: flatBonus,
+		AttackRate: atkRate,
+		SkillLevel: skillLevel,
+		Variance:   DefaultDamageVariance,
+		CanCrit:    true,
+	}
+}
+
 // SkillHitSpec 将技能公式配置与施法等级转换为统一结算规格
 func SkillHitSpec(f SkillFormula, skillLevel int32) HitSpec {
 	if skillLevel < 1 {
@@ -187,6 +209,7 @@ func SkillHitSpec(f SkillFormula, skillLevel int32) HitSpec {
 		BaseAmount:            f.BaseAmount,
 		AttackRate:            f.AttackRate,
 		TargetMaxHPRate:       f.TargetMaxHPRate,
+		TargetMaxHPRateGrowth: f.TargetMaxHPRateGrowth,
 		TargetMaxMPRate:       f.TargetMaxMPRate,
 		TargetMaxMPRateGrowth: f.TargetMaxMPRateGrowth,
 		TargetCurrentHPRate:   f.TargetCurrentHPRate,
@@ -342,8 +365,11 @@ func ResolveDamageHit(caster, target BattleStats, spec HitSpec) SkillHitResult {
 		}
 		atk := float64(caster.MagicalAttack)
 		raw := float64(spec.BaseAmount) + atk*spec.AttackRate + float64(spec.LevelScaling*(skillLevel-1))
-		if spec.EffectType == EffectTypeHealHP && spec.TargetMaxHPRate > 0 && target.MaxHP > 0 {
-			raw += float64(target.MaxHP) * spec.TargetMaxHPRate
+		if spec.EffectType == EffectTypeHealHP && target.MaxHP > 0 {
+			hpRate := spec.TargetMaxHPRate + spec.TargetMaxHPRateGrowth*float64(skillLevel-1)
+			if hpRate > 0 {
+				raw += float64(target.MaxHP) * hpRate
+			}
 		}
 		if spec.EffectType == EffectTypeHealMP && target.MaxMP > 0 {
 			mpRate := spec.TargetMaxMPRate + spec.TargetMaxMPRateGrowth*float64(skillLevel-1)
@@ -484,12 +510,15 @@ func ResolveDamageHit(caster, target BattleStats, spec HitSpec) SkillHitResult {
 			r *= mult
 		}
 
-		if target.DefenseBonus > 0 {
-			reduce := target.DefenseBonus
-			if reduce > MaxBuffDefenseReduction {
-				reduce = MaxBuffDefenseReduction
+		totalReduce := target.DefenseBonus
+		if spec.EffectType == EffectTypeMagicalDamage && target.MagicDefenseBonus > 0 {
+			totalReduce += target.MagicDefenseBonus
+		}
+		if totalReduce > 0 {
+			if totalReduce > MaxBuffDefenseReduction {
+				totalReduce = MaxBuffDefenseReduction
 			}
-			r *= (1.0 - reduce)
+			r *= (1.0 - totalReduce)
 		}
 
 		return ApplyEnhanceRatio(r, enhBonus, target.EnhanceReduction)
@@ -505,7 +534,11 @@ func ResolveDamageHit(caster, target BattleStats, spec HitSpec) SkillHitResult {
 		if spec.EffectType == EffectTypeMagicalDamage && caster.MagicCritDamageBonus > 0 {
 			critDmgBonus += caster.MagicCritDamageBonus
 		}
-		critMult := EffectiveCritMultiplier(critDmgBonus, target.CritDamageResist)
+		critDmgResist := target.CritDamageResist
+		if spec.EffectType == EffectTypePhysicalDamage && target.PhysCritDamageResist > 0 {
+			critDmgResist += target.PhysCritDamageResist
+		}
+		critMult := EffectiveCritMultiplier(critDmgBonus, critDmgResist)
 		if caster.FabaoPenetrate > 0 || caster.FabaoEnhanceBonus > 0 || target.IncomingDamageBonus > 0 {
 			basePen := caster.Penetrate - caster.FabaoPenetrate
 			if basePen < 0 {

@@ -139,8 +139,8 @@ type catalogRowWithSlot struct {
 
 // SyncCatalogFromConfig 从配置表加载技能数据并重建分页目录
 func SyncCatalogFromConfig() {
-	allSkills := config.GetAllSkills()
-	if len(allSkills) == 0 {
+	hasAny := len(config.GetAllSkills()) > 0
+	if !hasAny {
 		return
 	}
 
@@ -159,47 +159,42 @@ func SyncCatalogFromConfig() {
 
 	grouped := make(map[pageKey][]catalogRowWithSlot)
 
-	for _, sk := range allSkills {
-		// 内置回退技能没有页签字段且普通攻击行不入面板目录，跳过以避免抢占门技栏位
-		if sk.Name == "" || sk.Tab == "" || config.IsNormalAttackRow(*sk) {
-			continue
-		}
-		tabCode := TabStringToCode(sk.Tab)
-		maxLevel := sk.MaxLevel
-		if maxLevel <= 0 {
-			if tabCode == TabMenXiu || tabCode == TabTongXiu || tabCode == TabLife {
-				maxLevel = 150
-			} else {
-				maxLevel = 10
+	for sectCode := int(SectWushuang); sectCode <= int(SectTianxuan); sectCode++ {
+		sectRows := config.GetSkillsBySect(SectName(int8(sectCode)))
+		for _, sk := range sectRows {
+			// 内置回退技能没有页签字段且普通攻击行不入面板目录，跳过以避免抢占门技栏位
+			if sk == nil || sk.Name == "" || sk.Tab == "" || config.IsNormalAttackRow(*sk) {
+				continue
 			}
-		}
+			tabCode := TabStringToCode(sk.Tab)
+			if tabCode != TabMenJi && tabCode != TabMenXiu {
+				continue
+			}
+			maxLevel := sk.MaxLevel
+			if maxLevel <= 0 {
+				if tabCode == TabMenXiu {
+					maxLevel = 150
+				} else {
+					maxLevel = 10
+				}
+			}
 
-		iconID := sk.IconID
-		if iconID <= 0 {
-			iconID = IconID(5511616, 12)
-		}
+			iconID := sk.IconID
+			if iconID <= 0 {
+				iconID = IconID(5511616, 12)
+			}
 
-		entry := CatalogEntry{
-			Name:        sk.Name,
-			DisplayName: sk.DisplayName,
-			MaxLevel:    maxLevel,
-			IconID:      iconID,
-			CanToggle:   sk.CanToggle,
-		}
-		item := catalogRowWithSlot{
-			entry: entry,
-			slot:  sk.Slot,
-		}
-
-		sectCode := SectStringToCode(sk.Sect)
-		if sectCode > 0 {
 			key := pageKey{sect: sectCode, tab: tabCode, page: sk.Page}
-			grouped[key] = append(grouped[key], item)
-		} else if sk.Sect == "通用" || sk.Sect == "" {
-			for s := int(SectWushuang); s <= int(SectTianxuan); s++ {
-				key := pageKey{sect: s, tab: tabCode, page: sk.Page}
-				grouped[key] = append(grouped[key], item)
-			}
+			grouped[key] = append(grouped[key], catalogRowWithSlot{
+				entry: CatalogEntry{
+					Name:        sk.Name,
+					DisplayName: sk.DisplayName,
+					MaxLevel:    maxLevel,
+					IconID:      iconID,
+					CanToggle:   sk.CanToggle,
+				},
+				slot: sk.Slot,
+			})
 		}
 	}
 
@@ -358,9 +353,6 @@ func SectSkillEntries(sectCode, tab int) []CatalogEntry {
 
 // ResolveClientID 映射技能的 ClientID
 func ResolveClientID(sectCode, tab, page, idx int, name string) int32 {
-	if name == "御剑诀" {
-		return 111081
-	}
 	if name == "万剑归宗" {
 		return 111082
 	}
