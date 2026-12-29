@@ -525,6 +525,11 @@ func resolveTeamReconnectSpawn(teamID, leaderID int32) (int32, int16, int16, boo
 				return towerMapID, tw_map.TowerSpawnX, tw_map.TowerSpawnY, true
 			}
 		}
+		if sixiangMapID := GlobalSixiangHub.TeamActiveMapID(teamID); sixiangMapID > 0 {
+			if _, okMap := GlobalMaps.GetMap(sixiangMapID); okMap {
+				return sixiangMapID, tw_map.SixiangSpawnX, tw_map.SixiangSpawnY, true
+			}
+		}
 	}
 	if leaderID > 0 {
 		for _, memberID := range GlobalTeamHub.Members(leaderID) {

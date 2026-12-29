@@ -3,6 +3,7 @@ package battle
 import (
 	"fmt"
 	"math/rand"
+	"sort"
 	"strings"
 	"sync"
 
@@ -299,8 +300,85 @@ func applyPvEVictoryRewards(
 				out.drops = append(out.drops, battleDropEntry{name: drop.Name, count: drop.Count})
 			}
 		}
+	} else if towerHook != nil && towerHook.RollDrops != nil {
+		for _, drop := range towerHook.RollDrops() {
+			if drop.TemplateID == 0 || drop.Count <= 0 {
+				continue
+			}
+			syncs, err := p.AddBagStackWithBind(drop.TemplateID, drop.Name, drop.Count, drop.IsBind)
+			if err != nil {
+				out.fullNotices = append(out.fullNotices, fmt.Sprintf("随身背包已满，未能获得【%s】×%d，请及时清理。", drop.Name, drop.Count))
+			} else {
+				out.itemSyncs = append(out.itemSyncs, syncs...)
+				out.drops = append(out.drops, battleDropEntry{name: drop.Name, count: drop.Count})
+			}
+		}
 	}
 	return out
+}
+
+// resolveEnemyAllyHeal 为敌方友军治疗技能挑选气血比例最低的存活友方并回血
+func resolveEnemyAllyHeal(enemies []BattleEnemyCombatant, caster *BattleEnemyCombatant, logic *config.SkillLogic) (int32, []BattleEffect) {
+	if caster == nil || logic == nil || len(enemies) == 0 {
+		return 0, nil
+	}
+	indices := make([]int, 0, len(enemies))
+	for i := range enemies {
+		if enemies[i].HP > 0 && enemies[i].MaxHP > 0 {
+			indices = append(indices, i)
+		}
+	}
+	if len(indices) == 0 {
+		return 0, nil
+	}
+	sort.Slice(indices, func(i, j int) bool {
+		ei := enemies[indices[i]]
+		ej := enemies[indices[j]]
+		ri := float64(ei.HP) / float64(ei.MaxHP)
+		rj := float64(ej.HP) / float64(ej.MaxHP)
+		if ri != rj {
+			return ri < rj
+		}
+		return ei.Position < ej.Position
+	})
+
+	maxTargets := logic.TargetCount
+	if logic.TargetMode == config.SkillTargetAll {
+		maxTargets = len(indices)
+	} else if maxTargets <= 0 {
+		maxTargets = 1
+	}
+	if maxTargets > len(indices) {
+		maxTargets = len(indices)
+	}
+
+	casterStats := buildEnemyConfigBattleStats(*caster, true)
+	spec := config.SkillHitSpec(logic.Formula, 1)
+	var primaryTargetID int32
+	effects := make([]BattleEffect, 0, maxTargets)
+	for _, idx := range indices[:maxTargets] {
+		target := &enemies[idx]
+		if primaryTargetID == 0 {
+			primaryTargetID = target.ID
+		}
+		targetStats := buildEnemyConfigBattleStats(*target, true)
+		hit := config.ResolveDamageHit(casterStats, targetStats, spec)
+		healAmt := hit.Amount
+		if healAmt < 0 {
+			healAmt = 0
+		}
+		room := target.MaxHP - target.HP
+		if room < 0 {
+			room = 0
+		}
+		actualHeal := healAmt
+		if actualHeal > room {
+			actualHeal = room
+		}
+		target.HP += actualHeal
+		effects = append(effects, healingBattleEffect(target.ID, actualHeal))
+	}
+	return primaryTargetID, effects
 }
 
 func (e *Env) sendPvEVictoryRewardBanner(s Session, res pveVictoryRewardResult) {

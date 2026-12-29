@@ -1,5 +1,7 @@
 package config
 
+import "strings"
+
 // 时装套装模板编号区间与仙晶商店默认售价
 const (
 	CostumeTemplateIDMin    int32 = 1820000000
@@ -523,8 +525,8 @@ func VisibleCostumeTemplates() []*CostumeTemplate {
 	return out
 }
 
-// FormatCostumeDetailDescription 生成套装时装详情展示文本（OpCode 1032）
-func FormatCostumeDetailDescription(tpl *CostumeTemplate) string {
+// FormatCostumeDetailDescriptionWithBonus 生成含附加五维属性的套装时装详情展示文本（OpCode 1032）
+func FormatCostumeDetailDescriptionWithBonus(tpl *CostumeTemplate, bonusPoints EquipmentBonusPoints) string {
 	if tpl == nil {
 		return ""
 	}
@@ -535,5 +537,27 @@ func FormatCostumeDetailDescription(tpl *CostumeTemplate) string {
 	case 2:
 		genderText = "女"
 	}
-	return tpl.Name + "_*9性别限制: *0" + genderText + "_*9描述: *0" + tpl.Description + "_*2※永久时装! 土豪专有!"
+	lines := []string{
+		tpl.Name,
+		"*9性别限制: *0" + genderText,
+	}
+	if bonusLines := bonusPoints.FormatDetailLines(); len(bonusLines) > 0 {
+		for i, bl := range bonusLines {
+			if i == 0 {
+				lines = append(lines, "*9附加属性：*4"+bl)
+			} else {
+				lines = append(lines, "　　　　　*4"+bl)
+			}
+		}
+	}
+	lines = append(lines,
+		"*9描述: *0"+tpl.Description,
+		"*2※永久时装! 土豪专有!",
+	)
+	return strings.Join(lines, "_")
+}
+
+// FormatCostumeDetailDescription 生成套装时装详情展示文本（OpCode 1032）
+func FormatCostumeDetailDescription(tpl *CostumeTemplate) string {
+	return FormatCostumeDetailDescriptionWithBonus(tpl, EquipmentBonusPoints{})
 }

@@ -15,6 +15,7 @@ func (st *State) CloseAll() {
 	st.ForgeUI.close()
 	st.WingExpertUI.close()
 	st.WingReforgeUI.close()
+	st.CostumeReforgeUI.close()
 	st.EquipCraftUI.close()
 	st.EquipAppendUI.close()
 	st.GiftUI.reset()
@@ -34,6 +35,7 @@ func (st *State) CloseTransient() {
 	}
 	st.WingExpertUI.pageOpen = false
 	st.WingReforgeUI.pageOpen = false
+	st.CostumeReforgeUI.pageOpen = false
 	st.EquipCraftUI.pageOpen = false
 	st.EquipAppendUI.pageOpen = false
 	st.EquipAppendUI.clearPendingDialog()
@@ -70,6 +72,9 @@ func (e *Env[S]) HandleFormClose(s S, resourceID int32) (handled bool, clearSilv
 		return true, true, false
 	case ui.WingReforgeFormID, ui.WingReforgeFormBase:
 		st.WingReforgeUI.close()
+		return true, false, false
+	case ui.CostumeReforgeFormID, ui.CostumeReforgeFormBase:
+		st.CostumeReforgeUI.close()
 		return true, false, false
 	case ui.EquipCraftFormID, ui.EquipCraftFormBase:
 		st.EquipCraftUI.close()

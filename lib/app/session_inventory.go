@@ -109,7 +109,9 @@ func (s *GameSession) buildItemSyncPacket(subCmd int8, item *Item, slot int8, gr
 	pkt.AddString(displayName)
 	pkt.AddShort(ucMonopoly) // 0x80 允许叠堆，0x40 跳过商店批量自动筛选
 	userRule := int16(0)
-	if !isEquip && item.Type == ItemTypeConsumable {
+	if !isEquip && config.IsCostumeReforgeCrystalID(item.TemplateID) {
+		userRule = 1140
+	} else if !isEquip && item.Type == ItemTypeConsumable {
 		userRule = 3140
 		if item.TemplateID == StatRespecPillTemplateID || config.IsWingWutongCrystalID(item.TemplateID) || config.IsMedusaEggID(item.TemplateID) {
 			userRule = 1140
@@ -281,6 +283,9 @@ func resolveItemDetail(viewer *Player, itemID int32) (int32, string) {
 	if config.IsWingWutongCrystalID(itemID) {
 		return config.WingWutongCrystalID, config.FormatWingWutongCrystalDetailDescription(0)
 	}
+	if config.IsCostumeReforgeCrystalID(itemID) {
+		return config.CostumeReforgeCrystalID, config.FormatCostumeReforgeCrystalDetailDescription(0)
+	}
 	if config.IsMedusaEggID(itemID) {
 		return config.MedusaEggID, config.FormatMedusaEggDetailDescription(0)
 	}
@@ -318,7 +323,8 @@ func (s *GameSession) handleInventoryAction(pkt *protocol.Packet) {
 		if !ok {
 			return
 		}
-		if bagItem, _, ok := s.player.FindBagItem(int64(instanceIDVal)); ok && bagItem != nil && bagItem.Type == ItemTypeConsumable && bagItem.Slot == EquipSlotNone {
+		if bagItem, _, ok := s.player.FindBagItem(int64(instanceIDVal)); ok && bagItem != nil && bagItem.Slot == EquipSlotNone &&
+			(bagItem.Type == ItemTypeConsumable || (bagItem.Type != ItemTypeEquip && config.IsCostumeReforgeCrystalID(bagItem.TemplateID))) {
 			s.handleUseConsumableItem(int64(instanceIDVal))
 			return
 		}
@@ -965,6 +971,13 @@ func (s *GameSession) handleUseConsumableItem(instanceID int64) {
 		return
 	}
 	if item, _, ok := s.player.FindBagItem(instanceID); ok && item != nil &&
+		item.Type != ItemTypeEquip && item.Slot == EquipSlotNone &&
+		(item.InstanceID == instanceID || int32(item.InstanceID) == int32(instanceID)) &&
+		config.IsCostumeReforgeCrystalID(item.TemplateID) {
+		s.OpenCostumeReforgePanel(70038)
+		return
+	}
+	if item, _, ok := s.player.FindBagItem(instanceID); ok && item != nil &&
 		item.Type == ItemTypeConsumable && item.Slot == EquipSlotNone &&
 		(item.InstanceID == instanceID || int32(item.InstanceID) == int32(instanceID)) {
 		if item.TemplateID == StatRespecPillTemplateID {
@@ -1134,6 +1147,14 @@ func (s *GameSession) handleTaskDialog(pkt *protocol.Packet) {
 		s.towerUI.Reset()
 		s.mu.Unlock()
 		s.handleTowerDialogUnlocked(towerState, int8(idxTaskVal))
+		return
+	}
+
+	if s.sixiangUI.PendingDialog != 0 {
+		sixiangState := s.sixiangUI
+		s.sixiangUI.Reset()
+		s.mu.Unlock()
+		s.handleSixiangDialogUnlocked(sixiangState, int8(idxTaskVal))
 		return
 	}
 

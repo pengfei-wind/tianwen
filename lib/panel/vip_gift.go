@@ -664,7 +664,8 @@ func (e *Env[S]) openVipEquipMenu(s S) {
 	s.SendTaskDialog(0, 3, 2, "装备融合")
 	s.SendTaskDialog(0, 4, 2, "装备追加")
 	s.SendTaskDialog(0, 5, 2, "材料合成与分解")
-	s.SendTaskDialog(0, 6, 2, "返回VIP特权")
+	s.SendTaskDialog(0, 6, 2, "时装洗炼")
+	s.SendTaskDialog(0, 7, 2, "返回VIP特权")
 	s.SendTaskDialog(0, 0, 100, "")
 }
 
@@ -708,11 +709,11 @@ func (e *Env[S]) handleVipTaskDialog(s S, idxTask int8) {
 
 	switch dialog {
 	case vipDialogEquip:
-		if idxTask == 6 {
+		if idxTask == 7 {
 			e.OpenVipPanel(s)
 			return
 		}
-		if idxTask >= 1 && idxTask <= 5 {
+		if idxTask >= 1 && idxTask <= 6 {
 			if _, ok := e.requireVipMember(s, "装备养成"); !ok {
 				return
 			}
@@ -729,6 +730,8 @@ func (e *Env[S]) handleVipTaskDialog(s S, idxTask int8) {
 			e.OpenEquipAppendPanel(s, 70038)
 		case 5:
 			s.OpenMaterialSynthMenu(70035)
+		case 6:
+			e.OpenCostumeReforgePanel(s, 70038)
 		}
 	case vipDialogFabao:
 		if idxTask == 6 {

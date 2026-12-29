@@ -85,6 +85,7 @@ func init() {
 	}
 	socialEnv.OnTeamMembershipChanged = func(removed, remaining []int32, disbanded bool) {
 		GlobalTowerHub.OnTeamMembershipChanged(removed, remaining, disbanded)
+		GlobalSixiangHub.OnTeamMembershipChanged(removed, remaining, disbanded)
 	}
 }
 

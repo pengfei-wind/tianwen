@@ -312,6 +312,10 @@ func (s *GameSession) OpenWingReforgePanel(npcID int32) {
 	panelEnv.OpenWingReforgePanel(s, npcID)
 }
 
+func (s *GameSession) OpenCostumeReforgePanel(npcID int32) {
+	panelEnv.OpenCostumeReforgePanel(s, npcID)
+}
+
 func (s *GameSession) OpenEquipCraftMenu(npcID int32) {
 	panelEnv.OpenEquipCraftMenu(s, npcID)
 }

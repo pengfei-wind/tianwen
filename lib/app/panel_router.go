@@ -6,6 +6,7 @@ import (
 
 	"tw_wind/lib/economy"
 	"tw_wind/lib/fabao"
+	"tw_wind/lib/fuben/sixiang"
 	"tw_wind/lib/fuben/tower"
 	"tw_wind/lib/mail"
 	"tw_wind/lib/mohun"
@@ -33,6 +34,7 @@ type sessionPanels struct {
 	mailInboxUI    mail.InboxPanelState
 	mailClaimAllUI mail.ClaimAllPanelState
 	towerUI        tower.PanelState
+	sixiangUI      sixiang.PanelState
 }
 
 func (sp *sessionPanels) resetAll() {
@@ -51,6 +53,7 @@ func (sp *sessionPanels) resetAll() {
 	sp.mailInboxUI.Reset()
 	sp.mailClaimAllUI.Reset()
 	sp.towerUI.Reset()
+	sp.sixiangUI.Reset()
 }
 
 func (s *GameSession) resetAllPanelStates() {
@@ -72,6 +75,7 @@ func (s *GameSession) closeMutuallyExclusivePanels() {
 	s.mailInboxUI.Close()
 	s.mailClaimAllUI.Close()
 	s.towerUI.Reset()
+	s.sixiangUI.Reset()
 	s.clearSilverFallbackConfirm()
 }
 
@@ -357,6 +361,8 @@ func (s *GameSession) dispatchUIFormByResource(pkt *protocol.Packet, subCmd, res
 		panelEnv.HandleWingExpertUIForm(s, pkt, subCmd, resourceID, extra)
 	case ui.IsWingReforgeFormResource(resourceID):
 		panelEnv.HandleWingReforgeUIForm(s, pkt, subCmd, resourceID, extra)
+	case ui.IsCostumeReforgeFormResource(resourceID):
+		panelEnv.HandleCostumeReforgeUIForm(s, pkt, subCmd, resourceID, extra)
 	case ui.IsEquipCraftFormResource(resourceID):
 		panelEnv.HandleEquipCraftUIForm(s, pkt, subCmd, resourceID, extra)
 	case ui.IsEquipAppendSelectFormResource(resourceID):
@@ -427,6 +433,8 @@ func (s *GameSession) dispatchUIFormByActivePanel(pkt *protocol.Packet, subCmd, 
 		panelEnv.HandleWingExpertUIForm(s, pkt, subCmd, resourceID, extra)
 	case s.panelUI.IsWingReforgePageOpen():
 		panelEnv.HandleWingReforgeUIForm(s, pkt, subCmd, resourceID, extra)
+	case s.panelUI.IsCostumeReforgePageOpen():
+		panelEnv.HandleCostumeReforgeUIForm(s, pkt, subCmd, resourceID, extra)
 	case s.panelUI.IsEquipCraftPageOpen():
 		panelEnv.HandleEquipCraftUIForm(s, pkt, subCmd, resourceID, extra)
 	case s.panelUI.IsEquipAppendSelectOpen():

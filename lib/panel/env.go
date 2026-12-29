@@ -109,8 +109,9 @@ func (e *Env[S]) store() storage.Store {
 // State 汇总属于 lib/panel 管理的全部业务窗体状态
 type State struct {
 	ForgeUI       forgePanelState
-	WingExpertUI  wingExpertPanelState
-	WingReforgeUI wingReforgePanelState
+	WingExpertUI     wingExpertPanelState
+	WingReforgeUI    wingReforgePanelState
+	CostumeReforgeUI costumeReforgePanelState
 	EquipCraftUI  equipCraftPanelState
 	EquipAppendUI equipAppendPanelState
 	GiftUI        giftPanelState
@@ -130,6 +131,7 @@ func (st *State) Reset() {
 	st.ForgeUI.reset()
 	st.WingExpertUI.reset()
 	st.WingReforgeUI.reset()
+	st.CostumeReforgeUI.reset()
 	st.EquipCraftUI.reset()
 	st.EquipAppendUI.reset()
 	st.GiftUI.reset()
@@ -181,6 +183,9 @@ func (st *State) ClearRemovedItemRefs(instanceID int64) {
 	if same(st.WingReforgeUI.targetID) {
 		st.WingReforgeUI.targetID = 0
 	}
+	if same(st.CostumeReforgeUI.targetID) {
+		st.CostumeReforgeUI.targetID = 0
+	}
 	if same(st.EquipCraftUI.matItemID) {
 		st.EquipCraftUI.matItemID = 0
 	}
@@ -230,6 +235,9 @@ func (st *State) IsWingExpertPageOpen() bool { return st != nil && st.WingExpert
 
 // IsWingReforgePageOpen 判断羽翼洗练面板是否开启
 func (st *State) IsWingReforgePageOpen() bool { return st != nil && st.WingReforgeUI.pageOpen }
+
+// IsCostumeReforgePageOpen 判断时装洗炼面板是否开启
+func (st *State) IsCostumeReforgePageOpen() bool { return st != nil && st.CostumeReforgeUI.pageOpen }
 
 // IsEquipCraftPageOpen 判断装备锻造大师面板是否开启
 func (st *State) IsEquipCraftPageOpen() bool { return st != nil && st.EquipCraftUI.pageOpen }

@@ -366,7 +366,8 @@ type Player struct {
 	Team             TeamInfo
 	Social           SocialInfo
 	VipPrivilege     VipPrivilegeState `json:"vip_privilege,omitempty"`
-	TowerLastEntryAt int64             `json:"tower_last_entry_at,omitempty"`
+	TowerLastEntryAt   int64             `json:"tower_last_entry_at,omitempty"`
+	SixiangLastEntryAt int64             `json:"sixiang_last_entry_at,omitempty"`
 
 	State BattleState `json:"-"`
 

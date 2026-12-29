@@ -86,9 +86,10 @@ func OpenEntryMenu(s SessionBridge, st *PanelState, npcID int32) {
 		PendingDialog: DialogEntry,
 		NpcID:         npcID,
 	}
-	s.SendTaskDialogPacket(0, 0, 1, "李靖元神：玲珑妖塔重重凶险，镇守诸般妖魔。请先结成队伍，再由队长引路入塔历练。")
+	s.SendTaskDialogPacket(0, 0, 1, "李靖元神：玲珑妖塔重重凶险，镇守诸般妖魔；另有太虚四象阵现世。请先结成队伍，再由队长引路历练。")
 	s.SendTaskDialogPacket(0, 1, 2, "率队进入【玲珑妖塔·第1层】")
-	s.SendTaskDialogPacket(0, 2, 2, "稍后再来")
+	s.SendTaskDialogPacket(0, 2, 2, "率队进入【太虚四象阵】")
+	s.SendTaskDialogPacket(0, 3, 2, "稍后再来")
 	s.SendTaskDialogPacket(0, 0, 100, "")
 }
 

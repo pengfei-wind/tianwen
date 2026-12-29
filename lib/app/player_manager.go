@@ -634,8 +634,9 @@ func (pm *PlayerManager) ClearAllOnlineTowerEntry() int {
 		}
 		sess.mu.Lock()
 		p := sess.player
-		if p != nil && p.TowerLastEntryAt > 0 {
+		if p != nil && (p.TowerLastEntryAt > 0 || p.SixiangLastEntryAt > 0) {
 			p.ResetTowerEntry()
+			p.ResetSixiangEntry()
 			_ = sess.SavePlayer()
 			cleared++
 		}
@@ -656,6 +657,7 @@ func (pm *PlayerManager) ResetOnlinePlayerTowerEntry(charID int32) bool {
 		sess.mu.Lock()
 		if sess.player != nil && sess.player.CharID == charID {
 			sess.player.ResetTowerEntry()
+			sess.player.ResetSixiangEntry()
 			_ = sess.SavePlayer()
 			sess.mu.Unlock()
 			return true

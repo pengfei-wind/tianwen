@@ -128,7 +128,11 @@ func (s *GameSession) handleMovement(pkt *protocol.Packet) {
 	s.mu.Unlock()
 
 	if towerAdvanceHit {
-		GlobalTowerHub.AdvanceTowerFloor(s, mapID)
+		if GlobalSixiangHub.HasInstance(mapID) {
+			GlobalSixiangHub.ExitToChangan(s, mapID)
+		} else {
+			GlobalTowerHub.AdvanceTowerFloor(s, mapID)
+		}
 		return
 	}
 	if portalHit {
@@ -138,7 +142,7 @@ func (s *GameSession) handleMovement(pkt *protocol.Packet) {
 	if moved {
 		s.broadcastSceneMovementWithSnapshot(mapID, charID, oldX, oldY, targetX, targetY, selfSnap, hasSelfSnap)
 		s.leadTeamFollow(charID, mapID, oldX, oldY, targetX, targetY)
-		if tw_map.IsTowerMapID(mapID) {
+		if _, isTower := GlobalTowerHub.GetInstance(mapID); isTower {
 			GlobalTowerHub.CheckWanderingAggro(s, mapID, targetX, targetY)
 		}
 	}
@@ -281,7 +285,11 @@ func (s *GameSession) handleCameraAnchor(pkt *protocol.Packet) {
 		if s.scene != nil && tw_map.IsTowerMapID(s.scene.MapID) {
 			curMapID := s.scene.MapID
 			s.mu.Unlock()
-			GlobalTowerHub.AdvanceTowerFloor(s, curMapID)
+			if GlobalSixiangHub.HasInstance(curMapID) {
+				GlobalSixiangHub.ExitToChangan(s, curMapID)
+			} else {
+				GlobalTowerHub.AdvanceTowerFloor(s, curMapID)
+			}
 			return
 		}
 		targetMapID := int32(0)
@@ -823,9 +831,14 @@ func (s *GameSession) handleNPCInteract(pkt *protocol.Packet) {
 	}
 	npcID := int32(npcIDVal)
 	s.towerUI.Reset()
+	s.sixiangUI.Reset()
 
 	if s.scene != nil && tw_map.IsTowerMapID(s.scene.MapID) {
 		curMapID := s.scene.MapID
+		if s.handleSixiangNPCInteract(curMapID, npcID) {
+			s.mu.Unlock()
+			return
+		}
 		handled, triggerMobID := s.handleTowerNPCInteract(curMapID, npcID)
 		if handled {
 			s.mu.Unlock()

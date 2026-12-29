@@ -588,6 +588,21 @@ func (tb *TeamBattle) executeSingleEnemyActionLocked(out *[]battleOutboundPacket
 	if skillName := resolveEnemyActionSkillName(enemy, tb.round); skillName != "" {
 		if enemyLogic := config.GetSkillLogic(skillName); enemyLogic != nil {
 			if blocked, _ := isSkillSealedByBuffs(enemy.Buffs, enemyLogic); !blocked {
+				if enemyLogic.Scope == config.SkillScopeAlly && enemyLogic.Formula.EffectType == config.EffectTypeHealHP {
+					if primaryID, healEffs := resolveEnemyAllyHeal(tb.enemies, enemy, enemyLogic); len(healEffs) > 0 {
+						tb.emitActionWithEffectsLocked(
+							out,
+							enemy.ID,
+							battleActionSkill,
+							enemyLogic.ClientAttackerEffect(),
+							primaryID,
+							enemyLogic.Visuals.TargetEffect,
+							enemyLogic.Name,
+							healEffs...,
+						)
+						return
+					}
+				}
 				isMagical := enemyLogic.Formula.EffectType != config.EffectTypePhysicalDamage
 				casterStats := buildEnemyConfigBattleStats(*enemy, isMagical)
 				if len(enemyLogic.HitRates) > 1 {

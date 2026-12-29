@@ -70,19 +70,32 @@ func Get(id string) (Meta, bool) {
 	return meta, ok
 }
 
-// GetByEntryNPC 按入口 NPC 编号查询对应副本元数据
-func GetByEntryNPC(npcID int32) (Meta, bool) {
+// ListByEntryNPC 返回指定入口 NPC 关联的全部副本元数据（按 ID 升序排列）
+func ListByEntryNPC(npcID int32) []Meta {
 	if npcID <= 0 {
-		return Meta{}, false
+		return nil
 	}
 	registryMu.RLock()
 	defer registryMu.RUnlock()
+	out := make([]Meta, 0)
 	for _, meta := range registry {
 		if meta.EntryNPCID == npcID {
-			return meta, true
+			out = append(out, meta)
 		}
 	}
-	return Meta{}, false
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// GetByEntryNPC 按入口 NPC 编号查询对应副本元数据（多个副本共用入口时按 ID 升序稳定返回首项）
+func GetByEntryNPC(npcID int32) (Meta, bool) {
+	list := ListByEntryNPC(npcID)
+	if len(list) == 0 {
+		return Meta{}, false
+	}
+	return list[0], true
 }
 
 // All 返回按 ID 排序的全部已注册副本元数据副本
@@ -123,13 +136,22 @@ type EnemySpec struct {
 	SkillCastChance float64  // 技能施放概率（取值 0 至 1 之间时随机施放技能或普通攻击）
 }
 
+// DropItem 副本战斗结算通用道具掉落项
+type DropItem struct {
+	TemplateID int32
+	Name       string
+	Count      int32
+	IsBind     bool
+}
+
 // BattleHook 副本战斗结束时回写实例状态的通用上下文
 type BattleHook struct {
-	FubenID  string
-	MapID    int32
-	Floor    int32
-	EntityID int32
-	Kind     int8
+	FubenID   string
+	MapID     int32
+	Floor     int32
+	EntityID  int32
+	Kind      int8
+	RollDrops func() []DropItem
 }
 
 // MoveEvent 副本内巡逻怪物位移事件

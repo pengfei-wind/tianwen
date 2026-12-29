@@ -63,6 +63,9 @@ func FormatItemFallbackForViewer(item *Item, viewerSect int8) string {
 		if config.IsWingWutongCrystalID(item.TemplateID) {
 			return config.FormatWingWutongCrystalDetailDescription(item.Count)
 		}
+		if config.IsCostumeReforgeCrystalID(item.TemplateID) {
+			return config.FormatCostumeReforgeCrystalDetailDescription(item.Count)
+		}
 		if config.IsMedusaEggID(item.TemplateID) {
 			return config.FormatMedusaEggDetailDescription(item.Count)
 		}
@@ -364,6 +367,9 @@ func ResolveItemBasePrice(item *Item) int32 {
 	}
 	if config.IsWingWutongCrystalID(item.TemplateID) {
 		return config.WingWutongCrystalPriceCrystal * 100
+	}
+	if config.IsCostumeReforgeCrystalID(item.TemplateID) {
+		return 500
 	}
 	if config.IsMedusaEggID(item.TemplateID) {
 		return config.MedusaEggPriceCrystal * 100

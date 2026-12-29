@@ -5,6 +5,7 @@ import (
 
 	"tw_wind/lib/battle"
 	"tw_wind/lib/fuben"
+	"tw_wind/lib/fuben/sixiang"
 	"tw_wind/lib/npc"
 	"tw_wind/lib/protocol"
 	"tw_wind/lib/social"
@@ -74,6 +75,10 @@ func init() {
 	}
 	battleEnv.OnTowerBattleFinished = func(hook *fuben.BattleHook, outcome int8, leader battle.Session) {
 		gs, _ := leader.(*GameSession)
+		if hook != nil && hook.FubenID == sixiang.FubenID {
+			GlobalSixiangHub.HandleBattleFinished(hook, outcome, gs)
+			return
+		}
 		GlobalTowerHub.HandleBattleFinished(hook, outcome, gs)
 	}
 }

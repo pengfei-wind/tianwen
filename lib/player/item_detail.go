@@ -83,7 +83,14 @@ func formatItemDetailBody(item *Item, viewerSect int8) (int32, string) {
 		return item.TemplateID, FormatItemFallbackForViewer(item, viewerSect)
 	}
 	if tpl, ok := config.GetCostumeTemplate(item.TemplateID); ok && tpl != nil {
-		return tpl.TemplateID, config.FormatCostumeDetailDescription(tpl)
+		bp := item.GetTotalBonusPoints()
+		return tpl.TemplateID, config.FormatCostumeDetailDescriptionWithBonus(tpl, config.EquipmentBonusPoints{
+			Strength:  bp.Strength,
+			Defense:   bp.Defense,
+			Vitality:  bp.Vitality,
+			Intellect: bp.Intellect,
+			Agility:   bp.Agility,
+		})
 	}
 	if protoID, desc, ok := FormatFabaoItemDetail(item); ok {
 		return protoID, desc

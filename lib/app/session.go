@@ -14,6 +14,7 @@ import (
 	"tw_wind/lib/battle"
 	tw_map "tw_wind/lib/map"
 	"tw_wind/lib/npc"
+	"tw_wind/lib/fuben/sixiang"
 	"tw_wind/lib/protocol"
 )
 
@@ -625,7 +626,11 @@ func (s *GameSession) Close() {
 		s.mu.Unlock()
 
 		if battleCleanup.SoloTowerHook != nil {
-			GlobalTowerHub.ReleaseEntityBattleLock(battleCleanup.SoloTowerHook.MapID, battleCleanup.SoloTowerHook.EntityID)
+			if battleCleanup.SoloTowerHook.FubenID == sixiang.FubenID {
+				GlobalSixiangHub.ReleaseEntityBattleLock(battleCleanup.SoloTowerHook.MapID, battleCleanup.SoloTowerHook.EntityID)
+			} else {
+				GlobalTowerHub.ReleaseEntityBattleLock(battleCleanup.SoloTowerHook.MapID, battleCleanup.SoloTowerHook.EntityID)
+			}
 		}
 
 		// 仅当摘除的是当前活跃会话时才执行离队与社交清理，避免旧会话延迟关闭误踢重连后的新会话

@@ -39,6 +39,37 @@ func (p *Player) ResetTowerEntry() {
 	p.mu.Unlock()
 }
 
+// HasEnteredSixiangSince 判断角色是否在指定时间边界之后已进入过太虚四象阵
+func (p *Player) HasEnteredSixiangSince(boundaryUnix int64) bool {
+	if p == nil {
+		return false
+	}
+	p.mu.RLock()
+	last := p.SixiangLastEntryAt
+	p.mu.RUnlock()
+	return last > 0 && last >= boundaryUnix
+}
+
+// MarkSixiangEntered 记录角色本次进入太虚四象阵的时间戳
+func (p *Player) MarkSixiangEntered(now time.Time) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.SixiangLastEntryAt = now.Unix()
+	p.mu.Unlock()
+}
+
+// ResetSixiangEntry 清空角色的太虚四象阵进入时间戳记录
+func (p *Player) ResetSixiangEntry() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.SixiangLastEntryAt = 0
+	p.mu.Unlock()
+}
+
 // ItemPurgeFilter 全服清理物品的匹配规则
 type ItemPurgeFilter struct {
 	Mode       string // "all_fabao" | "name" | "template_id"

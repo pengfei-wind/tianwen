@@ -219,10 +219,26 @@ func (e *Env) runSoloEnemyActionLocked(s Session, enemy *BattleEnemyCombatant, p
 	}
 
 	if skillName := resolveEnemyActionSkillName(enemy, b.round); skillName != "" {
-		if enemyLogic := config.GetSkillLogic(skillName); enemyLogic != nil &&
-			enemyLogic.Scope == config.SkillScopeEnemy && enemyLogic.Formula.EffectType != 0 && len(enemyLogic.HitRates) <= 1 {
+		if enemyLogic := config.GetSkillLogic(skillName); enemyLogic != nil {
 			if blocked, _ := isSkillSealedByBuffs(enemy.Buffs, enemyLogic); !blocked {
-				return e.executeEnemySkillInSoloBattle(s, enemy, enemyLogic, playerDefending)
+				if enemyLogic.Scope == config.SkillScopeAlly && enemyLogic.Formula.EffectType == config.EffectTypeHealHP {
+					if primaryID, healEffs := resolveEnemyAllyHeal(b.enemies, enemy, enemyLogic); len(healEffs) > 0 {
+						b.syncPrimaryEnemy()
+						e.sendBattleActionWithEffects(s,
+							enemy.ID,
+							battleActionSkill,
+							enemyLogic.ClientAttackerEffect(),
+							primaryID,
+							enemyLogic.Visuals.TargetEffect,
+							enemyLogic.Name,
+							healEffs...,
+						)
+						return BattleOutcomeContinue
+					}
+				}
+				if enemyLogic.Scope == config.SkillScopeEnemy && enemyLogic.Formula.EffectType != 0 && len(enemyLogic.HitRates) <= 1 {
+					return e.executeEnemySkillInSoloBattle(s, enemy, enemyLogic, playerDefending)
+				}
 			}
 		}
 	}

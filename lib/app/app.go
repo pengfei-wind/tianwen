@@ -32,6 +32,7 @@ type Runtime struct {
 	SparHub       *SparInviteHub
 	TeamHub       *TeamHub
 	TowerHub      *TowerHub
+	SixiangHub    *SixiangHub
 	ChatItemLinks *chatItemLinkStore
 }
 
@@ -43,6 +44,7 @@ var DefaultRuntime = &Runtime{
 	SparHub:       GlobalSparHub,
 	TeamHub:       GlobalTeamHub,
 	TowerHub:      GlobalTowerHub,
+	SixiangHub:    GlobalSixiangHub,
 	ChatItemLinks: GlobalChatItemLinks,
 }
 
@@ -91,6 +93,9 @@ func (r *Runtime) ResetHubs() {
 	if r.TowerHub != nil {
 		r.TowerHub.Reset()
 	}
+	if r.SixiangHub != nil {
+		r.SixiangHub.Reset()
+	}
 	if r.ChatItemLinks != nil {
 		r.ChatItemLinks.Reset()
 	}
@@ -106,6 +111,9 @@ func (r *Runtime) Close() error {
 	}
 	if r.TowerHub != nil {
 		r.TowerHub.Reset()
+	}
+	if r.SixiangHub != nil {
+		r.SixiangHub.Reset()
 	}
 
 	r.mu.Lock()

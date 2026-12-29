@@ -641,10 +641,12 @@ func (h *TowerHub) OnTeamMembershipChanged(departedIDs []int32, remainingIDs []i
 			}
 			sess.mu.Lock()
 			var curMap int32
-			if sess.player != nil && fuben.IsFubenMapID(sess.player.MapID) {
-				curMap = sess.player.MapID
-				if !sess.InBattle() {
-					sess.switchMap(tw_map.ChanganMapID, 24, 21)
+			if sess.player != nil {
+				if _, isTower := h.mgr.GetInstance(sess.player.MapID); isTower {
+					curMap = sess.player.MapID
+					if !sess.InBattle() {
+						sess.switchMap(tw_map.ChanganMapID, 24, 21)
+					}
 				}
 			}
 			sess.mu.Unlock()
@@ -709,6 +711,7 @@ func (s *GameSession) ClearOtherTaskDialogsForTower() {
 	s.yunyouUI.reset()
 	s.panelUI.ClearPendingDialogs(false)
 	s.fabaoMasterUI.ClearPendingDialog()
+	s.sixiangUI.Reset()
 	s.clearSilverFallbackConfirm()
 }
 
@@ -722,8 +725,11 @@ func (s *GameSession) OpenTowerEntryMenu(npcID int32) {
 func (s *GameSession) handleTowerDialogUnlocked(state tower.PanelState, idxTask int8) {
 	switch state.PendingDialog {
 	case tower.DialogEntry:
-		if idxTask == 1 {
+		switch idxTask {
+		case 1:
 			GlobalTowerHub.EnterTowerFromLiJing(s)
+		case 2:
+			GlobalSixiangHub.EnterFromLiJing(s)
 		}
 	case tower.DialogEarthGod:
 		if idxTask == 1 {

@@ -198,6 +198,14 @@ func listConsumableCatalog() []CatalogItem {
 
 	out = append(out, CatalogItem{
 		Category:   CatalogCategoryConsumable,
+		TemplateID: config.CostumeReforgeCrystalID,
+		Name:       config.CostumeReforgeCrystalName,
+		Detail:     "时装洗炼材料 | 太虚四象阵产出",
+		MaxStack:   catalogDefaultMaxStack,
+	})
+
+	out = append(out, CatalogItem{
+		Category:   CatalogCategoryConsumable,
 		TemplateID: config.MedusaEggID,
 		Name:       config.MedusaEggName,
 		Detail:     "宠物蛋 | 使用后获得宠物美杜莎",
@@ -499,7 +507,7 @@ func inferCatalogCategory(templateID int32) string {
 	if _, ok := config.GetPotionSpec(normID); ok {
 		return CatalogCategoryConsumable
 	}
-	if config.IsWingWutongCrystalID(normID) || config.IsMedusaEggID(normID) {
+	if config.IsWingWutongCrystalID(normID) || config.IsCostumeReforgeCrystalID(normID) || config.IsMedusaEggID(normID) {
 		return CatalogCategoryConsumable
 	}
 	if _, ok := config.GetFeatherTemplate(normID); ok {
@@ -538,6 +546,20 @@ func buildConsumableItem(templateID int32, count int32, bind bool) (*app.Item, i
 			InstanceID: app.NextItemInstanceID(),
 			TemplateID: config.WingWutongCrystalID,
 			Name:       config.WingWutongCrystalName,
+			Type:       app.ItemTypeConsumable,
+			Slot:       app.EquipSlotNone,
+			Count:      count,
+			MaxStack:   catalogDefaultMaxStack,
+			IsBind:     bind,
+		}
+		return item, MailAttachBag, nil
+	}
+
+	if config.IsCostumeReforgeCrystalID(normID) {
+		item := &app.Item{
+			InstanceID: app.NextItemInstanceID(),
+			TemplateID: config.CostumeReforgeCrystalID,
+			Name:       config.CostumeReforgeCrystalName,
 			Type:       app.ItemTypeConsumable,
 			Slot:       app.EquipSlotNone,
 			Count:      count,

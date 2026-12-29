@@ -45,7 +45,8 @@ func (e *Env[S]) OpenForgeMenu(s S, npcID int32) {
 	s.SendTaskDialog(0, 3, 2, "装备融合")
 	s.SendTaskDialog(0, 4, 2, "装备追加")
 	s.SendTaskDialog(0, 5, 2, "装备锻造")
-	s.SendTaskDialog(0, 6, 2, "再见。")
+	s.SendTaskDialog(0, 6, 2, "时装洗炼")
+	s.SendTaskDialog(0, 7, 2, "再见。")
 	s.SendTaskDialog(0, 0, 100, "")
 }
 
@@ -67,6 +68,8 @@ func (e *Env[S]) handleForgeDialog(s S, idxTask int8) {
 		e.OpenEquipAppendPanel(s, npcID)
 	case 5:
 		e.OpenForgeWorkshop(s, npcDef)
+	case 6:
+		e.OpenCostumeReforgePanel(s, npcID)
 	}
 }
 
@@ -1151,25 +1154,31 @@ func (e *Env[S]) reopenForgeFuseMainView(s S) {
 	e.refreshForgeFuseInPlace(s)
 }
 
-func forgeFuseFireRequirement(mainItem *player.Item) (fireTier int8, fireCount int32) {
-	if mainItem == nil {
+func forgeFuseFireRequirement(sacItem *player.Item) (fireTier int8, fireCount int32) {
+	if sacItem == nil {
 		return 5, 5
 	}
-	switch mainItem.Quality {
-	case config.QualityImmortal:
-		return 5, 5
-	case config.QualityExquisite:
-		return 4, 5
-	case config.QualityFine:
-		return 3, 5
-	case config.QualityGood:
-		return 2, 5
-	default:
-		if mainItem.Quality > config.QualityImmortal {
-			return 5, 5
-		}
-		return 1, 5
+	bp := sacItem.GetTotalBonusPoints()
+	lines := 0
+	if bp.Strength > 0 {
+		lines++
 	}
+	if bp.Defense > 0 {
+		lines++
+	}
+	if bp.Vitality > 0 {
+		lines++
+	}
+	if bp.Intellect > 0 {
+		lines++
+	}
+	if bp.Agility > 0 {
+		lines++
+	}
+	if lines == 1 {
+		return 5, 1
+	}
+	return 5, 5
 }
 
 func forgeFuseFireCrystalName(tier int8) string {
@@ -1259,7 +1268,7 @@ func (e *Env[S]) refreshForgeFuseInPlace(s S) {
 	s.SendUIText(ui.ForgeUpperSlotTable, mainSpec)
 	s.SendUIText(ui.ForgeGemSlotTable, sacSpec)
 
-	fireTier, fireCount := forgeFuseFireRequirement(mainItem)
+	fireTier, fireCount := forgeFuseFireRequirement(sacItem)
 	remain := s.Player().CountFireEssenceByTier(fireTier)
 	matIcon := fmt.Sprintf("$%d@%d@0", ui.ForgeFuseEmptySlotIconID, ui.ForgeFuseDirectActionCode)
 	if fireTpl, ok := config.GetFireEssenceTemplateByTier(fireTier); ok && fireTpl != nil {
@@ -1317,13 +1326,13 @@ func (e *Env[S]) handleForgeFuseUIForm(s S, pkt *protocol.Packet, resourceID, ex
 		}
 		e.sendForgeItemDetail(s, &preview)
 	case ui.ForgeFuseMatIconTable:
-		var mainItem *player.Item
-		if s.PanelState().ForgeUI.targetID > 0 {
-			if it, _, ok := s.Player().FindBagItem(s.PanelState().ForgeUI.targetID); ok && it != nil {
-				mainItem = it
+		var sacItem *player.Item
+		if s.PanelState().ForgeUI.sacrificeID > 0 {
+			if it, _, ok := s.Player().FindBagItem(s.PanelState().ForgeUI.sacrificeID); ok && it != nil {
+				sacItem = it
 			}
 		}
-		fireTier, _ := forgeFuseFireRequirement(mainItem)
+		fireTier, _ := forgeFuseFireRequirement(sacItem)
 		if fireTpl, ok := config.GetFireEssenceTemplateByTier(fireTier); ok && fireTpl != nil {
 			e.sendFireEssenceTemplateDetail(s, fireTpl)
 		}
@@ -1558,7 +1567,7 @@ func (e *Env[S]) forgeFuseEquipment(s S, mainID, sacID int64) {
 		return
 	}
 
-	fireTier, fireCount := forgeFuseFireRequirement(mainItem)
+	fireTier, fireCount := forgeFuseFireRequirement(sacItem)
 	fireName := forgeFuseFireCrystalName(fireTier)
 	avail := s.Player().CountFireEssenceByTier(fireTier)
 	if avail < fireCount {
