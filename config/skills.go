@@ -66,6 +66,8 @@ const (
 	VisualWeizhen     int32 = 201009 // 威震四方
 	VisualIceThrust   int32 = 207004 // 冰剑突刺
 	VisualFlySwords   int32 = 207005 // 飞剑四散
+	VisualHealSword   int32 = 207006 // 聚剑回春
+	VisualSoulSword   int32 = 207007 // 夺魂巨剑
 	VisualCrescent    int32 = 207010 // 新月星芒
 	VisualBlade       int32 = 207011 // 弧斩刀光
 	VisualTaiji       int32 = 207017 // 太极

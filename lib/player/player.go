@@ -1001,6 +1001,202 @@ func (p *Player) ConvertRace(newRace int8) error {
 	return nil
 }
 
+// 角色性别编码，与存档及客户端协议保持一致
+const (
+	GenderFemale int8 = 0
+	GenderMale   int8 = 1
+)
+
+// UnequippedGenderItemSummary 记录因性别限制不兼容而自动卸下的装备或时装
+type UnequippedGenderItemSummary struct {
+	Slot            int16  `json:"slot"`
+	InstanceID      int64  `json:"instance_id"`
+	TemplateID      int32  `json:"template_id"`
+	Name            string `json:"name"`
+	TargetContainer string `json:"target_container"`
+	TargetSlot      int16  `json:"target_slot"`
+}
+
+// GenderConvertResult 记录性别转换前后的外观变化与自动卸下物品清单
+type GenderConvertResult struct {
+	OldGender       int8                          `json:"old_gender"`
+	NewGender       int8                          `json:"new_gender"`
+	OldSpriteID     int32                         `json:"old_sprite_id"`
+	NewSpriteID     int32                         `json:"new_sprite_id"`
+	OldAvatarID     int32                         `json:"old_avatar_id"`
+	NewAvatarID     int32                         `json:"new_avatar_id"`
+	UnequippedItems []UnequippedGenderItemSummary `json:"unequipped_items,omitempty"`
+}
+
+func isItemGenderIncompatible(item *Item, newGender int8) bool {
+	if item == nil {
+		return false
+	}
+	item.SyncMetaFromTemplate()
+	return (item.RequiredGender == 1 && newGender == GenderFemale) ||
+		(item.RequiredGender == 2 && newGender == GenderMale)
+}
+
+func countFreeSlotsLocked(inv *Inventory, capacity int16) int {
+	if inv == nil || capacity <= 0 {
+		return 0
+	}
+	free := 0
+	for slot := int16(1); slot <= capacity; slot++ {
+		if it, ok := inv.Slots[slot]; !ok || it == nil {
+			free++
+		}
+	}
+	return free
+}
+
+// ConvertGender 转换角色性别，自动卸下不兼容的性别限定装备或时装并同步外观与属性
+func (p *Player) ConvertGender(newGender int8) (*GenderConvertResult, error) {
+	if p == nil {
+		return nil, fmt.Errorf("角色对象为空")
+	}
+	if newGender != GenderFemale && newGender != GenderMale {
+		return nil, fmt.Errorf("无效的性别编号: %d", newGender)
+	}
+
+	storage := p.EnsureStorage()
+
+	p.mu.Lock()
+	raceCode := p.RaceCode
+	if raceCode < RaceHuman || raceCode > RaceFeather {
+		if p.SectID >= 10 {
+			raceCode = int8(p.SectID % 10)
+		}
+		if raceCode < RaceHuman || raceCode > RaceFeather {
+			raceCode = RaceHuman
+		}
+	}
+	def, ok := ResolveAppearanceForRace(raceCode, newGender)
+	if !ok {
+		p.mu.Unlock()
+		return nil, fmt.Errorf("未找到种族 %d 与性别 %d 对应的外观定义", raceCode, newGender)
+	}
+
+	if p.Bag == nil {
+		p.Bag = NewInventory("随身背包", DefaultBagCapacity)
+	}
+	bag := p.Bag
+	equip := p.Equipment
+
+	var unequipped []UnequippedGenderItemSummary
+	if equip != nil {
+		equip.mu.Lock()
+		if len(equip.Slots) > 0 {
+			slots := make([]int16, 0, len(equip.Slots))
+			for slot, it := range equip.Slots {
+				if it != nil {
+					slots = append(slots, slot)
+				}
+			}
+			sort.Slice(slots, func(i, j int) bool { return slots[i] < slots[j] })
+
+			incompatibleSlots := make([]int16, 0)
+			for _, slot := range slots {
+				if isItemGenderIncompatible(equip.Slots[slot], newGender) {
+					incompatibleSlots = append(incompatibleSlots, slot)
+				}
+			}
+
+			if len(incompatibleSlots) > 0 {
+				bag.mu.Lock()
+				if bag.Slots == nil {
+					bag.Slots = make(map[int16]*Item)
+				}
+				lockStorage := storage != nil && storage != bag
+				if lockStorage {
+					storage.mu.Lock()
+					if storage.Slots == nil {
+						storage.Slots = make(map[int16]*Item)
+					}
+				}
+
+				bagCap := bag.Capacity
+				if bagCap <= 0 {
+					bagCap = DefaultBagCapacity
+				}
+				storageCap := int16(0)
+				if lockStorage {
+					storageCap = storage.Capacity
+					if storageCap <= 0 {
+						storageCap = DefaultStorageCapacity
+					}
+				}
+
+				bagFree := countFreeSlotsLocked(bag, bagCap)
+				storageFree := 0
+				if lockStorage {
+					storageFree = countFreeSlotsLocked(storage, storageCap)
+				}
+				if bagFree+storageFree < len(incompatibleSlots) {
+					if lockStorage {
+						storage.mu.Unlock()
+					}
+					bag.mu.Unlock()
+					equip.mu.Unlock()
+					p.mu.Unlock()
+					return nil, fmt.Errorf("随身背包与仓库空位不足，无法卸下不兼容的性别限定装备/时装")
+				}
+
+				unequipped = make([]UnequippedGenderItemSummary, 0, len(incompatibleSlots))
+				for _, slot := range incompatibleSlots {
+					it := equip.Slots[slot]
+					var targetContainer string
+					var targetSlot int16
+					if dstSlot, ok := findLowestFreeSlot(bag, bagCap); ok {
+						bag.Slots[dstSlot] = it
+						targetContainer = "bag"
+						targetSlot = dstSlot
+					} else if lockStorage {
+						if dstSlot, ok := findLowestFreeSlot(storage, storageCap); ok {
+							storage.Slots[dstSlot] = it
+							targetContainer = "storage"
+							targetSlot = dstSlot
+						}
+					}
+					delete(equip.Slots, slot)
+					unequipped = append(unequipped, UnequippedGenderItemSummary{
+						Slot:            slot,
+						InstanceID:      it.InstanceID,
+						TemplateID:      it.TemplateID,
+						Name:            it.Name,
+						TargetContainer: targetContainer,
+						TargetSlot:      targetSlot,
+					})
+				}
+
+				if lockStorage {
+					storage.mu.Unlock()
+				}
+				bag.mu.Unlock()
+			}
+		}
+		equip.mu.Unlock()
+	}
+
+	result := &GenderConvertResult{
+		OldGender:       p.Gender,
+		NewGender:       newGender,
+		OldSpriteID:     p.SpriteID,
+		NewSpriteID:     def.SpriteID,
+		OldAvatarID:     p.AvatarID,
+		NewAvatarID:     def.AvatarID,
+		UnequippedItems: unequipped,
+	}
+	p.Gender = newGender
+	p.SpriteID = def.SpriteID
+	p.AvatarID = def.AvatarID
+	p.HairID = def.AvatarID
+	p.mu.Unlock()
+
+	p.RecalculateStats()
+	return result, nil
+}
+
 func (p *Player) RegisterModifier(mod StatModifier) {
 	if mod != nil {
 		p.Modifiers = append(p.Modifiers, mod)

@@ -106,7 +106,7 @@ func BuildBattleRecords(sectCode int, lookup func(clientID int32, name string) (
 				kind = config.DetermineSkillKind(logic)
 				if logic.ConsumeAllSP {
 					resourceType = 2
-					cost = 12
+					cost = 10004
 				} else if logic.CostMaxHPRate > 0 {
 					resourceType = 1
 					permille := int32(math.Round(logic.CostMaxHPRate * 1000))

@@ -2,6 +2,7 @@ package skill
 
 import (
 	"fmt"
+	"time"
 
 	"tw_wind/config"
 	"tw_wind/lib/protocol"
@@ -16,6 +17,9 @@ type PanelState struct {
 	DetailOpen        bool
 	DetailRow         int
 	ActiveToggleSkill string
+	// 记录最近一次带页码的原生翻页请求，避免旧客户端同帧补发 extra=0 导致一次点击翻两页
+	lastNativeFlipAt  time.Time
+	lastNativeFlipRes int32
 }
 
 // Reset 重置技能面板翻页与详情视图
@@ -25,12 +29,16 @@ func (st *PanelState) Reset() {
 	st.ListTab = 0
 	st.DetailOpen = false
 	st.DetailRow = 0
+	st.lastNativeFlipAt = time.Time{}
+	st.lastNativeFlipRes = 0
 }
 
 // Close 关闭技能面板及详情子窗体
 func (st *PanelState) Close() {
 	st.PageOpen = false
 	st.DetailOpen = false
+	st.lastNativeFlipAt = time.Time{}
+	st.lastNativeFlipRes = 0
 }
 
 // FabaoSkillEntry 已佩戴法宝提供的祭宝特技展示摘要
@@ -366,10 +374,11 @@ func upgradeSkill(s SessionBridge, skillName string, addLevel, maxLevel int16, t
 	}
 }
 
-func applyPageClick(s SessionBridge, st *PanelState, resourceID int32) bool {
+func applyPageClick(s SessionBridge, st *PanelState, resourceID, extra int32) bool {
 	nextTab := st.ListTab
 	nextPage := st.ListPage
 	pageCount := pageCountFor(s, st.ListTab)
+	isPageFlip := false
 
 	switch resourceID {
 	case ui.SkillTabMenJi:
@@ -383,10 +392,24 @@ func applyPageClick(s SessionBridge, st *PanelState, resourceID int32) bool {
 	case ui.SkillTabFabao:
 		nextTab, nextPage = TabFabao, 0
 	case ui.SkillPagePrev:
+		if extra > 0 && int(extra) != st.ListPage+1 {
+			return false
+		}
+		if extra == 0 && st.lastNativeFlipRes == resourceID && !st.lastNativeFlipAt.IsZero() && time.Since(st.lastNativeFlipAt) < 150*time.Millisecond {
+			return false
+		}
+		isPageFlip = true
 		if nextPage > 0 {
 			nextPage--
 		}
 	case ui.SkillPageNext:
+		if extra > 0 && int(extra) != st.ListPage+1 {
+			return false
+		}
+		if extra == 0 && st.lastNativeFlipRes == resourceID && !st.lastNativeFlipAt.IsZero() && time.Since(st.lastNativeFlipAt) < 150*time.Millisecond {
+			return false
+		}
+		isPageFlip = true
 		if nextPage < pageCount-1 {
 			nextPage++
 		}
@@ -395,6 +418,8 @@ func applyPageClick(s SessionBridge, st *PanelState, resourceID int32) bool {
 	}
 
 	if nextTab != st.ListTab {
+		st.lastNativeFlipAt = time.Time{}
+		st.lastNativeFlipRes = 0
 		newPageCount := pageCountFor(s, nextTab)
 		if nextPage >= newPageCount {
 			nextPage = 0
@@ -407,6 +432,15 @@ func applyPageClick(s SessionBridge, st *PanelState, resourceID int32) bool {
 
 	st.ListTab = nextTab
 	st.ListPage = nextPage
+	if isPageFlip {
+		if extra > 0 {
+			st.lastNativeFlipRes = resourceID
+			st.lastNativeFlipAt = time.Now()
+		} else {
+			st.lastNativeFlipRes = 0
+			st.lastNativeFlipAt = time.Time{}
+		}
+	}
 	return true
 }
 
@@ -513,7 +547,7 @@ func HandlePanelAction(s SessionBridge, st *PanelState, pkt *protocol.Packet, re
 		handleActionLeftClick(s, st)
 		return
 	}
-	if applyPageClick(s, st, resourceID) {
+	if applyPageClick(s, st, resourceID, extra) {
 		rebuildPanel(s, st)
 		return
 	}

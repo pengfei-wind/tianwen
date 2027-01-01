@@ -605,7 +605,7 @@ func resolveParryCounterParams(effects []config.BuffEffectStat, lvl int32, name,
 	}
 	targetEffect := customVisual
 	if targetEffect <= 0 {
-		targetEffect = config.VisualLightning
+		targetEffect = config.VisualSoulSword
 	}
 	return parryCounterSpec{
 		Rate:         rate,
@@ -669,19 +669,39 @@ func resolveEffectiveParryCounterSpec(p *player.Player, skills map[int32]*player
 	return parryCounterSpec{}, false
 }
 
-// tryRollParry 在单位存活且未受控时判定是否触发招架免伤与雷系法术还击
-func tryRollParry(p *player.Player, skills map[int32]*player.LearnedSkill, buffs []ActiveBuff, hp int32) (parryCounterSpec, bool) {
-	if hp <= 0 || isIncapacitatedBuffs(buffs) {
+// pvpParryRateMultiplier 玩家对战时招架触发概率倍率，降低 50%
+const pvpParryRateMultiplier = 0.5
+
+// tryRollParryWithMultiplier 按指定倍率判定存活且未受控单位是否触发招架免伤与法术还击
+func tryRollParryWithMultiplier(p *player.Player, skills map[int32]*player.LearnedSkill, buffs []ActiveBuff, hp int32, rateMultiplier float64) (parryCounterSpec, bool) {
+	if hp <= 0 || isIncapacitatedBuffs(buffs) || rateMultiplier <= 0 {
 		return parryCounterSpec{}, false
 	}
 	spec, ok := resolveEffectiveParryCounterSpec(p, skills, buffs)
 	if !ok || spec.Rate <= 0 {
 		return parryCounterSpec{}, false
 	}
-	if battleRandFloat() < spec.Rate {
+	rate := spec.Rate * rateMultiplier
+	if rate <= 0 {
+		return parryCounterSpec{}, false
+	}
+	if rate > 1 {
+		rate = 1
+	}
+	if battleRandFloat() < rate {
 		return spec, true
 	}
 	return parryCounterSpec{}, false
+}
+
+// tryRollParry 在单位存活且未受控时判定 PvE 招架免伤与法术还击
+func tryRollParry(p *player.Player, skills map[int32]*player.LearnedSkill, buffs []ActiveBuff, hp int32) (parryCounterSpec, bool) {
+	return tryRollParryWithMultiplier(p, skills, buffs, hp, 1.0)
+}
+
+// tryRollSparParry 在玩家对战中按 50% 衰减倍率判定招架免伤与法术还击
+func tryRollSparParry(p *player.Player, skills map[int32]*player.LearnedSkill, buffs []ActiveBuff, hp int32) (parryCounterSpec, bool) {
+	return tryRollParryWithMultiplier(p, skills, buffs, hp, pvpParryRateMultiplier)
 }
 
 func resolveCounterAttackVisuals(p *player.Player, customTargetEffect int32) (actionType, attackerEffect, targetEffect int32) {

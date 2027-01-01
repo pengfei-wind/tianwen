@@ -461,11 +461,17 @@ func HandleSendUIForm(s SessionBridge, st *SendPanelState, pkt *protocol.Packet,
 		case ui.MailSendSoftRight, ui.SkillSoftRight:
 			renderSendComposeForm(s, st)
 		case ui.MailSendPagePrev:
+			if extra > 0 && int(extra) != st.recipPage+1 {
+				return
+			}
 			if st.recipPage > 0 {
 				st.recipPage--
 			}
 			renderRecipientListForm(s, st)
 		case ui.MailSendPageNext:
+			if extra > 0 && int(extra) != st.recipPage+1 {
+				return
+			}
 			st.recipPage++
 			renderRecipientListForm(s, st)
 		case ui.MailRecipListTable:
@@ -1007,11 +1013,17 @@ func HandleInboxUIForm(s SessionBridge, inbox *InboxPanelState, sendSt *SendPane
 	case ui.MailInboxSoftRight, ui.SkillSoftRight:
 		closeInboxPanel(s, inbox)
 	case ui.MailInboxPagePrev:
+		if extra > 0 && int(extra) != inbox.page+1 {
+			return
+		}
 		if inbox.page > 0 {
 			inbox.page--
 		}
 		renderInboxListForm(s, inbox)
 	case ui.MailInboxPageNext:
+		if extra > 0 && int(extra) != inbox.page+1 {
+			return
+		}
 		inbox.page++
 		renderInboxListForm(s, inbox)
 	case ui.MailInboxListTable:
@@ -1166,11 +1178,17 @@ func HandleClaimAllUIForm(s SessionBridge, claimSt *ClaimAllPanelState, inboxSt 
 	case ui.MailClaimAllSoftLeft:
 		ConfirmClaimAll(s, claimSt, inboxSt)
 	case ui.MailClaimAllPagePrev:
+		if extra > 0 && int(extra) != claimSt.page+1 {
+			return
+		}
 		if claimSt.page > 0 {
 			claimSt.page--
 		}
 		renderClaimAllForm(s, claimSt, nil)
 	case ui.MailClaimAllPageNext:
+		if extra > 0 && int(extra) != claimSt.page+1 {
+			return
+		}
 		claimSt.page++
 		renderClaimAllForm(s, claimSt, nil)
 	case ui.MailClaimAllListTable:

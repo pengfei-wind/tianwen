@@ -662,6 +662,7 @@ func (e *Env) startBattleWithEnemiesAndHook(s Session, npcDef *npc.Definition, e
 			MaxHP:           effectiveBattleMaxHP(s.Player().TotalStats.MaxHP, b.playerBuffs),
 			MP:              s.Player().MP,
 			SP:              s.Player().SP,
+			MaxSP:           resolvePlayerMaxSP(s.Player()),
 			Cooldowns:       b.cooldowns,
 			FabaoUsedCounts: b.fabaoCastCounts,
 			OwnPet:          b.pet,
@@ -772,6 +773,29 @@ func parseBattleCommandPacket(pkt *protocol.Packet, battle *BattleSession) (Batt
 		}, true
 	}
 
+	if len(pkt.Elements) == 8 {
+		vals := make([]int32, 8)
+		for i := range pkt.Elements {
+			v, ok := pkt.GetInteger(i)
+			if !ok {
+				return BattleCommand{}, false
+			}
+			vals[i] = int32(v)
+		}
+		if vals[0] == battleCmdSummonPet || vals[0] == battleCmdRecallPet {
+			return BattleCommand{
+				Action:        vals[0],
+				Side:          int8(vals[1]),
+				ActorID:       vals[2],
+				ActorPosition: vals[3],
+				TargetID:      vals[4],
+				Confirmed:     1,
+				Manual:        true,
+			}, true
+		}
+		return BattleCommand{}, false
+	}
+
 	if len(pkt.Elements) != 9 && len(pkt.Elements) != 10 {
 		return BattleCommand{}, false
 	}
@@ -873,21 +897,4 @@ func (e *Env) applySoloPlayerDamageLocked(s Session, dmg int32, equipEffects bat
 		b.markAutoRestoreOnDeath()
 	}
 	return effects
-}
-
-func (e *Env) handleSoloFleeFailureLocked(s Session, cmd BattleCommand) {
-	if s == nil || s.BattleState().Battle == nil || s.Player() == nil {
-		return
-	}
-	b := s.BattleState().Battle
-	b.clearManualAuto()
-	if b.awaitingAck || b.pendingEnd {
-		s.SendSystemNotice("逃跑失败！")
-		return
-	}
-	fleeCmd := cmd
-	fleeCmd.Action = battleActionClientFlee
-	fleeCmd.ActorID = b.playerUnitID
-	fleeCmd.ActorPosition = 1
-	e.completeBattleRound(s, fleeCmd, b.pendingPetCmd)
 }

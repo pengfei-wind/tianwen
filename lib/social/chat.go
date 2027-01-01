@@ -490,54 +490,45 @@ func parseChatChannelToggle(pkt *protocol.Packet) (channel int16, enabled bool, 
 }
 
 func (e *Env[S]) shouldReceiveChat(s S, channel int16, senderID int32) bool {
-	if s.IsNil() {
+	if s.IsNil() || s.IsClosed() || !s.IsInWorldAtomic() {
 		return false
 	}
-	s.SessionLock()
-	defer s.SessionUnlock()
-	if s.IsClosed() || !s.IsInWorld() || s.Player() == nil {
+	p := s.PlayerAtomic()
+	if p == nil {
 		return false
 	}
-	if s.MutedChatChannels()[channel] {
+	if s.IsChatChannelMuted(channel) {
 		return false
 	}
-	if containsCharID(s.Player().Social.Blacklist, senderID) {
+	if senderID > 0 && p.HasBlocked(senderID) {
 		return false
 	}
 	return true
 }
 
 func (e *Env[S]) isInTeamAndReceivesChat(s S, teamID int64, channel int16, senderID int32) bool {
-	if s.IsNil() || teamID <= 0 {
+	if s.IsNil() || teamID <= 0 || !e.shouldReceiveChat(s, channel, senderID) {
 		return false
 	}
-	s.SessionLock()
-	defer s.SessionUnlock()
-	if s.IsClosed() || !s.IsInWorld() || s.Player() == nil {
+	p := s.PlayerAtomic()
+	if p == nil {
 		return false
 	}
-	if s.Player().Team.TeamID != teamID {
-		return false
-	}
-	if s.MutedChatChannels()[channel] {
-		return false
-	}
-	if containsCharID(s.Player().Social.Blacklist, senderID) {
-		return false
-	}
-	return true
+	p.RLock()
+	sameTeam := p.Team.TeamID == teamID
+	p.RUnlock()
+	return sameTeam
 }
 
 func (e *Env[S]) hasBlockedChar(s S, charID int32) bool {
 	if s.IsNil() || charID <= 0 {
 		return false
 	}
-	s.SessionLock()
-	defer s.SessionUnlock()
-	if s.Player() == nil {
+	p := s.PlayerAtomic()
+	if p == nil {
 		return false
 	}
-	return containsCharID(s.Player().Social.Blacklist, charID)
+	return p.HasBlocked(charID)
 }
 
 const (

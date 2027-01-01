@@ -99,7 +99,7 @@ func (s *GameSession) handleTicketAuth(pkt *protocol.Packet) {
 	s.accountStatus = acc.Status
 	s.vipLevel = player.ClampVipLevel(acc.VipLevel)
 	s.username = acc.Username
-	s.stage = StageRoleSelect
+	s.setStageLocked(StageRoleSelect)
 
 	log.Printf("[auth] 账号 %s (ID:%d) 进入选角", s.username, s.accountID)
 	s.sendCharacterList()
@@ -428,7 +428,7 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 		scene, _ = GlobalMaps.GetMap(tw_map.ChanganMapID)
 	}
 
-	s.player = p
+	s.setPlayerLocked(p)
 	s.logCharID.Store(p.CharID)
 	s.scene = scene
 	s.sceneReady = false
@@ -442,7 +442,7 @@ func (s *GameSession) handleSelectCharacter(pkt *protocol.Packet) {
 	} else {
 		s.reconnectLoadingUntil = time.Time{}
 	}
-	s.stage = StageInWorld
+	s.setStageLocked(StageInWorld)
 	OnlinePlayers.RegisterSession(s.accountID, s, p)
 
 	// 进图前清理历史装备强化等级并重算属性

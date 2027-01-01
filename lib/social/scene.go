@@ -60,6 +60,7 @@ type ScenePlayerSnapshot struct {
 
 type sceneEntry[S Session] struct {
 	session  S
+	player   *player.Player
 	snapshot ScenePlayerSnapshot
 }
 
@@ -100,8 +101,13 @@ func (h *SceneHub[S]) RegisterOrUpdate(s S, snap ScenePlayerSnapshot) {
 	if old, exists := h.entries[snap.CharID]; exists && old.snapshot.MapID != snap.MapID {
 		h.removeMapMemberLocked(old.snapshot.MapID, snap.CharID)
 	}
+	p := s.PlayerAtomic()
+	if p == nil {
+		p = s.Player()
+	}
 	h.entries[snap.CharID] = &sceneEntry[S]{
 		session:  s,
+		player:   p,
 		snapshot: snap,
 	}
 	h.addMapMemberLocked(snap.MapID, snap.CharID)
@@ -207,8 +213,13 @@ func (h *SceneHub[S]) SwitchMap(s S, oldMapID int32, snap ScenePlayerSnapshot) [
 		h.removeMapMemberLocked(old.snapshot.MapID, snap.CharID)
 	}
 
+	p := s.PlayerAtomic()
+	if p == nil {
+		p = s.Player()
+	}
 	h.entries[snap.CharID] = &sceneEntry[S]{
 		session:  s,
+		player:   p,
 		snapshot: snap,
 	}
 	h.addMapMemberLocked(snap.MapID, snap.CharID)
@@ -339,35 +350,20 @@ func (h *SceneHub[S]) FindItemDetailByInstanceIDForViewer(id int64, viewerSect i
 	}
 
 	h.mu.RLock()
-	sessions := make([]S, 0, len(h.entries))
+	players := make([]*player.Player, 0, len(h.entries))
 	for _, entry := range h.entries {
-		if entry != nil && !entry.session.IsNil() {
-			sessions = append(sessions, entry.session)
+		if entry != nil && !entry.session.IsNil() && !entry.session.IsClosed() && entry.player != nil {
+			players = append(players, entry.player)
 		}
 	}
 	h.mu.RUnlock()
 
-	for _, sess := range sessions {
-		if sess.IsClosed() {
-			continue
-		}
-		if p := h.env.currentPlayer(sess); p != nil {
-			if protoID, desc, ok := p.FormatItemDetailByInstanceIDForViewer(id, viewerSect); ok {
-				return protoID, desc, true
-			}
+	for _, p := range players {
+		if protoID, desc, ok := p.FormatItemDetailByInstanceIDForViewer(id, viewerSect); ok {
+			return protoID, desc, true
 		}
 	}
 	return 0, "", false
-}
-
-func (e *Env[S]) currentPlayer(s S) *player.Player {
-	if s.IsNil() {
-		return nil
-	}
-	s.SessionLock()
-	p := s.Player()
-	s.SessionUnlock()
-	return p
 }
 
 // FindEntryByName 按角色名忽略大小写查找在线玩家

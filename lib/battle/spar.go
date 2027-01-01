@@ -411,7 +411,7 @@ func (e *Env) buildSparFighter(s Session, camp, position int16) *sparFighter {
 	}
 	battleMP := maxMP
 
-	initialSP := snap.maxSP / 2
+	initialSP := clampInt16(int32(sparInitialSP), 0, int32(snap.maxSP))
 
 	toggleSkill := e.resolveToggleSkillNameLocked(s)
 
@@ -751,6 +751,7 @@ func (sb *SparBattle) start() {
 				MaxHP:             effectiveBattleMaxHP(viewer.maxHP, viewer.buffs),
 				MP:                viewer.mp,
 				SP:                viewer.sp,
+				MaxSP:             viewer.maxSP,
 				Cooldowns:         viewer.cooldowns,
 				FabaoUsedCounts:   viewer.fabaoCastCounts,
 				OwnPet:            viewer.pet,
@@ -1009,10 +1010,11 @@ func (sb *SparBattle) allLivingReadyLocked() bool {
 		if !sb.isActiveFighter(f) {
 			continue
 		}
-		if f.hp > 0 && f.pendingCmd == nil {
+		manualOpen := !f.autoBattle && !f.session.IsClosed()
+		if (f.hp > 0 || manualOpen) && f.pendingCmd == nil {
 			return false
 		}
-		if f.pet != nil && f.pet.HP > 0 && f.pendingPetCmd == nil {
+		if f.pet != nil && (f.pet.HP > 0 || manualOpen) && f.pendingPetCmd == nil {
 			return false
 		}
 	}
@@ -1225,13 +1227,16 @@ func (sb *SparBattle) ReopenTurnForAutoCancel(s Session) {
 		sb.mu.Unlock()
 		return
 	}
+	var out []battleOutboundPacket
+	refundSubmittedBattleConsumable(f.session, f.pendingCmd, &out)
+	refundSubmittedBattleConsumable(f.session, f.pendingPetCmd, &out)
 	f.pendingCmd = nil
 	f.pendingPetCmd = nil
 	f.needTurnReopen = false
-	pkt := newBattleEnterTurnPacket(f.unitID, sb.round)
+	out = append(out, battleOutboundPacket{dst: s, pkt: newBattleEnterTurnPacket(f.unitID, sb.round)})
 	sb.scheduleManualTurnTimeoutLocked(sb.round)
 	sb.mu.Unlock()
-	_ = s.SendPacket(pkt)
+	flushBattleOutboundPackets(out)
 }
 
 func (sb *SparBattle) markAutoRestoreOnDeathLocked(f *sparFighter) {

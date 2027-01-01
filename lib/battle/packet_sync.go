@@ -83,6 +83,73 @@ func collectSameOwnerUnlockEffects(actorID, ownerID, petID int32, effects []Batt
 	return unlocks
 }
 
+func appendUniqueUnlockEffect(unlocks []BattleEffect, unitID int32) []BattleEffect {
+	if unitID <= 0 {
+		return unlocks
+	}
+	for _, u := range unlocks {
+		if u.EntityID == unitID {
+			return unlocks
+		}
+	}
+	return append(unlocks, battleBusyUnlockEffect(unitID))
+}
+
+// prepareSelfCastActionVisual 将包含施法者尾标的技能特效改走攻击方特效通道（n3 = targetEffect * 10），
+// 规避原生客户端 x.java 在施法者与目标相同时跳过自身特效绘制的问题
+func prepareSelfCastActionVisual(
+	actType, attackerID, attackerEffect, targetEffect int32,
+	effects []BattleEffect,
+	helperUnitID int32,
+	helperNeedsUnlock bool,
+) (int32, int32, []BattleEffect, int32) {
+	if actType != battleActionSkill || attackerID <= 0 || attackerEffect != 0 || targetEffect <= 100 || targetEffect >= 1000000 || len(effects) == 0 {
+		return attackerEffect, targetEffect, effects, 0
+	}
+	hasSelfTrailing := false
+	otherTrailing := make(map[int32]bool)
+	for _, eff := range effects {
+		if eff.EntityID <= 0 || eff.Trailing != 1 {
+			continue
+		}
+		if eff.EntityID == attackerID {
+			hasSelfTrailing = true
+		} else {
+			otherTrailing[eff.EntityID] = true
+		}
+	}
+	if !hasSelfTrailing || len(otherTrailing) >= 2 {
+		return attackerEffect, targetEffect, effects, 0
+	}
+	if len(otherTrailing) == 0 && (helperUnitID <= 0 || helperUnitID == attackerID) {
+		return attackerEffect, targetEffect, effects, 0
+	}
+	out := make([]BattleEffect, len(effects), len(effects)+1)
+	copy(out, effects)
+	for i := range out {
+		if out[i].EntityID == attackerID {
+			out[i].Trailing = 0
+		}
+	}
+	if len(otherTrailing) == 1 {
+		return targetEffect * 10, targetEffect, out, 0
+	}
+	out = append(out, BattleEffect{
+		EntityID:   helperUnitID,
+		Display:    0,
+		Code:       battleNormalEffectCode,
+		EffectType: 0,
+		Delta:      0,
+		Text:       "",
+		Trailing:   1,
+	})
+	var extraUnlock int32
+	if helperNeedsUnlock {
+		extraUnlock = helperUnitID
+	}
+	return targetEffect * 10, 0, out, extraUnlock
+}
+
 // battleRoundSyncTracker 追踪单回合内客户端动画锁与状态结算参与单位，用于生成护卫/复活保护节拍与回合末同步屏障
 type battleRoundSyncTracker struct {
 	hasAnimatedAction       bool
@@ -340,17 +407,32 @@ func newBattleShowAutoBoxPacket() *protocol.Packet {
 		AddByte(0)
 }
 
-// restorePetAutoCmdIfClientReset 在死亡重置后恢复客户端默认回退为普攻的宠物自动技能
+// shouldPreserveRestoredPetAuto 判断死亡重置后是否需要保留先前缓存的宠物自动技能或防御指令
+func shouldPreserveRestoredPetAuto(saved *BattleCommand) bool {
+	if saved == nil {
+		return false
+	}
+	return (saved.Action == battleActionSkill && saved.SkillID > 0) || saved.Action == battleActionDefend
+}
+
+// restorePetAutoCmdIfClientReset 在死亡重置后恢复客户端默认回退为普攻的宠物自动技能或防御
 func restorePetAutoCmdIfClientReset(incoming, saved *BattleCommand) {
 	if incoming == nil || saved == nil {
 		return
 	}
-	if incoming.Action == battleActionNormal && incoming.SkillID == 0 && saved.Action == battleActionSkill && saved.SkillID > 0 {
+	if incoming.Action != battleActionNormal || incoming.SkillID != 0 {
+		return
+	}
+	if saved.Action == battleActionSkill && saved.SkillID > 0 {
 		incoming.Action = saved.Action
 		incoming.SkillID = saved.SkillID
 		incoming.SkillLevel = saved.SkillLevel
 		incoming.TargetID = saved.TargetID
 		incoming.TargetPosition = saved.TargetPosition
+	} else if saved.Action == battleActionDefend {
+		incoming.Action = battleActionDefend
+		incoming.SkillID = 0
+		incoming.SkillLevel = 0
 	}
 }
 

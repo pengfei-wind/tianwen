@@ -328,7 +328,7 @@ func handleTCPConn(conn net.Conn) {
 	if tcpConn, ok := conn.(*net.TCPConn); ok {
 		_ = tcpConn.SetNoDelay(true)
 		_ = tcpConn.SetKeepAlive(true)
-		_ = tcpConn.SetKeepAlivePeriod(15 * time.Second)
+		_ = tcpConn.SetKeepAlivePeriod(45 * time.Second)
 	}
 	HandleGameConnection(conn)
 }

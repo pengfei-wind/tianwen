@@ -35,7 +35,7 @@ const (
 
 var (
 	// SessionWriteTimeout 单次写帧超时阈值，超时后主动断开慢连接
-	SessionWriteTimeout    = 20 * time.Second
+	SessionWriteTimeout    = 60 * time.Second
 	teamReconnectLoadGrace = 8 * time.Second
 	// ErrSendQueueFull 异步发送队列已满时返回
 	ErrSendQueueFull = errors.New("session: 发送队列已满")
@@ -145,7 +145,10 @@ type GameSession struct {
 	closeOnce                sync.Once
 	closeDone                chan struct{}
 	lastWorldChatAt          time.Time
+	chatPrefMu               sync.RWMutex
 	mutedChatChannels        map[int16]bool
+	inWorld                  atomic.Bool
+	playerPtr                atomic.Pointer[Player]
 
 	sessionPanels
 
@@ -165,16 +168,39 @@ func NewGameSession(conn net.Conn) *GameSession {
 	}
 }
 
+func (s *GameSession) setStageLocked(stage SessionStage) {
+	s.stage = stage
+	s.inWorld.Store(stage == StageInWorld)
+}
+
+func (s *GameSession) setPlayerLocked(p *Player) {
+	s.player = p
+	s.playerPtr.Store(p)
+}
+
+func (s *GameSession) setChatChannelMuted(channel int16, enabled bool) {
+	s.chatPrefMu.Lock()
+	if s.mutedChatChannels == nil {
+		s.mutedChatChannels = make(map[int16]bool)
+	}
+	if enabled {
+		delete(s.mutedChatChannels, channel)
+	} else {
+		s.mutedChatChannels[channel] = true
+	}
+	s.chatPrefMu.Unlock()
+}
+
 func (s *GameSession) SetPlayerForTest(p *Player) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.player = p
+	s.setPlayerLocked(p)
 }
 
 func (s *GameSession) SetStageForTest(stage SessionStage) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.stage = stage
+	s.setStageLocked(stage)
 }
 
 func (s *GameSession) SetSceneForTest(scene *tw_map.MapScene) {
@@ -229,7 +255,7 @@ func (s *GameSession) Run() {
 	}
 
 	s.mu.Lock()
-	s.stage = StageAuthWait
+	s.setStageLocked(StageAuthWait)
 	s.mu.Unlock()
 
 	for {
@@ -266,7 +292,7 @@ func (s *GameSession) effectiveWriteTimeout() time.Duration {
 	if SessionWriteTimeout > 0 {
 		return SessionWriteTimeout
 	}
-	return 20 * time.Second
+	return 60 * time.Second
 }
 
 func writeAll(conn net.Conn, data []byte) error {
@@ -608,7 +634,7 @@ func (s *GameSession) Close() {
 			return
 		}
 		s.closed.Store(true)
-		s.stage = StageClosed
+		s.setStageLocked(StageClosed)
 		s.cancelPendingSynth()
 		s.resetAllPanelStates()
 
@@ -619,7 +645,9 @@ func (s *GameSession) Close() {
 		if playerRef != nil {
 			charID = playerRef.CharID
 			charName = playerRef.Name
+			playerRef.Lock()
 			playerRef.Team = TeamInfo{}
+			playerRef.Unlock()
 		}
 
 		battleCleanup := battleEnv.DetachOnCloseLocked(s)

@@ -402,6 +402,12 @@ func (e *Env) buildSoloRevivedPlayerCmdLocked(s Session) (BattleCommand, bool) {
 		Confirmed:      1,
 	}
 	if b.autoBattle {
+		if b.autoCmd != nil && b.autoCmd.Action == battleActionDefend {
+			cmd.Action = battleActionDefend
+			cmd.TargetID = b.playerUnitID
+			cmd.TargetPosition = 1
+			return cmd, true
+		}
 		if b.autoCmd != nil && (b.autoCmd.Action == battleActionNormal || b.autoCmd.Action == battleActionSkill) {
 			cmd = *b.autoCmd
 			cmd.Side = int8(b.round)
@@ -424,7 +430,7 @@ func (e *Env) buildSoloRevivedPetCmdLocked(s Session) (BattleCommand, bool) {
 	if enemy == nil {
 		return BattleCommand{}, false
 	}
-	return BattleCommand{
+	cmd := BattleCommand{
 		Action:         battleActionNormal,
 		Side:           int8(b.round),
 		ActorID:        b.pet.ID,
@@ -432,7 +438,28 @@ func (e *Env) buildSoloRevivedPetCmdLocked(s Session) (BattleCommand, bool) {
 		TargetID:       enemy.ID,
 		TargetPosition: 4,
 		Confirmed:      1,
-	}, true
+	}
+	if b.autoBattle && b.autoPetCmd != nil && b.autoPetCmd.Action == battleActionDefend {
+		cmd.Action = battleActionDefend
+		cmd.TargetID = b.pet.ID
+		cmd.TargetPosition = 2
+		return cmd, true
+	}
+	if b.autoBattle && b.autoPetCmd != nil && b.autoPetCmd.Action == battleActionSkill && b.autoPetCmd.SkillID > 0 {
+		if logic := config.GetPetSkillLogicByID(b.autoPetCmd.SkillID); logic != nil && config.PetOwnsSkill(b.pet.ModelID, logic.ClientID) {
+			cmd = *b.autoPetCmd
+			cmd.Side = int8(b.round)
+			cmd.ActorID = b.pet.ID
+			cmd.ActorPosition = 2
+			cmd.Manual = false
+			cmd.Legacy = false
+			if logic.Scope == config.SkillScopeEnemy {
+				cmd.TargetID = enemy.ID
+				cmd.TargetPosition = 4
+			}
+		}
+	}
+	return cmd, true
 }
 
 // tickSoloRoundStartBuffsLocked 在回合最开始优先结算持续回血与持续伤害
@@ -505,7 +532,7 @@ func (e *Env) completeBattleRound(s Session, playerCmd BattleCommand, petCmd *Ba
 	// 防御在回合出手前立即生效，确保先手敌人攻击时也能触发防御减伤
 	if playerQueued && playerCmd.Action == battleActionDefend && !isIncapacitatedBuffs(b.playerBuffs) {
 		b.playerDefending = true
-		s.Player().SP = clampInt16(int32(s.Player().SP)+int32(defaultBattleDefendSPGain), 0, int32(resolvePlayerMaxSP(s.Player())))
+		spGain := applyBattleDefendSPGain(&s.Player().SP, resolvePlayerMaxSP(s.Player()))
 		e.sendBattleActionWithEffects(s,
 			b.playerUnitID,
 			battleActionClientFloat,
@@ -513,7 +540,7 @@ func (e *Env) completeBattleRound(s Session, playerCmd BattleCommand, petCmd *Ba
 			0,
 			0,
 			"防御",
-			defendBattleEffect(b.playerUnitID, defaultBattleDefendSPGain),
+			defendBattleEffect(b.playerUnitID, spGain),
 		)
 		playerQueued = false
 		playerActed = true
@@ -605,7 +632,9 @@ func (e *Env) completeBattleRound(s Session, playerCmd BattleCommand, petCmd *Ba
 	}
 
 	// 按实时速度动态选取下一个存活且尚未出手的单位；若友方被复活且本回合未出手，则无视速度立即紧随复活者出手
+	roundOutcome := BattleOutcomeContinue
 	acted := make([]bool, len(entries))
+actionLoop:
 	for {
 		nextIdx := -1
 		var bestSpeed int32
@@ -656,9 +685,14 @@ func (e *Env) completeBattleRound(s Session, playerCmd BattleCommand, petCmd *Ba
 				continue
 			}
 			petWasDead := b.pet != nil && b.pet.HP <= 0
-			_, _ = e.executePlayerBattleCommand(s, playerCmd)
+			_, pOutcome := e.executePlayerBattleCommand(s, playerCmd)
+			if pOutcome == BattleOutcomeFled {
+				roundOutcome = BattleOutcomeFled
+				break actionLoop
+			}
 			if petWasDead && b.pet != nil && b.pet.HP > 0 && !petActed && !b.allEnemiesDead() {
 				petActed = true
+				b.roundActedUnits[b.pet.ID] = true
 				if petEntryIdx >= 0 {
 					acted[petEntryIdx] = true
 				}
@@ -709,7 +743,11 @@ func (e *Env) completeBattleRound(s Session, playerCmd BattleCommand, petCmd *Ba
 					revCmd, ok = e.buildSoloRevivedPlayerCmdLocked(s)
 				}
 				if ok {
-					_, _ = e.executePlayerBattleCommand(s, revCmd)
+					_, pOutcome := e.executePlayerBattleCommand(s, revCmd)
+					if pOutcome == BattleOutcomeFled {
+						roundOutcome = BattleOutcomeFled
+						break actionLoop
+					}
 				}
 			}
 		case 2:
@@ -719,7 +757,9 @@ func (e *Env) completeBattleRound(s Session, playerCmd BattleCommand, petCmd *Ba
 	}
 
 	outcome := BattleOutcomeContinue
-	if b.allEnemiesDead() {
+	if roundOutcome == BattleOutcomeFled {
+		outcome = BattleOutcomeFled
+	} else if b.allEnemiesDead() {
 		outcome = BattleOutcomeVictory
 	} else if e.soloSideAllDead(s) {
 		outcome = BattleOutcomeDefeat

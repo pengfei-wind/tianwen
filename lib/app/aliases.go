@@ -327,12 +327,17 @@ func DefaultLearnedSkillsForSect(sectCode int) []*LearnedSkill {
 }
 
 type (
-	SectConvertWeaponScope = player.SectConvertWeaponScope
-	ConvertedWeaponSummary = player.ConvertedWeaponSummary
-	SectConvertResult      = player.SectConvertResult
+	SectConvertWeaponScope      = player.SectConvertWeaponScope
+	ConvertedWeaponSummary      = player.ConvertedWeaponSummary
+	SectConvertResult           = player.SectConvertResult
+	UnequippedGenderItemSummary = player.UnequippedGenderItemSummary
+	GenderConvertResult         = player.GenderConvertResult
 )
 
 const (
+	GenderFemale = player.GenderFemale
+	GenderMale   = player.GenderMale
+
 	SectConvertWeaponsNone           = player.SectConvertWeaponsNone
 	SectConvertWeaponsEquipped       = player.SectConvertWeaponsEquipped
 	SectConvertWeaponsEquippedAndBag = player.SectConvertWeaponsEquippedAndBag

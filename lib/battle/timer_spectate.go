@@ -15,7 +15,7 @@ var (
 	battleAckTimeout             = 15 * time.Second
 	battleAckPerActionAllowance  = 2 * time.Second
 	battleAckMaxTimeout          = 45 * time.Second
-	autoBattleTurnDelay          = 500 * time.Millisecond
+	autoBattleTurnDelay          = 400 * time.Millisecond
 	clientAutoRestoreDelay       = 2500 * time.Millisecond
 	clientAutoRestoreDelayCustom = false
 	battleManualTurnTimeout      = 33 * time.Second
@@ -49,7 +49,7 @@ func getAutoBattleTurnDelay() time.Duration {
 	d := autoBattleTurnDelay
 	battleTimerCfgMu.RUnlock()
 	if d <= 0 {
-		return 500 * time.Millisecond
+		return 400 * time.Millisecond
 	}
 	return d
 }

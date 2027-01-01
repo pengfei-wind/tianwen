@@ -25,13 +25,16 @@ type Session interface {
 	OrderedLockable
 	IsClosed() bool
 	IsInWorld() bool
+	IsInWorldAtomic() bool
 	Player() *player.Player
+	PlayerAtomic() *player.Player
 	SceneMapID() int32
 	AccountStatus() int8
 	VipLevel() int8
 	InBattle() bool
 	IsSpectatingLocked() bool
 	MutedChatChannels() map[int16]bool
+	IsChatChannelMuted(channel int16) bool
 	LastWorldChatAt() time.Time
 	SetLastWorldChatAt(t time.Time)
 	SendPacket(pkt *protocol.Packet) error

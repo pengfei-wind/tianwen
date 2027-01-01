@@ -420,14 +420,7 @@ func (s *GameSession) handleAnnouncementQuery(pkt *protocol.Packet) {
 	defer s.mu.Unlock()
 
 	if channel, enabled, ok := parseChatChannelToggle(pkt); ok {
-		if s.mutedChatChannels == nil {
-			s.mutedChatChannels = make(map[int16]bool)
-		}
-		if enabled {
-			delete(s.mutedChatChannels, channel)
-		} else {
-			s.mutedChatChannels[channel] = true
-		}
+		s.setChatChannelMuted(channel, enabled)
 		if channel == chatChannelWorld && s.player != nil {
 			s.player.Config.ReceiveWorldChat = enabled
 		}

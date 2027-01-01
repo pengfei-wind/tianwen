@@ -27,6 +27,7 @@ func (e *Env) handleSoloManualTurnTimeout(s Session, targetBattle *BattleSession
 	b.stopManualTurnTimer()
 	b.stopAutoTimer()
 	b.autoBattle = true
+	b.restoreClientAuto = true
 
 	var autoCmd BattleCommand
 	if b.pendingPlayerCmd != nil {
@@ -101,7 +102,14 @@ func (e *Env) handleSoloManualTurnTimeout(s Session, targetBattle *BattleSession
 		autoPet.ActorPosition = 2
 		petCopy := *autoPet
 		b.autoPetCmd = &petCopy
+	} else if b.pet != nil && b.pendingPetCmd != nil {
+		cp := *b.pendingPetCmd
+		cp.Side = int8(b.round)
+		cp.ActorID = b.pet.ID
+		cp.ActorPosition = 2
+		autoPet = &cp
 	}
+	b.preserveRestoredPetAuto = shouldPreserveRestoredPetAuto(b.autoPetCmd)
 	e.completeBattleRound(s, autoCmd, autoPet)
 }
 
@@ -219,6 +227,9 @@ func (e *Env) dispatchSparCommandLocked(s Session, pkt *protocol.Packet, b *Batt
 	}
 
 	if cmd.Action == battleActionClientFlee {
+		cmd.ActorID = b.playerUnitID
+		cmd.ActorPosition = 1
+		cmd.Manual = true
 		s.SessionUnlock()
 		spar.SubmitCommand(s, &battleSubmittedCommand{cmd: cmd})
 		return
@@ -228,6 +239,10 @@ func (e *Env) dispatchSparCommandLocked(s Session, pkt *protocol.Packet, b *Batt
 
 	if cmd.Action == battleActionFlee {
 		if cmd.Manual || cmd.Legacy || cmd.TargetID < 0 {
+			cmd.Action = battleActionClientFlee
+			cmd.ActorID = b.playerUnitID
+			cmd.ActorPosition = 1
+			cmd.Manual = true
 			s.SessionUnlock()
 			spar.SubmitCommand(s, &battleSubmittedCommand{cmd: cmd})
 			return
@@ -339,7 +354,13 @@ func (e *Env) handleBattleCommandPacket(s Session, pkt *protocol.Packet) {
 
 	cmd, ok := parseBattleCommandPacket(pkt, b)
 	if !ok {
-		_ = s.SendPacket(newBattleEnterTurnPacket(b.playerUnitID, b.round))
+		if !b.awaitingAck && !b.pendingEnd {
+			b.pendingPlayerCmd = nil
+			b.pendingPetCmd = nil
+			b.needTurnReopen = false
+			_ = s.SendPacket(newBattleEnterTurnPacket(b.playerUnitID, b.round))
+			e.scheduleManualTurnTimeoutLocked(s, b.round)
+		}
 		return
 	}
 	if cmd.IsReady101 {
@@ -347,40 +368,29 @@ func (e *Env) handleBattleCommandPacket(s Session, pkt *protocol.Packet) {
 	}
 
 	if cmd.Action == battleActionClientFlee {
-		b.stopAutoTimer()
-		if rollBattleFleeSuccess(s.Player()) {
-			drainedSpectators = e.finishBattle(s, BattleOutcomeFled)
-			return
-		}
-		e.handleSoloFleeFailureLocked(s, cmd)
-		return
-	}
-
-	if cmd.Action == battleActionFlee {
-		b.stopAutoTimer()
-		// 手动 10 字段逃跑指令、旧版单字段逃跑或 TargetID < 0 撤退指令执行逃跑判定
+		cmd.Manual = true
+	} else if cmd.Action == battleActionFlee {
+		// 手动 10 字段逃跑指令、旧版单字段逃跑或 TargetID < 0 撤退指令统一按人物回合逃跑入队
 		if cmd.Manual || cmd.Legacy || cmd.TargetID < 0 {
-			if rollBattleFleeSuccess(s.Player()) {
-				drainedSpectators = e.finishBattle(s, BattleOutcomeFled)
+			cmd.Action = battleActionClientFlee
+			cmd.Manual = true
+		} else {
+			// 3 字段 [201, side, actorID] 为取消自动战斗通知
+			b.stopAutoTimer()
+			if isPetCmd := cmd.ActorPosition == 2 || (b.pet != nil && cmd.ActorID == b.pet.ID) || cmd.ActorID == pet.DefaultUnitID(b.playerUnitID); isPetCmd {
 				return
 			}
-			e.handleSoloFleeFailureLocked(s, cmd)
+			b.clearManualAuto()
+			if b.awaitingAck || b.pendingEnd {
+				return
+			}
+			b.pendingPlayerCmd = nil
+			b.pendingPetCmd = nil
+			b.needTurnReopen = false
+			_ = s.SendPacket(newBattleEnterTurnPacket(b.playerUnitID, b.round))
+			e.scheduleManualTurnTimeoutLocked(s, b.round)
 			return
 		}
-		// 3 字段 [201, side, actorID] 为取消自动战斗通知
-		if isPetCmd := cmd.ActorPosition == 2 || (b.pet != nil && cmd.ActorID == b.pet.ID) || cmd.ActorID == pet.DefaultUnitID(b.playerUnitID); isPetCmd {
-			return
-		}
-		b.clearManualAuto()
-		if b.awaitingAck || b.pendingEnd {
-			return
-		}
-		b.pendingPlayerCmd = nil
-		b.pendingPetCmd = nil
-		b.needTurnReopen = false
-		_ = s.SendPacket(newBattleEnterTurnPacket(b.playerUnitID, b.round))
-		e.scheduleManualTurnTimeoutLocked(s, b.round)
-		return
 	}
 
 	if b.pendingEnd {
@@ -396,43 +406,38 @@ func (e *Env) handleBattleCommandPacket(s Session, pkt *protocol.Packet) {
 				b.restoreClientAuto = false
 				_ = s.SendPacket(newBattleShowAutoBoxPacket())
 			}
-			if isPetCmd && b.preserveRestoredPetAuto {
-				b.preserveRestoredPetAuto = false
-				restorePetAutoCmdIfClientReset(&cmd, b.autoPetCmd)
-			}
-			if s.Player().HP > 0 {
-				if isPetCmd {
-					if b.pet != nil && b.pet.HP > 0 {
-						if (cmd.Action == battleActionNormal || cmd.Action == battleActionSkill || cmd.Action == 0) &&
-							!shouldSkipPetEnemyTargetRewrite(cmd) &&
-							(cmd.TargetID == b.playerUnitID || cmd.TargetID == b.pet.ID || cmd.TargetID == 0) {
-							if enemy := b.firstLivingEnemy(); enemy != nil {
-								cmd.TargetID = enemy.ID
-								cmd.TargetPosition = 4
-							}
-						}
-						cmd.ActorID = b.pet.ID
-						cmd.ActorPosition = 2
-						b.autoBattle = true
-						autoPetCopy := cmd
-						b.autoPetCmd = &autoPetCopy
-					}
-				} else {
-					if (cmd.Action == battleActionNormal || cmd.Action == battleActionSkill) &&
-						(cmd.TargetID == b.playerUnitID || cmd.TargetID == 0) {
+			// 倒地期间客户端仍可能一次性上报自动设置更新（如自动防御），需保留到下一回合或复活后生效
+			if isPetCmd {
+				if b.pet != nil {
+					if (cmd.Action == battleActionNormal || cmd.Action == battleActionSkill || cmd.Action == 0) &&
+						!shouldSkipPetEnemyTargetRewrite(cmd) &&
+						(cmd.TargetID == b.playerUnitID || cmd.TargetID == b.pet.ID || cmd.TargetID == 0) {
 						if enemy := b.firstLivingEnemy(); enemy != nil {
 							cmd.TargetID = enemy.ID
 							cmd.TargetPosition = 4
 						}
 					}
-					cmd.ActorID = b.playerUnitID
-					cmd.ActorPosition = 1
-					e.recordAutoClientSelection(s, cmd)
-					e.applyConfiguredAutoSkillToCommand(s, &cmd)
+					cmd.ActorID = b.pet.ID
+					cmd.ActorPosition = 2
 					b.autoBattle = true
-					autoCopy := cmd
-					b.autoCmd = &autoCopy
+					autoPetCopy := cmd
+					b.autoPetCmd = &autoPetCopy
 				}
+			} else {
+				if (cmd.Action == battleActionNormal || cmd.Action == battleActionSkill) &&
+					(cmd.TargetID == b.playerUnitID || cmd.TargetID == 0) {
+					if enemy := b.firstLivingEnemy(); enemy != nil {
+						cmd.TargetID = enemy.ID
+						cmd.TargetPosition = 4
+					}
+				}
+				cmd.ActorID = b.playerUnitID
+				cmd.ActorPosition = 1
+				e.recordAutoClientSelection(s, cmd)
+				e.applyConfiguredAutoSkillToCommand(s, &cmd)
+				b.autoBattle = true
+				autoCopy := cmd
+				b.autoCmd = &autoCopy
 			}
 		}
 		return
@@ -472,7 +477,7 @@ func (e *Env) handleBattleCommandPacket(s Session, pkt *protocol.Packet) {
 		} else if cmd.Manual {
 			b.clearManualAuto()
 		}
-		if b.pendingPlayerCmd != nil || s.Player().HP <= 0 {
+		if b.pendingPlayerCmd != nil || (s.Player().HP <= 0 && (b.autoBattle || !cmd.Manual)) {
 			var pCmd BattleCommand
 			if b.pendingPlayerCmd != nil {
 				pCmd = *b.pendingPlayerCmd
@@ -523,7 +528,7 @@ func (e *Env) handleBattleCommandPacket(s Session, pkt *protocol.Packet) {
 		}
 		b.needTurnReopen = false
 		b.pendingPlayerCmd = &cmd
-		if b.pet != nil && b.pet.HP > 0 && b.pendingPetCmd == nil {
+		if b.pet != nil && b.pendingPetCmd == nil {
 			readyPkt := newBattleReadyPacket(b.playerUnitID)
 			_ = s.SendPacket(readyPkt)
 			b.deliverToSpectators(readyPkt)
@@ -546,7 +551,7 @@ func (e *Env) handleBattleCommandPacket(s Session, pkt *protocol.Packet) {
 	b.needTurnReopen = false
 	b.pendingPlayerCmd = &cmd
 
-	if b.pet != nil && b.pet.HP > 0 && b.pendingPetCmd == nil {
+	if b.pet != nil && b.pendingPetCmd == nil && (b.pet.HP > 0 || (!b.autoBattle && cmd.Manual)) {
 		readyPkt := newBattleReadyPacket(b.playerUnitID)
 		_ = s.SendPacket(readyPkt)
 		b.deliverToSpectators(readyPkt)
@@ -656,6 +661,7 @@ func (e *Env) handleBattleTurnAck(s Session, fromTimeout bool) []*spectateSessio
 		MaxHP:           effectiveBattleMaxHP(s.Player().TotalStats.MaxHP, b.playerBuffs),
 		MP:              s.Player().MP,
 		SP:              s.Player().SP,
+		MaxSP:           resolvePlayerMaxSP(s.Player()),
 		Cooldowns:       b.cooldowns,
 		FabaoUsedCounts: b.fabaoCastCounts,
 		OwnPet:          b.pet,

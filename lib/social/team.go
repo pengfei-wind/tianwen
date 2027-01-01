@@ -887,13 +887,15 @@ func (e *Env[S]) syncMembersTeamInfo(memberIDs ...int32) {
 			continue
 		}
 		sess.SessionLock()
-		if sess.Player() != nil {
-			sess.Player().Team = player.TeamInfo{
+		if p := sess.Player(); p != nil {
+			p.Lock()
+			p.Team = player.TeamInfo{
 				TeamID:      int64(teamID),
 				IsLeader:    teamID > 0 && leaderID == charID,
 				LeaderID:    leaderID,
 				IsFollowing: teamID > 0 && leaderID != charID && !away,
 			}
+			p.Unlock()
 		}
 		sess.SessionUnlock()
 		e.syncSelfStatusFlags(charID)

@@ -119,6 +119,7 @@ type battleSkillAvailContext struct {
 	MaxHP             int32
 	MP                int32
 	SP                int16
+	MaxSP             int16
 	Cooldowns         map[int32]*skillCooldownState
 	FabaoUsedCounts   map[int32]int32
 	OwnPet            *battlePetCombatant
@@ -174,7 +175,11 @@ func isBattleSkillTemporarilyUnavailable(logic *config.SkillLogic, skillName str
 		return true
 	}
 	if logic.ConsumeAllSP {
-		return ctx.SP <= 0
+		maxSP := ctx.MaxSP
+		if maxSP <= 0 {
+			maxSP = defaultBattleMaxSP
+		}
+		return ctx.SP < maxSP
 	}
 	if logic.MinHPRate > 0 && !logic.MeetsMinHPRequirement(ctx.HP, ctx.MaxHP) {
 		return true

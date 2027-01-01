@@ -28,7 +28,7 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 	switch cmd.Action {
 	case battleActionDefend:
 		b.playerDefending = true
-		p.SP = clampInt16(int32(p.SP)+int32(defaultBattleDefendSPGain), 0, int32(resolvePlayerMaxSP(p)))
+		spGain := applyBattleDefendSPGain(&p.SP, resolvePlayerMaxSP(p))
 		e.sendBattleActionWithEffects(s,
 			b.playerUnitID,
 			battleActionClientFloat,
@@ -36,11 +36,23 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 			0,
 			0,
 			"防御",
-			defendBattleEffect(b.playerUnitID, defaultBattleDefendSPGain),
+			defendBattleEffect(b.playerUnitID, spGain),
 		)
 		return true, BattleOutcomeContinue
 
 	case battleActionClientFlee, battleActionFlee:
+		if rollBattleFleeSuccess(p) {
+			e.sendBattleActionWithEffects(s,
+				b.playerUnitID,
+				battleActionClientFloat,
+				0,
+				0,
+				0,
+				"逃跑成功",
+				fleeSuccessBattleEffect(b.playerUnitID),
+			)
+			return false, BattleOutcomeFled
+		}
 		s.SendSystemNotice("逃跑失败！")
 		e.sendBattleActionWithEffects(s,
 			b.playerUnitID,
@@ -54,6 +66,11 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 		return false, BattleOutcomeContinue
 
 	case battleActionGuard:
+		return false, BattleOutcomeContinue
+
+	case battleCmdSummonPet, battleCmdRecallPet:
+		s.SendSystemNotice("当前战斗暂不支持中途更换出战宠物。")
+		e.sendBattleActionWithEffects(s, b.playerUnitID, battleActionClientInstant, 0, 0, 0, "召唤", actionMarkerBattleEffect(b.playerUnitID))
 		return false, BattleOutcomeContinue
 
 	case battleActionUseItem:
@@ -144,7 +161,7 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 		} else if cooldownRemaining > 0 {
 			s.SendSystemNotice(fmt.Sprintf("技能【%s】尚在冷却中（剩余 %d 回合），改用普通攻击。", skillName, cooldownRemaining))
 		}
-		insufficientSP := consumeAllSP && p.SP <= 0
+		insufficientSP := consumeAllSP && p.SP < resolvePlayerMaxSP(p)
 		if !silencedBlocked && !shadowStepBlocked && !fabaoBlocked && cooldownRemaining == 0 && insufficientSP {
 			s.SendSystemNotice(fmt.Sprintf("怒气不足，无法施放%s，改用普通攻击。", skillName))
 		}
@@ -166,7 +183,6 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 				p.SP = 0
 			} else {
 				p.MP -= costMP
-				p.SP = clampInt16(int32(p.SP)+int32(defaultBattleSkillSPGain), 0, int32(resolvePlayerMaxSP(p)))
 			}
 			if costHP > 0 {
 				if logic.AllowLowHPCast && costHP >= p.HP {
@@ -213,10 +229,11 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 				} else {
 					primaryTargetID = b.playerUnitID
 					candidates = append(candidates, caster)
-					includeAllyPets := logic.Scope == config.SkillScopeAlly && (logic.SelectLowestHPPercent || logic.TargetMode == config.SkillTargetAll || logic.IsDispel)
+					canTargetAllyPet := logic.Scope == config.SkillScopeAlly && (logic.TargetMode == config.SkillTargetSingle || logic.IsDispel)
+					includeAllyPets := logic.Scope == config.SkillScopeAlly && (logic.SelectLowestHPPercent || logic.TargetMode == config.SkillTargetAll || canTargetAllyPet)
 					if includeAllyPets && b.pet != nil && b.pet.HP > 0 {
 						candidates = append(candidates, buildPetConfigBattleStats(b.pet, isMagical))
-						if logic.IsDispel && cmd.TargetID == b.pet.ID {
+						if canTargetAllyPet && cmd.TargetID == b.pet.ID {
 							primaryTargetID = b.pet.ID
 						}
 					}
@@ -424,17 +441,40 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 			if hasReviveBattleEffect(effects) {
 				actType = battleActionClientInstant
 			}
+			origEffects := effects
+			helperID := ownPetID
+			helperNeedsUnlock := helperID > 0
+			if helperID <= 0 {
+				for i := range b.enemies {
+					if b.enemies[i].HP > 0 {
+						helperID = b.enemies[i].ID
+						helperNeedsUnlock = false
+						break
+					}
+				}
+			}
+			if helperID <= 0 && len(b.enemies) > 0 {
+				helperID = b.enemies[0].ID
+				helperNeedsUnlock = true
+			}
+			attEff, tgtEff, sendEffects, extraUnlock := prepareSelfCastActionVisual(
+				actType, b.playerUnitID, plan.AttackerEffect, plan.TargetEffect, effects, helperID, helperNeedsUnlock,
+			)
 			e.sendBattleActionWithEffects(s,
 				b.playerUnitID,
 				actType,
-				plan.AttackerEffect,
+				attEff,
 				actionTarget,
-				plan.TargetEffect,
+				tgtEff,
 				skillName,
-				effects...,
+				sendEffects...,
 			)
 			if actType == battleActionSkill {
-				if unlocks := collectSameOwnerUnlockEffects(b.playerUnitID, b.playerUnitID, ownPetID, effects); len(unlocks) > 0 {
+				unlocks := collectSameOwnerUnlockEffects(b.playerUnitID, b.playerUnitID, ownPetID, origEffects)
+				if extraUnlock > 0 {
+					unlocks = appendUniqueUnlockEffect(unlocks, extraUnlock)
+				}
+				if len(unlocks) > 0 {
 					e.sendBattleActionWithEffects(s, 0, battleActionClientFloat, 0, 0, 0, skillName, unlocks...)
 				}
 			}
@@ -605,6 +645,9 @@ func (e *Env) executePetBattleCommand(s Session, petCmd *BattleCommand) int8 {
 		return BattleOutcomeContinue
 
 	case battleActionGuard:
+		if p.HP > 0 {
+			pet.guardTargetID = b.playerUnitID
+		}
 		return BattleOutcomeContinue
 
 	case battleActionUseItem:
@@ -779,17 +822,25 @@ func (e *Env) executePetBattleCommand(s Session, petCmd *BattleCommand) int8 {
 			if hasReviveBattleEffect(effects) {
 				actType = battleActionClientInstant
 			}
+			origEffects := effects
+			attEff, tgtEff, sendEffects, extraUnlock := prepareSelfCastActionVisual(
+				actType, pet.ID, plan.AttackerEffect, plan.TargetEffect, effects, b.playerUnitID, true,
+			)
 			e.sendBattleActionWithEffects(s,
 				pet.ID,
 				actType,
-				plan.AttackerEffect,
+				attEff,
 				actionTarget,
-				plan.TargetEffect,
+				tgtEff,
 				logic.Name,
-				effects...,
+				sendEffects...,
 			)
 			if actType == battleActionSkill {
-				if unlocks := collectSameOwnerUnlockEffects(pet.ID, b.playerUnitID, pet.ID, effects); len(unlocks) > 0 {
+				unlocks := collectSameOwnerUnlockEffects(pet.ID, b.playerUnitID, pet.ID, origEffects)
+				if extraUnlock > 0 {
+					unlocks = appendUniqueUnlockEffect(unlocks, extraUnlock)
+				}
+				if len(unlocks) > 0 {
 					e.sendBattleActionWithEffects(s, 0, battleActionClientFloat, 0, 0, 0, logic.Name, unlocks...)
 				}
 			}

@@ -77,7 +77,7 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 	consumeAllSP := logic.ConsumeAllSP
 	if consumeAllSP {
 		costMP = 0
-		if actor.sp <= 0 {
+		if actor.sp < actor.maxSP {
 			if actor.session != nil {
 				*out = append(*out, battleOutboundPacket{
 					dst: actor.session,
@@ -117,7 +117,6 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 		actor.sp = 0
 	} else {
 		actor.mp -= costMP
-		actor.sp = clampInt16(int32(actor.sp)+int32(defaultBattleSkillSPGain), 0, int32(actor.maxSP))
 	}
 	if costHP > 0 {
 		if logic.AllowLowHPCast && costHP >= actor.hp {
@@ -184,10 +183,11 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 				primaryPet = nil
 				primaryID = primaryTarget.unitID
 				candidates = append(candidates, caster)
-				includeAllyPets := logic.SelectLowestHPPercent || logic.TargetMode == config.SkillTargetAll || logic.IsDispel
+				canTargetAllyPet := logic.TargetMode == config.SkillTargetSingle || logic.IsDispel
+				includeAllyPets := logic.SelectLowestHPPercent || logic.TargetMode == config.SkillTargetAll || canTargetAllyPet
 				if includeAllyPets && sb.canActPet(actor) {
 					candidates = append(candidates, buildPetConfigBattleStats(actor.pet, isMagical))
-					if logic.IsDispel && sub.cmd.TargetID == actor.pet.ID {
+					if canTargetAllyPet && sub.cmd.TargetID == actor.pet.ID {
 						primaryTarget = nil
 						primaryPet = actor.pet
 						primaryID = actor.pet.ID
@@ -199,7 +199,7 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 					}
 					if includeAllyPets && f != nil && f.camp == actor.camp && f.unitID != actor.unitID && sb.canActPet(f) {
 						candidates = append(candidates, buildPetConfigBattleStats(f.pet, isMagical))
-						if logic.IsDispel && sub.cmd.TargetID == f.pet.ID {
+						if canTargetAllyPet && sub.cmd.TargetID == f.pet.ID {
 							primaryTarget = nil
 							primaryPet = f.pet
 							primaryID = f.pet.ID
@@ -295,7 +295,7 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 				if hit.IsDodged {
 					stepEffects = append(stepEffects, textBattleEffect(primaryID, "闪避"))
 				} else if primaryTarget != nil {
-					if spec, ok := tryRollParry(primaryTarget.player, primaryTarget.skills, primaryTarget.buffs, primaryTarget.hp); ok {
+					if spec, ok := tryRollSparParry(primaryTarget.player, primaryTarget.skills, primaryTarget.buffs, primaryTarget.hp); ok {
 						targetParried = true
 						parrySpec = spec
 						stepEffects = append(stepEffects, textBattleEffect(primaryID, "招架"))
@@ -481,7 +481,7 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 			if hit.IsDodged {
 				stepEffects = append(stepEffects, textBattleEffect(primaryID, "闪避"))
 			} else if primaryTarget != nil {
-				if spec, ok := tryRollParry(primaryTarget.player, primaryTarget.skills, primaryTarget.buffs, primaryTarget.hp); ok {
+				if spec, ok := tryRollSparParry(primaryTarget.player, primaryTarget.skills, primaryTarget.buffs, primaryTarget.hp); ok {
 					multiTargetParried = true
 					multiParrySpec = spec
 					stepEffects = append(stepEffects, textBattleEffect(primaryID, "招架"))
@@ -692,7 +692,7 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 				continue
 			}
 			if logic.Formula.EffectType != 0 {
-				if spec, ok := tryRollParry(ht.player, ht.skills, ht.buffs, ht.hp); ok {
+				if spec, ok := tryRollSparParry(ht.player, ht.skills, ht.buffs, ht.hp); ok {
 					effects = append(effects, textBattleEffect(ht.unitID, "招架"))
 					if !seenParryFighter[ht.unitID] {
 						seenParryFighter[ht.unitID] = true
@@ -991,18 +991,67 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 	if hasReviveBattleEffect(effects) {
 		actType = battleActionClientInstant
 	}
+	origEffects := effects
+	var helperID int32
+	var helperNeedsUnlock bool
+	if ownPetID > 0 {
+		helperID = ownPetID
+		helperNeedsUnlock = true
+	}
+	if helperID <= 0 {
+		for _, other := range sb.fighters {
+			if other != nil && other.unitID != actor.unitID && other.camp == actor.camp && !other.fled && other.hp > 0 {
+				helperID = other.unitID
+				helperNeedsUnlock = true
+				break
+			}
+		}
+	}
+	if helperID <= 0 {
+		for _, other := range sb.fighters {
+			if other != nil && other.camp != actor.camp && !other.fled && other.hp > 0 {
+				helperID = other.unitID
+				helperNeedsUnlock = false
+				break
+			}
+		}
+	}
+	if helperID <= 0 {
+		for _, other := range sb.fighters {
+			if other == nil || other.fled {
+				continue
+			}
+			if other.unitID != actor.unitID {
+				helperID = other.unitID
+				helperNeedsUnlock = true
+				break
+			}
+			if other.pet != nil && other.pet.ID > 0 && other.pet.ID != actor.unitID {
+				helperID = other.pet.ID
+				helperNeedsUnlock = true
+				break
+			}
+		}
+	}
+	attEff, tgtEff, sendEffects, extraUnlock := prepareSelfCastActionVisual(
+		actType, actor.unitID, plan.AttackerEffect, plan.TargetEffect, effects, helperID, helperNeedsUnlock,
+	)
 	sb.queueActionWithEffectsLocked(
 		out,
 		actor.unitID,
 		actType,
-		plan.AttackerEffect,
+		attEff,
 		actionTarget,
-		plan.TargetEffect,
+		tgtEff,
 		sub.skillName,
-		effects...,
+		sendEffects...,
 	)
 	if actType == battleActionSkill {
-		if unlocks := collectSameOwnerUnlockEffects(actor.unitID, actor.unitID, ownPetID, effects); len(unlocks) > 0 {
+		unlocks := collectSameOwnerUnlockEffects(actor.unitID, actor.unitID, ownPetID, origEffects)
+		if extraUnlock > 0 {
+			unlocks = appendUniqueUnlockEffect(unlocks, extraUnlock)
+		}
+		if len(unlocks) > 0 {
 			sb.queueActionWithEffectsLocked(out, 0, battleActionClientFloat, 0, 0, 0, sub.skillName, unlocks...)
 		}
 	}
@@ -1278,7 +1327,6 @@ func (sb *SparBattle) executeSparNormalAttackLocked(out *[]battleOutboundPacket,
 	spec := config.NormalAttackSpecFor(isMagical)
 	attacker := actor.toCombatStats(isMagical)
 	attacker.DamageBonus += calcNormalAttackDamageBonusFromBuffs(actor.buffs, isMagical)
-	actor.sp = clampInt16(int32(actor.sp)+int32(defaultBattleAttackSPGain), 0, int32(actor.maxSP))
 
 	weaponClass, _, _ := player.ResolvePlayerWeaponAppearance(actor.player)
 	actType, attEff, tgtEff := resolveNormalAttackVisuals(sectCode, weaponClass)
@@ -1298,7 +1346,7 @@ func (sb *SparBattle) executeSparNormalAttackLocked(out *[]battleOutboundPacket,
 		parried := false
 		if hit.IsDodged {
 			effects = append(effects, textBattleEffect(target.unitID, "闪避"))
-		} else if pSpec, ok := tryRollParry(target.player, target.skills, target.buffs, target.hp); ok {
+		} else if pSpec, ok := tryRollSparParry(target.player, target.skills, target.buffs, target.hp); ok {
 			parried = true
 			parrySpec = pSpec
 			effects = append(effects, textBattleEffect(target.unitID, "招架"))
@@ -1422,7 +1470,7 @@ func (sb *SparBattle) executeCharmedSparPetAttackLocked(out *[]battleOutboundPac
 	parried := false
 	if hit.IsDodged {
 		effects = append(effects, textBattleEffect(target.unitID, "闪避"))
-	} else if spec, ok := tryRollParry(target.player, target.skills, target.buffs, target.hp); ok {
+	} else if spec, ok := tryRollSparParry(target.player, target.skills, target.buffs, target.hp); ok {
 		parried = true
 		parrySpec = spec
 		effects = append(effects, textBattleEffect(target.unitID, "招架"))

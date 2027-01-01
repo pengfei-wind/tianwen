@@ -145,7 +145,7 @@ const BaseCritDamageBP int16 = 15000
 type CombatStats struct {
 	MaxHP            int32
 	MaxMP            int32
-	MaxSP            int16 // 怒气上限，固定 100
+	MaxSP            int16 // 怒气上限，固定 150
 	PhysAtk          int32
 	MagAtk           int32
 	PhysDef          int32
@@ -308,7 +308,7 @@ func (p *StatPoints) ToCombatStats(raceCode int8, level int8) CombatStats {
 	var s CombatStats
 	s.MaxHP = int32(math.Round(float64(totalVitality) * coeff.VitalityHP))
 	s.MaxMP = 80
-	s.MaxSP = 100
+	s.MaxSP = 150
 
 	s.PhysAtk = int32(math.Round(float64(totalStrength) * coeff.StrengthAttack))
 	s.MagAtk = int32(math.Round(float64(totalIntellect) * coeff.IntellectAtk))

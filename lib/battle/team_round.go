@@ -6,10 +6,12 @@ import (
 	"tw_wind/config"
 )
 
-func (tb *TeamBattle) resolveRoundLocked(out *[]battleOutboundPacket) {
+func (tb *TeamBattle) resolveRoundLocked(out *[]battleOutboundPacket) []*teamFighter {
 	tb.manualTurnCtrl.stopLocked()
 	tb.roundActionCount = 0
 	tb.roundSync.reset()
+	var roundFledFighters []*teamFighter
+	teamFled := false
 	for _, f := range tb.fighters {
 		f.stopAutoTimer()
 		f.defending = false
@@ -80,10 +82,10 @@ func (tb *TeamBattle) resolveRoundLocked(out *[]battleOutboundPacket) {
 				f.defending = true
 				fighterActed[f] = true
 				tb.roundActedUnits[f.charID] = true
-				f.sp = clampInt16(int32(f.sp)+int32(defaultBattleDefendSPGain), 0, int32(f.maxSP))
+				spGain := applyBattleDefendSPGain(&f.sp, f.maxSP)
 				tb.emitActionWithEffectsLocked(
 					out, f.charID, battleActionClientFloat, 0, 0, 0, "防御",
-					defendBattleEffect(f.charID, defaultBattleDefendSPGain),
+					defendBattleEffect(f.charID, spGain),
 				)
 				f.pendingCmd = nil
 			}
@@ -174,6 +176,7 @@ func (tb *TeamBattle) resolveRoundLocked(out *[]battleOutboundPacket) {
 	// 优先执行刚被复活且本回合尚未出手的友方单位（复用复活者速度位），其次按实时速度执行其余存活单位
 	acted := make([]bool, len(entries))
 	enemyActionIdx := 0
+actionLoop:
 	for {
 		var (
 			f          *teamFighter
@@ -292,7 +295,31 @@ func (tb *TeamBattle) resolveRoundLocked(out *[]battleOutboundPacket) {
 		fighterActed[f] = true
 		tb.roundActedUnits[f.charID] = true
 		deadF, deadP := snapshotDeadAllies()
-		tb.executeFighterCommandLocked(out, f, sub)
+		fledNow := tb.executeFighterCommandLocked(out, f, sub)
+		if fledNow {
+			if f.charID == tb.leaderID {
+				teamFled = true
+				break actionLoop
+			}
+			f.fled = true
+			f.clearManualAuto()
+			refundSubmittedBattleConsumable(f.session, f.pendingPetCmd, out)
+			f.pendingCmd = nil
+			f.pendingPetCmd = nil
+			if len(tb.activeFightersLocked()) == 0 {
+				teamFled = true
+				break actionLoop
+			}
+			if f.session != nil && !f.session.IsClosed() {
+				*out = append(*out, battleOutboundPacket{dst: f.session, pkt: newBattleFinishPacket(f.charID)})
+			}
+			tb.emitAllLocked(out, newBattleUnitFledPacket(f.charID))
+			if f.pet != nil {
+				tb.emitAllLocked(out, newBattleUnitFledPacket(f.pet.ID))
+			}
+			roundFledFighters = append(roundFledFighters, f)
+			continue
+		}
 		enqueueRevivedAllies(deadF, deadP)
 	}
 	for _, f := range tb.fighters {
@@ -304,12 +331,14 @@ func (tb *TeamBattle) resolveRoundLocked(out *[]battleOutboundPacket) {
 		}
 	}
 
-	if !tb.allEnemiesDeadLocked() && !tb.allPlayersDeadLocked() {
+	if !teamFled && !tb.allEnemiesDeadLocked() && !tb.allPlayersDeadLocked() {
 		tb.tickEndOfTurnBuffsLocked(out)
 	}
 
 	outcome := BattleOutcomeContinue
-	if tb.allEnemiesDeadLocked() {
+	if teamFled {
+		outcome = BattleOutcomeFled
+	} else if tb.allEnemiesDeadLocked() {
 		outcome = BattleOutcomeVictory
 	} else if tb.allPlayersDeadLocked() {
 		outcome = BattleOutcomeDefeat
@@ -339,6 +368,7 @@ func (tb *TeamBattle) resolveRoundLocked(out *[]battleOutboundPacket) {
 	tb.emitAllLocked(out, newBattleRoundPlayPacket(tb.round))
 	tb.awaitingAck = true
 	tb.scheduleAckTimeoutLocked(tb.round)
+	return roundFledFighters
 }
 
 func (tb *TeamBattle) isLivingAllyUnitLocked(unitID int32) bool {
@@ -971,7 +1001,21 @@ func (tb *TeamBattle) executePetCommandLocked(out *[]battleOutboundPacket, owner
 	}
 
 	switch sub.cmd.Action {
-	case battleActionDefend, battleActionGuard:
+	case battleActionDefend:
+		pet.defending = true
+		tb.emitActionWithEffectsLocked(
+			out, pet.ID, battleActionClientFloat, 0, 0, 0, "防御",
+			defendBattleEffect(pet.ID, 0),
+		)
+		return
+	case battleActionGuard:
+		targetID := sub.cmd.TargetID
+		if targetID == 0 || targetID == pet.ID {
+			targetID = owner.charID
+		}
+		if targetID != pet.ID && tb.isLivingAllyUnitLocked(targetID) {
+			pet.guardTargetID = targetID
+		}
 		return
 	case battleActionUseItem:
 		tb.applyTeamItemConsumableLocked(out, pet.ID, sub.cmd.TargetID, 0, owner, sub)
@@ -1112,11 +1156,19 @@ func (tb *TeamBattle) executePetCommandLocked(out *[]battleOutboundPacket, owner
 			if hasReviveBattleEffect(effects) {
 				actType = battleActionClientInstant
 			}
+			origEffects := effects
+			attEff, tgtEff, sendEffects, extraUnlock := prepareSelfCastActionVisual(
+				actType, pet.ID, plan.AttackerEffect, plan.TargetEffect, effects, owner.charID, true,
+			)
 			tb.emitActionWithEffectsLocked(
-				out, pet.ID, actType, plan.AttackerEffect, actionTarget, plan.TargetEffect, logic.Name, effects...,
+				out, pet.ID, actType, attEff, actionTarget, tgtEff, logic.Name, sendEffects...,
 			)
 			if actType == battleActionSkill {
-				if unlocks := collectSameOwnerUnlockEffects(pet.ID, owner.charID, pet.ID, effects); len(unlocks) > 0 {
+				unlocks := collectSameOwnerUnlockEffects(pet.ID, owner.charID, pet.ID, origEffects)
+				if extraUnlock > 0 {
+					unlocks = appendUniqueUnlockEffect(unlocks, extraUnlock)
+				}
+				if len(unlocks) > 0 {
 					tb.emitActionWithEffectsLocked(out, 0, battleActionClientFloat, 0, 0, 0, logic.Name, unlocks...)
 				}
 			}

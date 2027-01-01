@@ -311,8 +311,8 @@ func registerSkills() {
 		TargetCount: 3,
 		Formula: config.SkillFormula{
 			EffectType:   config.EffectTypeHealHP,
-			BaseAmount:   450,
-			AttackRate:   0.85,
+			BaseAmount:   2000,
+			AttackRate:   2.2,
 			LevelScaling: 30,
 			Variance:     0.04,
 		},
@@ -519,31 +519,31 @@ func scaleInt16(base int16, factor float64, maxVal int64) int16 {
 	return clampInt16(int64(math.Round(float64(base)*factor)), maxVal)
 }
 
-// CalcBaseStats 按队伍平均等级计算阵内各类怪物的基准属性，平滑匹配满级高战力成长曲线
+// CalcBaseStats 按队伍平均等级计算阵内各类怪物的基准属性，按五人满级高战队伍标定
 func CalcBaseStats(avgLevel int16) BaseStats {
 	avg := normalizeAvgLevel(avgLevel)
 	lv := int64(avg)
 
 	t := float64(avg) / 120.0
-	curve := 0.12 + 0.88*t*t
+	curve := 0.08 + 0.92*t*t
 
-	bossHP := scaleInt32(240000, curve)
-	guardianHP := scaleInt32(135000, curve)
-	subBossHP := scaleInt32(88000, curve)
-	minionHP := scaleInt32(48000, curve)
+	bossHP := scaleInt32(1400000, curve)
+	guardianHP := scaleInt32(750000, curve)
+	subBossHP := scaleInt32(450000, curve)
+	minionHP := scaleInt32(220000, curve)
 
-	bossAtk := scaleInt32(14500, curve)
-	guardianAtk := scaleInt32(12500, curve)
-	subBossAtk := scaleInt32(11200, curve)
-	minionAtk := scaleInt32(9500, curve)
+	bossAtk := scaleInt32(22000, curve)
+	guardianAtk := scaleInt32(18500, curve)
+	subBossAtk := scaleInt32(16500, curve)
+	minionAtk := scaleInt32(14000, curve)
 
-	bossDef := scaleInt32(11200, curve)
-	guardianDef := scaleInt32(9800, curve)
-	subBossDef := scaleInt32(8800, curve)
-	minionDef := scaleInt32(7200, curve)
+	bossDef := scaleInt32(14500, curve)
+	guardianDef := scaleInt32(13000, curve)
+	subBossDef := scaleInt32(12000, curve)
+	minionDef := scaleInt32(10500, curve)
 
-	bossSpeedBonus := int64(math.Round(80.0 * t * t))
-	minionSpeedBonus := int64(math.Round(40.0 * t * t))
+	bossSpeedBonus := int64(math.Round(200.0 * t * t))
+	minionSpeedBonus := int64(math.Round(120.0 * t * t))
 
 	return BaseStats{
 		AvgLevel:    avg,
@@ -919,18 +919,18 @@ func BuildBattleSpecs(inst *Instance, entity *Entity, unitIDBase int32) []fuben.
 		for _, seal := range activeSeals {
 			switch seal {
 			case EntityAzureDragon:
-				speed = scaleInt16(speed, 1.25, 5000)
-				magAtk = scaleInt32(magAtk, 1.15)
+				speed = scaleInt16(speed, 1.40, 5000)
+				magAtk = scaleInt32(magAtk, 1.30)
 				skillNames = append(skillNames, SkillAzureThunder)
 			case EntityWhiteTiger:
-				physAtk = scaleInt32(physAtk, 1.25)
+				physAtk = scaleInt32(physAtk, 1.35)
 				skillNames = append(skillNames, SkillWhiteSlash)
 			case EntityVermilionBird:
-				hp = scaleInt32(hp, 1.20)
+				hp = scaleInt32(hp, 1.50)
 				skillNames = append(skillNames, SkillVermilionFlame, SkillVermilionHeal)
 			case EntityBlackTortoise:
-				physDef = scaleInt32(physDef, 1.25)
-				magDef = scaleInt32(magDef, 1.25)
+				physDef = scaleInt32(physDef, 1.45)
+				magDef = scaleInt32(magDef, 1.45)
 				skillNames = append(skillNames, SkillBlackWave)
 			}
 		}
@@ -967,13 +967,13 @@ func BuildBattleSpecs(inst *Instance, entity *Entity, unitIDBase int32) []fuben.
 			}
 			switch seal {
 			case EntityAzureDragon:
-				enemies = append(enemies, buildCoBossSpec(allocID(), entity.ID, nextFrontPos, "青龙真灵", "四象印灵", azureBattleID, base, 1.10, 0.90, 1.15, 1.0, 1.22, []string{SkillAzureThunder, SkillAzureGale}, 0.78))
+				enemies = append(enemies, buildCoBossSpec(allocID(), entity.ID, nextFrontPos, "青龙真灵", "四象印灵", azureBattleID, base, 1.25, 0.90, 1.20, 1.0, 1.28, []string{SkillAzureThunder, SkillAzureGale}, 0.78))
 			case EntityWhiteTiger:
-				enemies = append(enemies, buildCoBossSpec(allocID(), entity.ID, nextFrontPos, "白虎真灵", "四象印灵", whiteBattleID, base, 1.10, 1.25, 0.85, 0.98, 1.08, []string{SkillWhiteSlash, SkillWhiteFang}, 0.78))
+				enemies = append(enemies, buildCoBossSpec(allocID(), entity.ID, nextFrontPos, "白虎真灵", "四象印灵", whiteBattleID, base, 1.25, 1.28, 0.85, 0.98, 1.10, []string{SkillWhiteSlash, SkillWhiteFang}, 0.78))
 			case EntityVermilionBird:
-				enemies = append(enemies, buildCoBossSpec(allocID(), entity.ID, nextFrontPos, "朱雀真灵", "四象印灵", vermilionBattleID, base, 1.08, 0.88, 1.12, 1.0, 1.05, []string{SkillVermilionFlame, SkillVermilionHeal}, 0.80))
+				enemies = append(enemies, buildCoBossSpec(allocID(), entity.ID, nextFrontPos, "朱雀真灵", "四象印灵", vermilionBattleID, base, 1.25, 0.88, 1.18, 1.0, 1.06, []string{SkillVermilionFlame, SkillVermilionHeal}, 0.82))
 			case EntityBlackTortoise:
-				enemies = append(enemies, buildCoBossSpec(allocID(), entity.ID, nextFrontPos, "玄武真灵", "四象印灵", blackBattleID, base, 1.25, 0.90, 0.96, 1.30, 0.92, []string{SkillBlackWave, SkillBlackQuake}, 0.78))
+				enemies = append(enemies, buildCoBossSpec(allocID(), entity.ID, nextFrontPos, "玄武真灵", "四象印灵", blackBattleID, base, 1.55, 0.90, 0.96, 1.40, 0.94, []string{SkillBlackWave, SkillBlackQuake}, 0.78))
 			}
 			nextFrontPos++
 			coBossCount++
@@ -1004,8 +1004,8 @@ func BuildBattleSpecs(inst *Instance, entity *Entity, unitIDBase int32) []fuben.
 			Level:           clampInt16(int64(base.Level)+2, 120),
 			Sect:            41,
 			ModelID:         modelID,
-			HP:              scaleInt32(base.BossHP, 1.15),
-			MaxHP:           scaleInt32(base.BossHP, 1.15),
+			HP:              scaleInt32(base.BossHP, 1.25),
+			MaxHP:           scaleInt32(base.BossHP, 1.25),
 			MP:              4000,
 			MaxMP:           4000,
 			PhysAtk:         scaleInt32(base.BossAtk, 1.18),
@@ -1019,9 +1019,9 @@ func BuildBattleSpecs(inst *Instance, entity *Entity, unitIDBase int32) []fuben.
 		}
 		enemies = append(enemies,
 			main,
-			buildCoBossSpec(allocID(), entity.ID, 7, "贪嗔魔尊", "心魔左使", azureBattleID, base, 1.18, 1.18, 1.05, 1.08, 1.10, []string{SkillHeartDemonSlash, SkillWhiteSlash}, 0.78),
-			buildCoBossSpec(allocID(), entity.ID, 8, "业火魔君", "心魔右使", blackBattleID, base, 1.15, 0.95, 1.20, 1.06, 1.06, []string{SkillHeartDemonFlame, SkillVermilionFlame}, 0.78),
-			buildCoBossSpec(allocID(), entity.ID, 9, "幽冥医煞", "心魔司命", whiteBattleID, base, 1.08, 0.90, 1.10, 1.05, 1.04, []string{SkillVermilionHeal, SkillHeartDemonFlame}, 0.80),
+			buildCoBossSpec(allocID(), entity.ID, 7, "贪嗔魔尊", "心魔左使", azureBattleID, base, 1.20, 1.18, 1.05, 1.08, 1.10, []string{SkillHeartDemonSlash, SkillWhiteSlash}, 0.78),
+			buildCoBossSpec(allocID(), entity.ID, 8, "业火魔君", "心魔右使", blackBattleID, base, 1.20, 0.95, 1.20, 1.06, 1.06, []string{SkillHeartDemonFlame, SkillVermilionFlame}, 0.78),
+			buildCoBossSpec(allocID(), entity.ID, 9, "幽冥医煞", "心魔司命", whiteBattleID, base, 1.20, 0.90, 1.10, 1.05, 1.04, []string{SkillVermilionHeal, SkillHeartDemonFlame}, 0.82),
 		)
 		for i := 0; i < 3; i++ {
 			enemies = append(enemies, buildAttendantSpec(allocID(), entity.ID, int16(i+1), "幻魇残影", "心魔随侍", base, 1.05, 1.12, 0.98, []string{SkillHeartDemonFlame}))

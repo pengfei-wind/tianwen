@@ -550,14 +550,14 @@ func (s *SQLiteStore) SaveCharacter(rec *CharacterRecord) error {
 	now := time.Now().UnixMilli()
 	query := `
 	UPDATE characters SET
-		level = ?, sprite_id = ?, map_id = ?, x = ?, y = ?,
+		level = ?, gender = ?, sprite_id = ?, map_id = ?, x = ?, y = ?,
 		hp = ?, mp = ?, sp = ?, silver_coins = ?, reserve_coins = ?,
 		immortal_crystals = ?, reincarnation = ?, status = ?,
 		revision = revision + 1, data = ?, updated_at = ?
 	WHERE char_id = ? AND revision = ?
 	`
 	res, err := s.writeDB.Exec(query,
-		rec.Level, rec.SpriteID, rec.MapID, rec.X, rec.Y,
+		rec.Level, rec.Gender, rec.SpriteID, rec.MapID, rec.X, rec.Y,
 		rec.HP, rec.MP, rec.SP, rec.SilverCoins, rec.ReserveCoins,
 		rec.ImmortalCrystals, rec.Reincarnation, rec.Status,
 		rec.Data, now, rec.CharID, rec.Revision,

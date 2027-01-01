@@ -63,9 +63,7 @@ func (st *fighterAutoState) markAutoRestoreOnDeath() {
 	st.stopAutoTimer()
 	if st.autoBattle {
 		st.restoreClientAuto = true
-		st.preserveRestoredPetAuto = st.autoPetCmd != nil &&
-			st.autoPetCmd.Action == battleActionSkill &&
-			st.autoPetCmd.SkillID > 0
+		st.preserveRestoredPetAuto = shouldPreserveRestoredPetAuto(st.autoPetCmd)
 		return
 	}
 	st.restoreClientAuto = false
@@ -107,12 +105,11 @@ func (st *fighterAutoState) handleAwaitingAckSubmit(
 	if pkt, ok := st.consumeClientAutoRestore(true, sub.fromServerTimer, sess); ok && out != nil {
 		*out = append(*out, battleOutboundPacket{dst: sess, pkt: pkt})
 	}
-	if ownerHP > 0 {
-		if isPet {
-			st.recordPetAuto(sub.cmd)
-		} else {
-			st.recordPlayerAuto(sub.cmd)
-		}
+	// 倒地期间客户端仍可能一次性上报自动设置更新（如自动防御），不能因当前血量为 0 而丢弃
+	if isPet {
+		st.recordPetAuto(sub.cmd)
+	} else {
+		st.recordPlayerAuto(sub.cmd)
 	}
 }
 

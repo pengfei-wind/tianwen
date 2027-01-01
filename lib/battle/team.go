@@ -122,7 +122,7 @@ func newTeamFighterFromPlayer(sess Session, p *player.Player, pos int16) *teamFi
 		maxHP:       snap.maxHP,
 		mp:          p.MP,
 		maxMP:       snap.maxMP,
-		sp:          p.SP,
+		sp:          clampInt16(int32(p.SP), 0, int32(snap.maxSP)),
 		maxSP:       snap.maxSP,
 		baseStats:   snap.baseStats,
 		speed:       snap.speed,
@@ -329,6 +329,7 @@ func (e *Env) startTeamBattleWithEnemiesAndHook(s Session, npcDef *npc.Definitio
 			MaxHP:           effectiveBattleMaxHP(tf.maxHP, tf.buffs),
 			MP:              tf.mp,
 			SP:              tf.sp,
+			MaxSP:           tf.maxSP,
 			Cooldowns:       tf.cooldowns,
 			FabaoUsedCounts: tf.fabaoCastCounts,
 			OwnPet:          tf.pet,
@@ -448,10 +449,11 @@ func (tb *TeamBattle) allLivingReadyLocked() bool {
 	activeCount := 0
 	for _, f := range tb.activeFightersLocked() {
 		activeCount++
-		if f.hp > 0 && f.pendingCmd == nil {
+		manualOpen := !f.autoBattle && f.session != nil && !f.session.IsClosed()
+		if (f.hp > 0 || manualOpen) && f.pendingCmd == nil {
 			return false
 		}
-		if f.pet != nil && f.pet.HP > 0 && f.pendingPetCmd == nil {
+		if f.pet != nil && (f.pet.HP > 0 || manualOpen) && f.pendingPetCmd == nil {
 			return false
 		}
 	}
@@ -577,6 +579,8 @@ func (tb *TeamBattle) ReopenTurnForAutoCancel(sess Session) {
 	if f != nil && !f.fled && !f.disconnected {
 		f.clearManualAuto()
 		if !tb.finished && !tb.awaitingAck && !tb.pendingEnd {
+			refundSubmittedBattleConsumable(f.session, f.pendingCmd, &out)
+			refundSubmittedBattleConsumable(f.session, f.pendingPetCmd, &out)
 			f.pendingCmd = nil
 			f.pendingPetCmd = nil
 			f.needTurnReopen = false
@@ -621,6 +625,9 @@ func (e *Env) dispatchTeamBattleCommandLocked(s Session, pkt *protocol.Packet, b
 	}
 
 	if cmd.Action == battleActionClientFlee {
+		cmd.ActorID = b.playerUnitID
+		cmd.ActorPosition = 1
+		cmd.Manual = true
 		s.SessionUnlock()
 		tb.SubmitPlayerCommand(s, &battleSubmittedCommand{cmd: cmd})
 		return
@@ -630,6 +637,10 @@ func (e *Env) dispatchTeamBattleCommandLocked(s Session, pkt *protocol.Packet, b
 
 	if cmd.Action == battleActionFlee {
 		if cmd.Manual || cmd.Legacy || cmd.TargetID < 0 {
+			cmd.Action = battleActionClientFlee
+			cmd.ActorID = b.playerUnitID
+			cmd.ActorPosition = 1
+			cmd.Manual = true
 			s.SessionUnlock()
 			tb.SubmitPlayerCommand(s, &battleSubmittedCommand{cmd: cmd})
 			return
@@ -727,13 +738,16 @@ func (tb *TeamBattle) handleManualTurnTimeout(expectedRound int32) {
 		if f.session == nil || f.session.IsClosed() {
 			continue
 		}
-		needPlayer := f.hp > 0 && f.pendingCmd == nil
-		needPet := f.pet != nil && f.pet.HP > 0 && f.pendingPetCmd == nil
+		manualOpen := !f.autoBattle && f.session != nil && !f.session.IsClosed()
+		needPlayer := (f.hp > 0 || manualOpen) && f.pendingCmd == nil
+		needPet := f.pet != nil && (f.pet.HP > 0 || manualOpen) && f.pendingPetCmd == nil
 		if !needPlayer && !needPet {
 			continue
 		}
 		f.stopAutoTimer()
 		f.autoBattle = true
+		f.restoreClientAuto = true
+		f.preserveRestoredPetAuto = shouldPreserveRestoredPetAuto(f.autoPetCmd)
 		entry := timeoutEntry{
 			sess:       f.session,
 			charID:     f.charID,
@@ -920,147 +934,25 @@ func (tb *TeamBattle) SubmitPlayerCommand(sess Session, sub *battleSubmittedComm
 	}
 
 	var out []battleOutboundPacket
-	var finishedOutcome int8
-	var participants []*teamFighter
-	var fledFighter *teamFighter
+	var fledFighters []*teamFighter
 
 	tb.mu.Lock()
 	if tb.finished {
 		tb.mu.Unlock()
 		return
 	}
-	_, f := tb.fighterBySessionLocked(sess)
+	idx, f := tb.fighterBySessionLocked(sess)
 	if f == nil || f.fled || f.disconnected {
 		tb.mu.Unlock()
 		return
 	}
 
 	if isBattleFleeAction(sub.cmd.Action) {
-		f.stopAutoTimer()
-		if !rollBattleFleeSuccess(f.player) {
-			if tb.pendingEnd || tb.awaitingAck {
-				if sess != nil {
-					out = append(out, battleOutboundPacket{
-						dst: sess,
-						pkt: newSystemNoticePacket("逃跑失败！"),
-					})
-				}
-				tb.mu.Unlock()
-				flushBattleOutboundPackets(out)
-				return
-			}
-			if f.hp <= 0 && sess != nil {
-				out = append(out, battleOutboundPacket{
-					dst: sess,
-					pkt: newSystemNoticePacket("逃跑失败！"),
-				})
-			}
-			f.needTurnReopen = false
-			f.clearManualAuto()
-			if f.pendingCmd != nil {
-				tb.mu.Unlock()
-				flushBattleOutboundPackets(out)
-				return
-			}
-			f.pendingCmd = &battleSubmittedCommand{
-				cmd: BattleCommand{
-					Action:        battleActionClientFlee,
-					Side:          int8(tb.round),
-					ActorID:       f.charID,
-					ActorPosition: 1,
-					Confirmed:     1,
-					Manual:        true,
-				},
-			}
-			tb.emitAllLocked(&out, newBattleReadyPacket(f.charID))
-			if f.hp > 0 && f.pet != nil && f.pet.HP > 0 && f.pendingPetCmd == nil {
-				targetID := int32(0)
-				if enemy := tb.firstLivingEnemyLocked(); enemy != nil {
-					targetID = enemy.ID
-				}
-				f.pendingPetCmd = &battleSubmittedCommand{
-					cmd: BattleCommand{
-						Action:         battleActionNormal,
-						Side:           int8(tb.round),
-						ActorID:        f.pet.ID,
-						ActorPosition:  2,
-						TargetID:       targetID,
-						TargetPosition: 4,
-						Confirmed:      1,
-					},
-				}
-				tb.emitAllLocked(&out, newBattleReadyPacket(f.pet.ID))
-			}
-			if tb.allLivingReadyLocked() {
-				tb.resolveRoundLocked(&out)
-			}
-			toggleSyncs := tb.drainPendingToggleSyncsLocked()
-			tb.mu.Unlock()
-			flushBattleOutboundPackets(out)
-			flushPendingToggleSyncs(toggleSyncs)
-			return
-		}
-		if f.charID == tb.leaderID {
-			finishedOutcome = BattleOutcomeFled
-			participants = tb.finishLocked(&out, BattleOutcomeFled)
-			tb.mu.Unlock()
-			flushBattleOutboundPackets(out)
-			tb.postFinishRewardAndCleanup(finishedOutcome, participants)
-			return
-		}
-
-		f.fled = true
-		f.clearManualAuto()
-		f.pendingCmd = nil
-		f.pendingPetCmd = nil
-		fledFighter = f
-		out = append(out, battleOutboundPacket{dst: sess, pkt: newBattleFinishPacket(f.charID)})
-
-		active := tb.activeFightersLocked()
-		if len(active) == 0 {
-			finishedOutcome = BattleOutcomeFled
-			participants = tb.finishLocked(&out, BattleOutcomeFled)
-			tb.mu.Unlock()
-			flushBattleOutboundPackets(out)
-			tb.releaseSingleFighterSession(fledFighter)
-			tb.postFinishRewardAndCleanup(finishedOutcome, participants)
-			return
-		}
-		appendSpectatorPacket(&out, tb.spectators, newBattleUnitFledPacket(f.charID))
-		if f.pet != nil {
-			tb.emitAllLocked(&out, newBattleUnitFledPacket(f.pet.ID))
-		}
-		if tb.awaitingAck {
-			allAcked := true
-			for _, af := range active {
-				if !af.ackReceived {
-					allAcked = false
-					break
-				}
-			}
-			if allAcked {
-				tb.stopAckTimerLocked()
-				tb.awaitingAck = false
-				if tb.pendingEnd {
-					finishedOutcome = tb.outcome
-					participants = tb.finishLocked(&out, finishedOutcome)
-					tb.mu.Unlock()
-					flushBattleOutboundPackets(out)
-					tb.releaseSingleFighterSession(fledFighter)
-					tb.postFinishRewardAndCleanup(finishedOutcome, participants)
-					return
-				}
-				tb.advanceRoundLocked(&out)
-			}
-		} else if !tb.pendingEnd && tb.allLivingReadyLocked() {
-			tb.resolveRoundLocked(&out)
-		}
-		toggleSyncs := tb.drainPendingToggleSyncsLocked()
-		tb.mu.Unlock()
-		flushBattleOutboundPackets(out)
-		flushPendingToggleSyncs(toggleSyncs)
-		tb.releaseSingleFighterSession(fledFighter)
-		return
+		sub.cmd.Action = battleActionClientFlee
+		sub.cmd.ActorID = f.charID
+		sub.cmd.ActorPosition = 1
+		sub.cmd.Manual = true
+		sub.isAuto = false
 	}
 
 	if tb.pendingEnd {
@@ -1093,27 +985,58 @@ func (tb *TeamBattle) SubmitPlayerCommand(sess Session, sub *battleSubmittedComm
 		if f.handleDeadPlayerPreSubmit(sub, f.session, &f.pendingCmd, &out) {
 			tb.emitAllLocked(&out, newBattleReadyPacket(f.charID))
 		}
+		if tb.allLivingReadyLocked() {
+			fledFighters = tb.resolveRoundLocked(&out)
+		}
+		toggleSyncs := tb.drainPendingToggleSyncsLocked()
 		tb.mu.Unlock()
 		flushBattleOutboundPackets(out)
+		flushPendingToggleSyncs(toggleSyncs)
+		for _, ff := range fledFighters {
+			tb.releaseSingleFighterSession(ff)
+		}
 		return
 	}
 
 	f.needTurnReopen = false
 	if f.pendingCmd != nil {
 		if sub.isAuto {
+			refundSubmittedBattleConsumable(f.session, f.pendingCmd, &out)
 			f.autoBattle = true
 			cp := cmd
 			f.autoCmd = &cp
 			f.pendingCmd = sub
 			if tb.allLivingReadyLocked() {
-				tb.resolveRoundLocked(&out)
+				fledFighters = tb.resolveRoundLocked(&out)
+			} else if !sub.fromServerTimer && f.pet != nil && f.pet.HP > 0 && f.pendingPetCmd == nil {
+				tb.scheduleFighterAutoTurnLocked(idx, tb.round)
 			}
 			toggleSyncs := tb.drainPendingToggleSyncsLocked()
 			tb.mu.Unlock()
 			flushBattleOutboundPackets(out)
 			flushPendingToggleSyncs(toggleSyncs)
+			for _, ff := range fledFighters {
+				tb.releaseSingleFighterSession(ff)
+			}
 			return
 		}
+		if sub.cmd.Manual {
+			refundSubmittedBattleConsumable(f.session, f.pendingCmd, &out)
+			f.clearManualAuto()
+			f.pendingCmd = sub
+			if tb.allLivingReadyLocked() {
+				fledFighters = tb.resolveRoundLocked(&out)
+			}
+			toggleSyncs := tb.drainPendingToggleSyncsLocked()
+			tb.mu.Unlock()
+			flushBattleOutboundPackets(out)
+			flushPendingToggleSyncs(toggleSyncs)
+			for _, ff := range fledFighters {
+				tb.releaseSingleFighterSession(ff)
+			}
+			return
+		}
+		refundSubmittedBattleConsumable(f.session, sub, &out)
 		tb.mu.Unlock()
 		flushBattleOutboundPackets(out)
 		return
@@ -1131,13 +1054,18 @@ func (tb *TeamBattle) SubmitPlayerCommand(sess Session, sub *battleSubmittedComm
 	tb.emitAllLocked(&out, newBattleReadyPacket(f.charID))
 
 	if tb.allLivingReadyLocked() {
-		tb.resolveRoundLocked(&out)
+		fledFighters = tb.resolveRoundLocked(&out)
+	} else if sub.isAuto && !sub.fromServerTimer && f.pet != nil && f.pet.HP > 0 && f.pendingPetCmd == nil {
+		tb.scheduleFighterAutoTurnLocked(idx, tb.round)
 	}
 	toggleSyncs := tb.drainPendingToggleSyncsLocked()
 	tb.mu.Unlock()
 
 	flushBattleOutboundPackets(out)
 	flushPendingToggleSyncs(toggleSyncs)
+	for _, ff := range fledFighters {
+		tb.releaseSingleFighterSession(ff)
+	}
 }
 
 // SubmitPetCommand 提交组队战斗中出战宠物的回合指令
@@ -1190,19 +1118,26 @@ func (tb *TeamBattle) SubmitPetCommand(sess Session, sub *battleSubmittedCommand
 		f.clearManualAuto()
 	}
 	wasReady := f.pendingPetCmd != nil
+	if wasReady {
+		refundSubmittedBattleConsumable(f.session, f.pendingPetCmd, &out)
+	}
 	f.pendingPetCmd = sub
 	if !wasReady {
 		tb.emitAllLocked(&out, newBattleReadyPacket(f.pet.ID))
 	}
 
+	var fledFighters []*teamFighter
 	if tb.allLivingReadyLocked() {
-		tb.resolveRoundLocked(&out)
+		fledFighters = tb.resolveRoundLocked(&out)
 	}
 	toggleSyncs := tb.drainPendingToggleSyncsLocked()
 	tb.mu.Unlock()
 
 	flushBattleOutboundPackets(out)
 	flushPendingToggleSyncs(toggleSyncs)
+	for _, ff := range fledFighters {
+		tb.releaseSingleFighterSession(ff)
+	}
 }
 
 func (tb *TeamBattle) buildRevivedFighterAttackCmdLocked(f *teamFighter) *battleSubmittedCommand {
@@ -1221,6 +1156,12 @@ func (tb *TeamBattle) buildRevivedFighterAttackCmdLocked(f *teamFighter) *battle
 		TargetID:       enemy.ID,
 		TargetPosition: 4,
 		Confirmed:      1,
+	}
+	if f.autoBattle && f.autoCmd != nil && f.autoCmd.Action == battleActionDefend {
+		cmd.Action = battleActionDefend
+		cmd.TargetID = f.charID
+		cmd.TargetPosition = 1
+		return &battleSubmittedCommand{cmd: cmd, isAuto: true}
 	}
 	if f.autoBattle && f.autoCmd != nil && f.autoCmd.Action == battleActionSkill && f.autoCmd.SkillID > 0 {
 		if logic := config.GetSkillLogicByID(f.autoCmd.SkillID); logic != nil && !logic.ShouldFallbackToNormalAttack() && logic.Scope == config.SkillScopeEnemy {
@@ -1257,16 +1198,37 @@ func (tb *TeamBattle) buildRevivedPetAttackCmdLocked(f *teamFighter) *battleSubm
 	if enemy == nil {
 		return nil
 	}
+	cmd := BattleCommand{
+		Action:         battleActionNormal,
+		Side:           int8(tb.round),
+		ActorID:        f.pet.ID,
+		ActorPosition:  2,
+		TargetID:       enemy.ID,
+		TargetPosition: 4,
+		Confirmed:      1,
+	}
+	if f.autoBattle && f.autoPetCmd != nil && f.autoPetCmd.Action == battleActionDefend {
+		cmd.Action = battleActionDefend
+		cmd.TargetID = f.pet.ID
+		cmd.TargetPosition = 2
+		return &battleSubmittedCommand{cmd: cmd, isAuto: true}
+	}
+	if f.autoBattle && f.autoPetCmd != nil && f.autoPetCmd.Action == battleActionSkill && f.autoPetCmd.SkillID > 0 {
+		if logic := config.GetPetSkillLogicByID(f.autoPetCmd.SkillID); logic != nil && config.PetOwnsSkill(f.pet.ModelID, logic.ClientID) {
+			cmd = *f.autoPetCmd
+			cmd.Side = int8(tb.round)
+			cmd.ActorID = f.pet.ID
+			cmd.ActorPosition = 2
+			cmd.Manual = false
+			cmd.Legacy = false
+			if logic.Scope == config.SkillScopeEnemy {
+				cmd.TargetID = enemy.ID
+				cmd.TargetPosition = 4
+			}
+		}
+	}
 	return &battleSubmittedCommand{
-		cmd: BattleCommand{
-			Action:         battleActionNormal,
-			Side:           int8(tb.round),
-			ActorID:        f.pet.ID,
-			ActorPosition:  2,
-			TargetID:       enemy.ID,
-			TargetPosition: 4,
-			Confirmed:      1,
-		},
+		cmd:    cmd,
 		isAuto: true,
 	}
 }

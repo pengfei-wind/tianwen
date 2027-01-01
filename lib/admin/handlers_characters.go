@@ -351,6 +351,7 @@ type updateCharacterRequest struct {
 	SectCode         *int64           `json:"sect_code"`
 	WeaponScope      *string          `json:"weapon_scope"`
 	RaceCode         *int64           `json:"race_code"`
+	Gender           *int64           `json:"gender"`
 	Level            *int64           `json:"level"`
 	Reincarnation    *int64           `json:"reincarnation"`
 	Status           *int64           `json:"status"`
@@ -465,6 +466,9 @@ func validateUpdateCharacterRequest(req *updateCharacterRequest) (*int8, error) 
 	}
 	if req.RaceCode != nil && (*req.RaceCode < int64(app.RaceHuman) || *req.RaceCode > int64(app.RaceFeather)) {
 		return nil, errors.New("种族编号仅允许 1(人族)、2(妖族)、3(海族)、4(羽族)")
+	}
+	if req.Gender != nil && *req.Gender != int64(app.GenderFemale) && *req.Gender != int64(app.GenderMale) {
+		return nil, errors.New("性别编号仅允许 0(女) 或 1(男)")
 	}
 	if req.Level != nil && (*req.Level < 1 || *req.Level > maxCharLevel) {
 		return nil, fmt.Errorf("角色等级必须在 1 至 %d 之间", maxCharLevel)
@@ -738,6 +742,18 @@ func (s *Server) handleUpdateCharacter(w http.ResponseWriter, r *http.Request) {
 		changedFields = append(changedFields, "race_code")
 	}
 
+	var genderResult *app.GenderConvertResult
+	oldGender := p.Gender
+	if req.Gender != nil && int8(*req.Gender) != p.Gender {
+		res, err := p.ConvertGender(int8(*req.Gender))
+		if err != nil {
+			WriteError(w, http.StatusBadRequest, "invalid_gender", err.Error())
+			return
+		}
+		genderResult = res
+		changedFields = append(changedFields, "gender")
+	}
+
 	p.RecalculateStats()
 
 	if req.HP != nil {
@@ -802,6 +818,11 @@ func (s *Server) handleUpdateCharacter(w http.ResponseWriter, r *http.Request) {
 	if raceChanged {
 		auditDetails["old_race_code"] = oldRaceCode
 		auditDetails["new_race_code"] = p.RaceCode
+	}
+	if genderResult != nil {
+		auditDetails["old_gender"] = oldGender
+		auditDetails["new_gender"] = p.Gender
+		auditDetails["unequipped_items"] = genderResult.UnequippedItems
 	}
 	s.recordAudit(r, "character.update", "character", strconv.FormatInt(int64(charID), 10), auditDetails)
 
@@ -913,6 +934,113 @@ func (s *Server) handleConvertCharacterRace(w http.ResponseWriter, r *http.Reque
 		"extended":      buildCharacterExtendedDTO(p),
 		"old_race_code": oldRace,
 		"new_race_code": p.RaceCode,
+	})
+}
+
+type convertCharacterGenderRequest struct {
+	Revision int64 `json:"revision"`
+	Gender   *int8 `json:"gender"`
+}
+
+func (s *Server) handleConvertCharacterGender(w http.ResponseWriter, r *http.Request) {
+	charID, err := parsePathInt32(r, "id")
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid_id", err.Error())
+		return
+	}
+
+	var req convertCharacterGenderRequest
+	if !s.decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Revision <= 0 {
+		WriteError(w, http.StatusBadRequest, "invalid_revision", "缺少有效的 revision 乐观锁版本号")
+		return
+	}
+	if req.Gender == nil || (*req.Gender != app.GenderFemale && *req.Gender != app.GenderMale) {
+		WriteError(w, http.StatusBadRequest, "invalid_gender", "性别编号仅允许 0(女) 或 1(男)")
+		return
+	}
+
+	rec, err := s.gameStore.GetCharacter(charID)
+	if err != nil {
+		if errors.Is(err, storage.ErrNotFound) {
+			WriteError(w, http.StatusNotFound, "character_not_found", "指定角色不存在")
+			return
+		}
+		WriteError(w, http.StatusInternalServerError, "character_get_error", "读取角色存档失败")
+		return
+	}
+	if rec.Revision != req.Revision {
+		WriteError(w, http.StatusConflict, "revision_conflict", "角色数据版本冲突（Revision 不一致），请刷新最新存档后重试")
+		return
+	}
+
+	p, err := loadPlayerForAdmin(rec)
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "character_decode_error", "解析角色扩展存档失败")
+		return
+	}
+	if p.Gender == *req.Gender {
+		WriteError(w, http.StatusBadRequest, "same_gender", "角色当前已是该性别，无需转换")
+		return
+	}
+
+	res, err := p.ConvertGender(*req.Gender)
+	if err != nil {
+		WriteError(w, http.StatusBadRequest, "gender_convert_failed", err.Error())
+		return
+	}
+
+	outRec, err := p.ToRecord()
+	if err != nil {
+		WriteError(w, http.StatusInternalServerError, "character_encode_error", "序列化角色存档失败")
+		return
+	}
+	outRec.CharID = rec.CharID
+	outRec.AccountID = rec.AccountID
+	outRec.SlotIndex = rec.SlotIndex
+	outRec.Revision = req.Revision
+
+	if err := s.gameStore.UpdateCharacterAdmin(outRec); err != nil {
+		switch {
+		case errors.Is(err, storage.ErrRevisionConflict):
+			WriteError(w, http.StatusConflict, "revision_conflict", "角色数据版本冲突（Revision 不一致），请刷新最新存档后重试")
+		case errors.Is(err, storage.ErrNotFound):
+			WriteError(w, http.StatusNotFound, "character_not_found", "指定角色不存在")
+		default:
+			WriteError(w, http.StatusInternalServerError, "character_save_error", "保存角色性别转换失败")
+		}
+		return
+	}
+
+	p.Revision = outRec.Revision
+	p.LastSaveTime = outRec.UpdatedAt
+
+	if onlinePlayer, ok := app.OnlinePlayers.FindPlayerByCharID(charID); ok && onlinePlayer != nil {
+		app.OnlinePlayers.KickExistingSessionWithoutSave(onlinePlayer.AccountID)
+	}
+
+	s.recordAudit(r, "character.convert_gender", "character", strconv.FormatInt(int64(charID), 10), map[string]any{
+		"old_gender":       res.OldGender,
+		"new_gender":       res.NewGender,
+		"old_sprite_id":    res.OldSpriteID,
+		"new_sprite_id":    res.NewSpriteID,
+		"old_avatar_id":    res.OldAvatarID,
+		"new_avatar_id":    res.NewAvatarID,
+		"unequipped_items": res.UnequippedItems,
+		"old_revision":     req.Revision,
+		"new_revision":     outRec.Revision,
+	})
+
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"character":        buildCharacterDetailDTO(outRec, s.resolveAccountUsername(outRec.AccountID)),
+		"extended":         buildCharacterExtendedDTO(p),
+		"old_gender":       res.OldGender,
+		"new_gender":       res.NewGender,
+		"old_sprite_id":    res.OldSpriteID,
+		"new_sprite_id":    res.NewSpriteID,
+		"unequipped_items": res.UnequippedItems,
 	})
 }
 

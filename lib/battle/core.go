@@ -29,6 +29,10 @@ const (
 	battleActionSkill         int32 = 99
 	battleActionFlee          int32 = 201
 
+	// 客户端 8 字段宠物召唤与召回指令码（OpBattleCommand 入站），区别于 OpBattleAction 出站动作码
+	battleCmdSummonPet int32 = 7
+	battleCmdRecallPet int32 = 8
+
 	battleEffectRevive        int32 = 7
 	battleEffectCurrentHP     int32 = 22
 	battleEffectMaxHP         int32 = 23
@@ -56,19 +60,18 @@ const (
 	trialMonsterAtkPercentPerLevel       = 0.05
 	maxBattleUnitDisplayLevel            = 127 // 参战封包单字节可承载的最高显示等级
 	defaultBattleSkillMPCost       int32 = 15
-	defaultBattleSkillSPGain       int16 = 15
-	defaultBattleAttackSPGain      int16 = 10
 	defaultBattleDefendSPGain      int16 = 5
-	defaultBattleMaxSP             int16 = 100
+	defaultBattleMaxSP             int16 = 150
+	sparInitialSP                  int16 = 50
 
-	battleHitSPGainPercent       int32 = 25
-	battleFenNuHitSPGainPercent  int32 = 50
+	battleHitSPGain                int32 = 25
+	battleFenNuHitSPGain           int32 = 50
 	battleGodBlessTriggerRate          = 0.30
 	battleGodBlessHealRate             = 0.30
 	battleNiZhuanDamageReduce          = 0.30
 	battleFaNuCritDamageBonus          = 0.30
 	battleShenNongHealBonus            = 0.30
-	defaultBattleFleeSuccessRate       = 0.50
+	defaultBattleFleeSuccessRate       = 0.80
 )
 
 var (

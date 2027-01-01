@@ -504,11 +504,17 @@ func (e *Env[S]) handlePowerRankUIForm(s S, pkt *protocol.Packet, subCmd, resour
 		e.renderPowerRankListForm(s, true)
 		s.SendFloatingNotice("排行榜已刷新")
 	case ui.PowerRankPagePrev:
+		if extra > 0 && int(extra) != st.page+1 {
+			return
+		}
 		if st.page > 0 {
 			st.page--
 		}
 		e.renderPowerRankListForm(s, false)
 	case ui.PowerRankPageNext:
+		if extra > 0 && int(extra) != st.page+1 {
+			return
+		}
 		st.page++
 		e.renderPowerRankListForm(s, false)
 	case ui.PowerRankListTable:

@@ -920,7 +920,11 @@ func (e *Env[S]) handleSeePlayerUIForm(s S, pkt *protocol.Packet, subCmd, resour
 	case ui.SeePlayerBtnMohun:
 		s.OpenSeePlayerMohunPanel(target)
 	case ui.SeePlayerBtnTeam:
-		s.HandleTeamInvite(s.Player().CharID, target.CharID)
+		selfID := s.Player().CharID
+		targetID := target.CharID
+		s.SessionUnlock()
+		s.HandleTeamInvite(selfID, targetID)
+		s.SessionLock()
 	case ui.SeePlayerBtnFriend:
 		e.handleSeePlayerAddFriend(s, target)
 	case ui.SeePlayerBtnBlock:

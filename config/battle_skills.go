@@ -292,6 +292,9 @@ var skillSpecialTraits = map[string]func(logic *SkillLogic, r SkillConfigRow){
 			logic.Buff.IsPermanent = false
 		}
 	},
+	"剑气纵横": func(logic *SkillLogic, _ SkillConfigRow) {
+		logic.ConsumeAllSP = true
+	},
 	"五雷轰法": func(logic *SkillLogic, _ SkillConfigRow) {
 		logic.ConsumeAllSP = true
 		if logic.Buff != nil {
@@ -299,6 +302,10 @@ var skillSpecialTraits = map[string]func(logic *SkillLogic, r SkillConfigRow){
 			logic.Buff.Duration = 4
 			logic.Buff.TargetSelf = false
 		}
+	},
+	"静心咒": func(logic *SkillLogic, _ SkillConfigRow) {
+		logic.IsDispel = true
+		logic.DispelMode = DispelModeAll
 	},
 	"天雷斩": func(logic *SkillLogic, _ SkillConfigRow) {
 		logic.PostHitPhysSealTurns = 2
@@ -311,7 +318,7 @@ var skillSpecialTraits = map[string]func(logic *SkillLogic, r SkillConfigRow){
 			hitRate = 0.80
 		}
 		logic.HitRates = []float64{hitRate, hitRate}
-		logic.ContinuousMeleeCombo = true
+		logic.BreakGuardAfterFirstHit = true
 		logic.IgnoreSeal = true
 		if logic.Buff != nil {
 			logic.Buff.BuffType = BuffTypeDotDamage

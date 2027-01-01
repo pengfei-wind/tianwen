@@ -111,13 +111,29 @@ func (s *GameSession) SessionLock()             { s.mu.Lock() }
 func (s *GameSession) SessionUnlock()           { s.mu.Unlock() }
 func (s *GameSession) IsClosed() bool           { return s == nil || s.closed.Load() }
 func (s *GameSession) IsInWorld() bool          { return s.stage == StageInWorld }
+func (s *GameSession) IsInWorldAtomic() bool    { return s != nil && s.inWorld.Load() }
 func (s *GameSession) Player() *Player          { return s.player }
+func (s *GameSession) PlayerAtomic() *Player {
+	if s == nil {
+		return nil
+	}
+	return s.playerPtr.Load()
+}
 func (s *GameSession) AccountStatus() int8      { return s.accountStatus }
 func (s *GameSession) VipLevel() int8           { return s.vipLevel }
 func (s *GameSession) InBattle() bool           { return s.battleState.IsInBattle() }
 func (s *GameSession) IsSpectatingLocked() bool { return s.battleState.IsSpectatingLocked() }
 func (s *GameSession) MutedChatChannels() map[int16]bool {
 	return s.mutedChatChannels
+}
+func (s *GameSession) IsChatChannelMuted(channel int16) bool {
+	if s == nil {
+		return false
+	}
+	s.chatPrefMu.RLock()
+	muted := s.mutedChatChannels[channel]
+	s.chatPrefMu.RUnlock()
+	return muted
 }
 func (s *GameSession) LastWorldChatAt() time.Time     { return s.lastWorldChatAt }
 func (s *GameSession) SetLastWorldChatAt(t time.Time) { s.lastWorldChatAt = t }

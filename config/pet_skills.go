@@ -3,7 +3,7 @@ package config
 const (
 	// PetSkillReviveID 宠物回魂咒独立客户端技能编号
 	PetSkillReviveID int32 = 120001
-	// PetSkillHealID 宠物甘霖独立客户端技能编号
+	// PetSkillHealID 宠物神秘咒语独立客户端技能编号
 	PetSkillHealID int32 = 120002
 	// PetSkillPoisonFangID 美杜莎毒牙独立客户端技能编号
 	PetSkillPoisonFangID int32 = 120003
@@ -12,13 +12,11 @@ const (
 	PetModelMedusaID int32 = 312605
 
 	PetSkillReviveName     = "回魂咒"
-	PetSkillHealName       = "甘霖"
+	PetSkillHealName       = "神秘咒语"
 	PetSkillPoisonFangName = "毒牙"
 
 	// PetSkillReviveFixedHP 宠物回魂咒固定恢复气血值
 	PetSkillReviveFixedHP int32 = 500
-	// PetSkillHealFixedHP 宠物甘霖固定恢复气血值
-	PetSkillHealFixedHP int32 = 1000
 
 	// PetPoisonDisplayVisual 中毒状态表现编号，同时映射头顶紫圈与周身绿毒光效
 	PetPoisonDisplayVisual int32 = 33
@@ -63,30 +61,26 @@ func init() {
 	}
 
 	heal := &SkillLogic{
-		Sect:                  "宠物",
-		ClientID:              PetSkillHealID,
-		Name:                  PetSkillHealName,
-		Scope:                 SkillScopeAlly,
-		TargetMode:            SkillTargetMulti,
-		TargetCount:           4,
-		SelectLowestHPPercent: true,
-		CostMP:                40,
-		CooldownTurns:         0,
-		IsDispel:              true,
-		DispelMode:            DispelModeAll,
+		Sect:        "宠物",
+		ClientID:    PetSkillHealID,
+		Name:        PetSkillHealName,
+		Scope:       SkillScopeAlly,
+		TargetMode:  SkillTargetSingle,
+		TargetCount: 1,
+		CostMP:      25,
+		IsDispel:    true,
+		DispelMode:  DispelModeAll,
 		Formula: SkillFormula{
-			EffectType:      EffectTypeHealHP,
-			BaseAmount:      PetSkillHealFixedHP,
-			AttackRate:      0,
-			TargetMaxHPRate: 0,
-			LevelScaling:    0,
-			Variance:        0,
-			CanCrit:         false,
-			FixedAmount:     true,
+			EffectType:   EffectTypeHealHP,
+			BaseAmount:   260,
+			AttackRate:   1.20,
+			LevelScaling: 30,
+			Variance:     DefaultDamageVariance,
+			CanCrit:      true,
 		},
 		Visuals: SkillVisuals{
 			ActionType:   SkillMotionCast,
-			TargetEffect: VisualHealCross,
+			TargetEffect: VisualHealSword,
 		},
 	}
 

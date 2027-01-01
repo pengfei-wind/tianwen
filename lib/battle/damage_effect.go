@@ -126,20 +126,26 @@ type playerDamageOptions struct {
 	GrantHitSP   bool
 }
 
-// calcHitSPGain 计算玩家受击后应获得的怒气增量（基础 25% 上限，佩戴愤怒腰带为 50% 上限）
-func calcHitSPGain(maxSP int16, hasFenNu bool) int32 {
+// calcHitSPGain 计算玩家受击后应获得的怒气增量（基础固定 25 点，佩戴愤怒腰带为 50 点）
+func calcHitSPGain(hasFenNu bool) int32 {
+	if hasFenNu {
+		return battleFenNuHitSPGain
+	}
+	return battleHitSPGain
+}
+
+// applyBattleDefendSPGain 结算防御回复怒气并返回实际增量，避免满怒时双端飘字与数值漂移
+func applyBattleDefendSPGain(sp *int16, maxSP int16) int16 {
+	if sp == nil {
+		return 0
+	}
 	if maxSP <= 0 {
 		maxSP = defaultBattleMaxSP
 	}
-	pct := battleHitSPGainPercent
-	if hasFenNu {
-		pct = battleFenNuHitSPGainPercent
-	}
-	gain := int32(maxSP) * pct / 100
-	if gain < 1 {
-		gain = 1
-	}
-	return gain
+	before := *sp
+	after := clampInt16(int32(before)+int32(defaultBattleDefendSPGain), 0, int32(maxSP))
+	*sp = after
+	return after - before
 }
 
 // godBlessTextBattleEffect 构造神佑免死飘字效果，使用 SP 类型 33 且 Delta=0 避免客户端弹出 0 伤害数字
@@ -177,6 +183,19 @@ func fleeFailedBattleEffect(targetID int32) BattleEffect {
 		EffectType: battleEffectCurrentSP,
 		Delta:      0,
 		Text:       "逃跑失败",
+		Trailing:   0,
+	}
+}
+
+// fleeSuccessBattleEffect 构造逃跑成功飘字效果，使用 SP 类型 33 且 Delta=0 避免触发 0 伤害数字
+func fleeSuccessBattleEffect(targetID int32) BattleEffect {
+	return BattleEffect{
+		EntityID:   targetID,
+		Display:    0,
+		Code:       battleNormalEffectCode,
+		EffectType: battleEffectCurrentSP,
+		Delta:      0,
+		Text:       "逃跑成功",
 		Trailing:   0,
 	}
 }
@@ -235,7 +254,7 @@ func applyBattleDamageToPlayer(dmg int32, opts playerDamageOptions) []BattleEffe
 		if maxSP <= 0 {
 			maxSP = defaultBattleMaxSP
 		}
-		gain := calcHitSPGain(maxSP, opts.EquipEffects.HasFenNu)
+		gain := calcHitSPGain(opts.EquipEffects.HasFenNu)
 		before := *opts.SP
 		after := clampInt16(int32(before)+gain, 0, int32(maxSP))
 		*opts.SP = after

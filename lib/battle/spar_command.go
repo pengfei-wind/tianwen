@@ -30,8 +30,9 @@ func (sb *SparBattle) handleManualTurnTimeout(expectedRound int32) {
 		if !sb.isActiveFighter(f) || f.session.IsClosed() {
 			continue
 		}
-		needPlayer := f.hp > 0 && f.pendingCmd == nil
-		needPet := f.pet != nil && f.pet.HP > 0 && f.pendingPetCmd == nil
+		manualOpen := !f.autoBattle && !f.session.IsClosed()
+		needPlayer := (f.hp > 0 || manualOpen) && f.pendingCmd == nil
+		needPet := f.pet != nil && (f.pet.HP > 0 || manualOpen) && f.pendingPetCmd == nil
 		if !needPlayer && !needPet {
 			continue
 		}
@@ -47,6 +48,8 @@ func (sb *SparBattle) handleManualTurnTimeout(expectedRound int32) {
 		}
 		f.stopAutoTimer()
 		f.autoBattle = true
+		f.restoreClientAuto = true
+		f.preserveRestoredPetAuto = shouldPreserveRestoredPetAuto(f.autoPetCmd)
 		entry := timeoutEntry{
 			sess:       f.session,
 			needPlayer: needPlayer,
@@ -322,132 +325,11 @@ func (sb *SparBattle) SubmitCommand(s Session, sub *battleSubmittedCommand) {
 	actor.stopAutoTimer()
 
 	if isBattleFleeAction(sub.cmd.Action) {
-		if !rollBattleFleeSuccess(actor.player) {
-			if sb.pendingEnd || sb.awaitingAck {
-				var noticeOut []battleOutboundPacket
-				if actor.session != nil {
-					noticeOut = append(noticeOut, battleOutboundPacket{
-						dst: actor.session,
-						pkt: newSystemNoticePacket("逃跑失败！"),
-					})
-				}
-				sb.mu.Unlock()
-				flushBattleOutboundPackets(noticeOut)
-				return
-			}
-			var readyOut []battleOutboundPacket
-			if actor.hp <= 0 && actor.session != nil {
-				readyOut = append(readyOut, battleOutboundPacket{
-					dst: actor.session,
-					pkt: newSystemNoticePacket("逃跑失败！"),
-				})
-			}
-			actor.needTurnReopen = false
-			actor.clearManualAuto()
-			if actor.pendingCmd != nil {
-				sb.mu.Unlock()
-				flushBattleOutboundPackets(readyOut)
-				return
-			}
-			fleeSub := &battleSubmittedCommand{
-				cmd: BattleCommand{
-					Action:        battleActionClientFlee,
-					Side:          int8(sb.round),
-					ActorID:       actor.unitID,
-					ActorPosition: 1,
-					Confirmed:     1,
-					Manual:        true,
-				},
-			}
-			actor.pendingCmd = fleeSub
-
-			sb.emitAllActiveLocked(&readyOut, newBattleReadyPacket(actor.unitID))
-			if actor.hp > 0 && sb.canActPet(actor) && actor.pendingPetCmd == nil {
-				petSub := &battleSubmittedCommand{
-					cmd: BattleCommand{
-						Action:        battleActionNormal,
-						Side:          int8(sb.round),
-						ActorID:       actor.pet.ID,
-						ActorPosition: 2,
-						Confirmed:     1,
-					},
-				}
-				sb.normalizePetCommandLocked(actor, petSub)
-				actor.pendingPetCmd = petSub
-				sb.emitAllActiveLocked(&readyOut, newBattleReadyPacket(actor.pet.ID))
-			}
-
-			if !sb.allLivingReadyLocked() {
-				sb.mu.Unlock()
-				flushBattleOutboundPackets(readyOut)
-				return
-			}
-			roundOut := sb.completeRoundLocked()
-			out := make([]battleOutboundPacket, 0, len(readyOut)+len(roundOut))
-			out = append(out, readyOut...)
-			out = append(out, roundOut...)
-			toggleSyncs := sb.drainPendingToggleSyncsLocked()
-			sb.mu.Unlock()
-			flushBattleOutboundPackets(out)
-			flushPendingToggleSyncs(toggleSyncs)
-			return
-		}
-
-		actor.fled = true
-		actor.clearManualAuto()
-		actor.pendingCmd = nil
-		actor.pendingPetCmd = nil
-
-		if sb.campAliveCountLocked(actor.camp) == 0 {
-			sb.stopAckTimerLocked()
-			sb.stopAllAutoTimersLocked()
-			sb.finished = true
-			winnerCamp := oppositeSparCamp(actor.camp)
-			sb.winnerCamp = winnerCamp
-			sb.fledUnitID = actor.unitID
-			sb.fledName = actor.name
-			sb.mu.Unlock()
-			sb.finishWithOutcome(winnerCamp, actor.unitID, actor.name, "")
-			return
-		}
-
-		actor.restored = true
-		var out []battleOutboundPacket
-		var finishNow bool
-		var endWinnerCamp int16
-		var endFledID int32
-		var endFledName string
-		appendSpectatorPacket(&out, sb.spectators, newBattleUnitFledPacket(actor.unitID))
-		if actor.pet != nil {
-			appendSpectatorPacket(&out, sb.spectators, newBattleUnitFledPacket(actor.pet.ID))
-		}
-
-		if sb.awaitingAck && sb.allActiveAckedLocked() {
-			sb.stopAckTimerLocked()
-			if sb.pendingEnd {
-				sb.stopAllAutoTimersLocked()
-				sb.finished = true
-				finishNow = true
-				endWinnerCamp = sb.winnerCamp
-				endFledID = sb.fledUnitID
-				endFledName = sb.fledName
-			} else {
-				out = append(out, sb.advanceNextRoundLocked()...)
-			}
-		} else if !sb.awaitingAck && !sb.pendingEnd && sb.allLivingReadyLocked() {
-			out = append(out, sb.completeRoundLocked()...)
-		}
-		toggleSyncs := sb.drainPendingToggleSyncsLocked()
-		sb.mu.Unlock()
-
-		sb.releaseSingleSparFighter(actor, "你已主动撤离切磋，状态已恢复。")
-		if finishNow {
-			sb.finishWithOutcome(endWinnerCamp, endFledID, endFledName, "")
-			return
-		}
-		flushBattleOutboundPackets(out)
-		flushPendingToggleSyncs(toggleSyncs)
-		return
+		sub.cmd.Action = battleActionClientFlee
+		sub.cmd.ActorID = actor.unitID
+		sub.cmd.ActorPosition = 1
+		sub.cmd.Manual = true
+		sub.isAuto = false
 	}
 
 	if sb.pendingEnd {
@@ -474,6 +356,22 @@ func (sb *SparBattle) SubmitCommand(s Session, sub *battleSubmittedCommand) {
 		if actor.handleDeadPlayerPreSubmit(sub, actor.session, &actor.pendingCmd, &readyOut) {
 			sb.emitAllActiveLocked(&readyOut, newBattleReadyPacket(actor.unitID))
 		}
+		var fledFighters []*sparFighter
+		if sb.allLivingReadyLocked() {
+			var roundOut []battleOutboundPacket
+			roundOut, fledFighters = sb.completeRoundLocked()
+			out := make([]battleOutboundPacket, 0, len(readyOut)+len(roundOut))
+			out = append(out, readyOut...)
+			out = append(out, roundOut...)
+			toggleSyncs := sb.drainPendingToggleSyncsLocked()
+			sb.mu.Unlock()
+			flushBattleOutboundPackets(out)
+			flushPendingToggleSyncs(toggleSyncs)
+			for _, ff := range fledFighters {
+				sb.releaseSingleSparFighter(ff, "你在切磋中逃跑（判负），已主动撤离切磋，状态已恢复。")
+			}
+			return
+		}
 		sb.mu.Unlock()
 		flushBattleOutboundPackets(readyOut)
 		return
@@ -482,12 +380,13 @@ func (sb *SparBattle) SubmitCommand(s Session, sub *battleSubmittedCommand) {
 	actor.needTurnReopen = false
 	if actor.pendingCmd != nil {
 		if sub.isAuto {
+			refundSubmittedBattleConsumable(actor.session, actor.pendingCmd, &readyOut)
 			actor.autoBattle = true
 			cmdCopy := sub.cmd
 			actor.autoCmd = &cmdCopy
 			actor.pendingCmd = sub
 			if sb.allLivingReadyLocked() {
-				roundOut := sb.completeRoundLocked()
+				roundOut, fledFighters := sb.completeRoundLocked()
 				out := make([]battleOutboundPacket, 0, len(readyOut)+len(roundOut))
 				out = append(out, readyOut...)
 				out = append(out, roundOut...)
@@ -495,8 +394,34 @@ func (sb *SparBattle) SubmitCommand(s Session, sub *battleSubmittedCommand) {
 				sb.mu.Unlock()
 				flushBattleOutboundPackets(out)
 				flushPendingToggleSyncs(toggleSyncs)
+				for _, ff := range fledFighters {
+					sb.releaseSingleSparFighter(ff, "你在切磋中逃跑（判负），已主动撤离切磋，状态已恢复。")
+				}
 				return
 			}
+			if !sub.fromServerTimer && actor.pet != nil && actor.pet.HP > 0 && actor.pendingPetCmd == nil {
+				sb.scheduleFighterAutoTurnLocked(idx, sb.round)
+			}
+		} else if sub.cmd.Manual {
+			refundSubmittedBattleConsumable(actor.session, actor.pendingCmd, &readyOut)
+			actor.clearManualAuto()
+			actor.pendingCmd = sub
+			if sb.allLivingReadyLocked() {
+				roundOut, fledFighters := sb.completeRoundLocked()
+				out := make([]battleOutboundPacket, 0, len(readyOut)+len(roundOut))
+				out = append(out, readyOut...)
+				out = append(out, roundOut...)
+				toggleSyncs := sb.drainPendingToggleSyncsLocked()
+				sb.mu.Unlock()
+				flushBattleOutboundPackets(out)
+				flushPendingToggleSyncs(toggleSyncs)
+				for _, ff := range fledFighters {
+					sb.releaseSingleSparFighter(ff, "你在切磋中逃跑（判负），已主动撤离切磋，状态已恢复。")
+				}
+				return
+			}
+		} else {
+			refundSubmittedBattleConsumable(actor.session, sub, &readyOut)
 		}
 		sb.mu.Unlock()
 		flushBattleOutboundPackets(readyOut)
@@ -515,12 +440,15 @@ func (sb *SparBattle) SubmitCommand(s Session, sub *battleSubmittedCommand) {
 	sb.emitAllActiveLocked(&readyOut, newBattleReadyPacket(actor.unitID))
 
 	if !sb.allLivingReadyLocked() {
+		if sub.isAuto && !sub.fromServerTimer && actor.pet != nil && actor.pet.HP > 0 && actor.pendingPetCmd == nil {
+			sb.scheduleFighterAutoTurnLocked(idx, sb.round)
+		}
 		sb.mu.Unlock()
 		flushBattleOutboundPackets(readyOut)
 		return
 	}
 
-	roundOut := sb.completeRoundLocked()
+	roundOut, fledFighters := sb.completeRoundLocked()
 	out := make([]battleOutboundPacket, 0, len(readyOut)+len(roundOut))
 	out = append(out, readyOut...)
 	out = append(out, roundOut...)
@@ -529,6 +457,9 @@ func (sb *SparBattle) SubmitCommand(s Session, sub *battleSubmittedCommand) {
 
 	flushBattleOutboundPackets(out)
 	flushPendingToggleSyncs(toggleSyncs)
+	for _, ff := range fledFighters {
+		sb.releaseSingleSparFighter(ff, "你在切磋中逃跑（判负），已主动撤离切磋，状态已恢复。")
+	}
 }
 
 func (sb *SparBattle) normalizeFighterCommandLocked(actor *sparFighter, sub *battleSubmittedCommand) {
@@ -563,7 +494,7 @@ func (sb *SparBattle) normalizeFighterCommandLocked(actor *sparFighter, sub *bat
 			}
 			return
 		} else {
-			if sub.logic.IsDispel && sub.cmd.TargetID > 0 {
+			if (sub.logic.TargetMode == config.SkillTargetSingle || sub.logic.IsDispel) && sub.cmd.TargetID > 0 {
 				if pOwner, tPet := sb.findPetByUnitIDLocked(sub.cmd.TargetID); pOwner != nil && pOwner.camp == actor.camp && tPet != nil && tPet.HP > 0 {
 					sub.cmd.TargetID = tPet.ID
 					return
@@ -677,9 +608,10 @@ func (sb *SparBattle) SubmitPetCommand(s Session, sub *battleSubmittedCommand) {
 			actor.autoBattle = true
 			cmdCopy := sub.cmd
 			actor.autoPetCmd = &cmdCopy
+			refundSubmittedBattleConsumable(actor.session, actor.pendingPetCmd, &readyOut)
 			actor.pendingPetCmd = sub
 			if sb.allLivingReadyLocked() {
-				roundOut := sb.completeRoundLocked()
+				roundOut, fledFighters := sb.completeRoundLocked()
 				out := make([]battleOutboundPacket, 0, len(readyOut)+len(roundOut))
 				out = append(out, readyOut...)
 				out = append(out, roundOut...)
@@ -687,8 +619,31 @@ func (sb *SparBattle) SubmitPetCommand(s Session, sub *battleSubmittedCommand) {
 				sb.mu.Unlock()
 				flushBattleOutboundPackets(out)
 				flushPendingToggleSyncs(toggleSyncs)
+				for _, ff := range fledFighters {
+					sb.releaseSingleSparFighter(ff, "你在切磋中逃跑（判负），已主动撤离切磋，状态已恢复。")
+				}
 				return
 			}
+		} else if sub.cmd.Manual {
+			refundSubmittedBattleConsumable(actor.session, actor.pendingPetCmd, &readyOut)
+			actor.clearManualAuto()
+			actor.pendingPetCmd = sub
+			if sb.allLivingReadyLocked() {
+				roundOut, fledFighters := sb.completeRoundLocked()
+				out := make([]battleOutboundPacket, 0, len(readyOut)+len(roundOut))
+				out = append(out, readyOut...)
+				out = append(out, roundOut...)
+				toggleSyncs := sb.drainPendingToggleSyncsLocked()
+				sb.mu.Unlock()
+				flushBattleOutboundPackets(out)
+				flushPendingToggleSyncs(toggleSyncs)
+				for _, ff := range fledFighters {
+					sb.releaseSingleSparFighter(ff, "你在切磋中逃跑（判负），已主动撤离切磋，状态已恢复。")
+				}
+				return
+			}
+		} else {
+			refundSubmittedBattleConsumable(actor.session, sub, &readyOut)
 		}
 		sb.mu.Unlock()
 		flushBattleOutboundPackets(readyOut)
@@ -710,7 +665,7 @@ func (sb *SparBattle) SubmitPetCommand(s Session, sub *battleSubmittedCommand) {
 		return
 	}
 
-	roundOut := sb.completeRoundLocked()
+	roundOut, fledFighters := sb.completeRoundLocked()
 	out := make([]battleOutboundPacket, 0, len(readyOut)+len(roundOut))
 	out = append(out, readyOut...)
 	out = append(out, roundOut...)
@@ -718,6 +673,9 @@ func (sb *SparBattle) SubmitPetCommand(s Session, sub *battleSubmittedCommand) {
 	sb.mu.Unlock()
 	flushBattleOutboundPackets(out)
 	flushPendingToggleSyncs(toggleSyncs)
+	for _, ff := range fledFighters {
+		sb.releaseSingleSparFighter(ff, "你在切磋中逃跑（判负），已主动撤离切磋，状态已恢复。")
+	}
 }
 
 func (f *sparFighter) toCombatStats(isMagical bool) config.BattleStats {
@@ -1028,6 +986,12 @@ func (sb *SparBattle) buildSparRevivedPlayerCmdLocked(f *sparFighter) *battleSub
 		TargetPosition: targetPos,
 		Confirmed:      1,
 	}
+	if f.autoBattle && f.autoCmd != nil && f.autoCmd.Action == battleActionDefend {
+		cmd.Action = battleActionDefend
+		cmd.TargetID = f.unitID
+		cmd.TargetPosition = 1
+		return &battleSubmittedCommand{cmd: cmd, isAuto: true}
+	}
 	if f.autoBattle && f.autoCmd != nil && f.autoCmd.Action == battleActionSkill && f.autoCmd.SkillID > 0 {
 		if logic := config.GetSkillLogicByID(f.autoCmd.SkillID); logic != nil && !logic.ShouldFallbackToNormalAttack() && logic.Scope == config.SkillScopeEnemy {
 			cmd.Action = battleActionSkill
@@ -1067,16 +1031,37 @@ func (sb *SparBattle) buildSparRevivedPetAttackCmdLocked(f *sparFighter) *battle
 	} else {
 		return nil
 	}
+	cmd := BattleCommand{
+		Action:         battleActionNormal,
+		Side:           int8(sb.round),
+		ActorID:        f.pet.ID,
+		ActorPosition:  2,
+		TargetID:       targetID,
+		TargetPosition: targetPos,
+		Confirmed:      1,
+	}
+	if f.autoBattle && f.autoPetCmd != nil && f.autoPetCmd.Action == battleActionDefend {
+		cmd.Action = battleActionDefend
+		cmd.TargetID = f.pet.ID
+		cmd.TargetPosition = 2
+		return &battleSubmittedCommand{cmd: cmd, isAuto: true}
+	}
+	if f.autoBattle && f.autoPetCmd != nil && f.autoPetCmd.Action == battleActionSkill && f.autoPetCmd.SkillID > 0 {
+		if logic := config.GetPetSkillLogicByID(f.autoPetCmd.SkillID); logic != nil && config.PetOwnsSkill(f.pet.ModelID, logic.ClientID) {
+			cmd = *f.autoPetCmd
+			cmd.Side = int8(sb.round)
+			cmd.ActorID = f.pet.ID
+			cmd.ActorPosition = 2
+			cmd.Manual = false
+			cmd.Legacy = false
+			if logic.Scope == config.SkillScopeEnemy {
+				cmd.TargetID = targetID
+				cmd.TargetPosition = targetPos
+			}
+		}
+	}
 	return &battleSubmittedCommand{
-		cmd: BattleCommand{
-			Action:         battleActionNormal,
-			Side:           int8(sb.round),
-			ActorID:        f.pet.ID,
-			ActorPosition:  2,
-			TargetID:       targetID,
-			TargetPosition: targetPos,
-			Confirmed:      1,
-		},
+		cmd:    cmd,
 		isAuto: true,
 	}
 }

@@ -34,6 +34,8 @@ func (e *Env) DetachOnCloseLocked(s Session) CloseCleanup {
 			c.activeTeamBattle = st.Battle.team
 		}
 		if st.Battle.spar == nil && st.Battle.team == nil {
+			st.Battle.ackCtrl.stopLocked()
+			st.Battle.manualTurnCtrl.stopLocked()
 			c.SoloTowerHook = st.Battle.towerHook
 			st.Battle.active = false
 			c.soloSpectators = st.Battle.drainSpectators()

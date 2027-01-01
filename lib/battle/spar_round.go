@@ -8,10 +8,11 @@ import (
 	"tw_wind/lib/player"
 )
 
-func (sb *SparBattle) completeRoundLocked() []battleOutboundPacket {
+func (sb *SparBattle) completeRoundLocked() ([]battleOutboundPacket, []*sparFighter) {
 	sb.manualTurnCtrl.stopLocked()
 	sb.roundActionCount = 0
 	sb.roundSync.reset()
+	var roundFledFighters []*sparFighter
 	out := make([]battleOutboundPacket, 0, len(sb.fighters)*6)
 	for _, f := range sb.fighters {
 		if f == nil {
@@ -68,7 +69,7 @@ func (sb *SparBattle) completeRoundLocked() []battleOutboundPacket {
 				f.defending = true
 				fighterActed[f] = true
 				sb.roundActedUnits[f.unitID] = true
-				f.sp = clampInt16(int32(f.sp)+int32(defaultBattleDefendSPGain), 0, int32(f.maxSP))
+				spGain := applyBattleDefendSPGain(&f.sp, f.maxSP)
 				sb.queueActionWithEffectsLocked(
 					&out,
 					f.unitID,
@@ -77,7 +78,7 @@ func (sb *SparBattle) completeRoundLocked() []battleOutboundPacket {
 					0,
 					0,
 					"防御",
-					defendBattleEffect(f.unitID, defaultBattleDefendSPGain),
+					defendBattleEffect(f.unitID, spGain),
 				)
 				f.pendingCmd = nil
 			}
@@ -175,6 +176,7 @@ func (sb *SparBattle) completeRoundLocked() []battleOutboundPacket {
 
 	// 优先执行刚被复活且本回合尚未出手的同阵营单位（复用复活者速度位），其次按实时速度执行其余存活单位
 	acted := make([]bool, len(order))
+actionLoop:
 	for {
 		var (
 			actor      *sparFighter
@@ -347,7 +349,37 @@ func (sb *SparBattle) completeRoundLocked() []battleOutboundPacket {
 		}
 
 		deadF, deadP := snapshotDeadCamp(actor.camp)
-		sb.executeFighterActionLocked(&out, actor, target, targetPet, sub)
+		fledNow := sb.executeFighterActionLocked(&out, actor, target, targetPet, sub)
+		if fledNow {
+			remainingAlive := 0
+			for _, cf := range sb.fighters {
+				if cf == nil || cf == actor || cf.camp != actor.camp {
+					continue
+				}
+				if sb.canActFighter(cf) || sb.canActPet(cf) {
+					remainingAlive++
+				}
+			}
+			if remainingAlive == 0 {
+				sb.pendingEnd = true
+				sb.winnerCamp = oppositeSparCamp(actor.camp)
+				sb.fledUnitID = actor.unitID
+				sb.fledName = actor.name
+				break actionLoop
+			}
+			actor.fled = true
+			actor.restored = true
+			actor.clearManualAuto()
+			refundSubmittedBattleConsumable(actor.session, actor.pendingPetCmd, &out)
+			actor.pendingCmd = nil
+			actor.pendingPetCmd = nil
+			sb.emitAllActiveLocked(&out, newBattleUnitFledPacket(actor.unitID))
+			if actor.pet != nil {
+				sb.emitAllActiveLocked(&out, newBattleUnitFledPacket(actor.pet.ID))
+			}
+			roundFledFighters = append(roundFledFighters, actor)
+			continue
+		}
 		enqueueRevivedCamp(actor.camp, deadF, deadP)
 		if !sb.pendingEnd && sb.campAliveCountLocked(oppCamp) == 0 {
 			sb.pendingEnd = true
@@ -405,7 +437,7 @@ func (sb *SparBattle) completeRoundLocked() []battleOutboundPacket {
 	}
 	sb.scheduleAckTimeoutLocked(sb.round)
 	sb.emitAllActiveLocked(&out, newBattleRoundPlayPacket(sb.round))
-	return out
+	return out, roundFledFighters
 }
 
 func (sb *SparBattle) resolveEnemyTargetLocked(myCamp int16, desiredTargetID int32) (*sparFighter, *battlePetCombatant) {
@@ -426,11 +458,12 @@ func (sb *SparBattle) resolveEnemyTargetLocked(myCamp int16, desiredTargetID int
 	return nil, nil
 }
 
-func (sb *SparBattle) executeFighterActionLocked(out *[]battleOutboundPacket, actor, target *sparFighter, targetPet *battlePetCombatant, sub *battleSubmittedCommand) {
+func (sb *SparBattle) executeFighterActionLocked(out *[]battleOutboundPacket, actor, target *sparFighter, targetPet *battlePetCombatant, sub *battleSubmittedCommand) bool {
 	cmd := sub.cmd
 	switch cmd.Action {
 	case battleActionDefend:
-		actor.sp = clampInt16(int32(actor.sp)+int32(defaultBattleDefendSPGain), 0, int32(actor.maxSP))
+		actor.defending = true
+		spGain := applyBattleDefendSPGain(&actor.sp, actor.maxSP)
 		sb.queueActionWithEffectsLocked(
 			out,
 			actor.unitID,
@@ -439,10 +472,23 @@ func (sb *SparBattle) executeFighterActionLocked(out *[]battleOutboundPacket, ac
 			0,
 			0,
 			"防御",
-			defendBattleEffect(actor.unitID, defaultBattleDefendSPGain),
+			defendBattleEffect(actor.unitID, spGain),
 		)
 
 	case battleActionClientFlee, battleActionFlee:
+		if rollBattleFleeSuccess(actor.player) {
+			sb.queueActionWithEffectsLocked(
+				out,
+				actor.unitID,
+				battleActionClientFloat,
+				0,
+				0,
+				0,
+				"逃跑成功",
+				fleeSuccessBattleEffect(actor.unitID),
+			)
+			return true
+		}
 		if actor.session != nil {
 			*out = append(*out, battleOutboundPacket{
 				dst: actor.session,
@@ -460,18 +506,37 @@ func (sb *SparBattle) executeFighterActionLocked(out *[]battleOutboundPacket, ac
 			fleeFailedBattleEffect(actor.unitID),
 		)
 
+	case battleCmdSummonPet, battleCmdRecallPet:
+		if actor.session != nil {
+			*out = append(*out, battleOutboundPacket{
+				dst: actor.session,
+				pkt: newSystemNoticePacket("当前战斗暂不支持中途更换出战宠物。"),
+			})
+		}
+		sb.queueActionWithEffectsLocked(
+			out,
+			actor.unitID,
+			battleActionClientInstant,
+			0,
+			0,
+			0,
+			"召唤",
+			actionMarkerBattleEffect(actor.unitID),
+		)
+
 	case battleActionUseItem:
 		sb.applySparConsumableLocked(out, actor.camp, actor.unitID, actor.baseStats.EquipEffects.HealBonusRate(), actor, &actor.hp, actor.maxHP, &actor.mp, actor.maxMP, &actor.buffs, sub)
 
 	case battleActionSkill:
 		if sb.executeSparSkillLocked(out, actor, target, targetPet, sub) {
-			return
+			return false
 		}
 		sb.executeSparNormalAttackLocked(out, actor, target, targetPet)
 
 	default:
 		sb.executeSparNormalAttackLocked(out, actor, target, targetPet)
 	}
+	return false
 }
 
 func (sb *SparBattle) executeSparPetActionLocked(out *[]battleOutboundPacket, owner *sparFighter, sub *battleSubmittedCommand) {
@@ -492,6 +557,10 @@ func (sb *SparBattle) executeSparPetActionLocked(out *[]battleOutboundPacket, ow
 			"防御",
 			defendBattleEffect(pet.ID, 0),
 		)
+	case battleActionGuard:
+		if tgtID := sb.resolveSparGuardTargetLocked(owner.camp, pet.ID, sub.cmd.TargetID, owner.unitID); tgtID != 0 {
+			pet.guardTargetID = tgtID
+		}
 	case battleActionUseItem:
 		sb.applySparConsumableLocked(out, owner.camp, pet.ID, 0, nil, &pet.HP, pet.MaxHP, &pet.MP, pet.MaxMP, &pet.Buffs, sub)
 	case battleActionSkill:
@@ -590,7 +659,7 @@ func (sb *SparBattle) executeSparPetActionLocked(out *[]battleOutboundPacket, ow
 							effects = append(effects, textBattleEffect(tf.unitID, "闪避"))
 							continue
 						}
-						if spec, ok := tryRollParry(tf.player, tf.skills, tf.buffs, tf.hp); ok {
+						if spec, ok := tryRollSparParry(tf.player, tf.skills, tf.buffs, tf.hp); ok {
 							effects = append(effects, textBattleEffect(tf.unitID, "招架"))
 							if !seenParryFighter[tf.unitID] {
 								seenParryFighter[tf.unitID] = true
@@ -750,18 +819,26 @@ func (sb *SparBattle) executeSparPetActionLocked(out *[]battleOutboundPacket, ow
 			if hasReviveBattleEffect(effects) {
 				actType = battleActionClientInstant
 			}
+			origEffects := effects
+			attEff, tgtEff, sendEffects, extraUnlock := prepareSelfCastActionVisual(
+				actType, pet.ID, plan.AttackerEffect, plan.TargetEffect, effects, owner.unitID, true,
+			)
 			sb.queueActionWithEffectsLocked(
 				out,
 				pet.ID,
 				actType,
-				plan.AttackerEffect,
+				attEff,
 				actionTarget,
-				plan.TargetEffect,
+				tgtEff,
 				logic.Name,
-				effects...,
+				sendEffects...,
 			)
 			if actType == battleActionSkill {
-				if unlocks := collectSameOwnerUnlockEffects(pet.ID, owner.unitID, pet.ID, effects); len(unlocks) > 0 {
+				unlocks := collectSameOwnerUnlockEffects(pet.ID, owner.unitID, pet.ID, origEffects)
+				if extraUnlock > 0 {
+					unlocks = appendUniqueUnlockEffect(unlocks, extraUnlock)
+				}
+				if len(unlocks) > 0 {
 					sb.queueActionWithEffectsLocked(out, 0, battleActionClientFloat, 0, 0, 0, logic.Name, unlocks...)
 				}
 			}
@@ -844,7 +921,7 @@ func (sb *SparBattle) executeSparPetNormalAttackLocked(out *[]battleOutboundPack
 		parried := false
 		if hit.IsDodged {
 			effects = append(effects, textBattleEffect(target.unitID, "闪避"))
-		} else if spec, ok := tryRollParry(target.player, target.skills, target.buffs, target.hp); ok {
+		} else if spec, ok := tryRollSparParry(target.player, target.skills, target.buffs, target.hp); ok {
 			parried = true
 			parrySpec = spec
 			effects = append(effects, textBattleEffect(target.unitID, "招架"))
@@ -957,6 +1034,7 @@ func (sb *SparBattle) advanceNextRoundLocked() []battleOutboundPacket {
 				MaxHP:             effectiveBattleMaxHP(f.maxHP, f.buffs),
 				MP:                f.mp,
 				SP:                f.sp,
+				MaxSP:             f.maxSP,
 				Cooldowns:         f.cooldowns,
 				FabaoUsedCounts:   f.fabaoCastCounts,
 				OwnPet:            f.pet,
@@ -1116,6 +1194,7 @@ func (sb *SparBattle) HandleDisconnect(s Session) {
 	if dc.pet != nil {
 		appendSpectatorPacket(&out, sb.spectators, newBattleUnitFledPacket(dc.pet.ID))
 	}
+	var fledFighters []*sparFighter
 	if sb.awaitingAck && sb.allActiveAckedLocked() {
 		sb.stopAckTimerLocked()
 		if sb.pendingEnd {
@@ -1129,7 +1208,9 @@ func (sb *SparBattle) HandleDisconnect(s Session) {
 			out = append(out, sb.advanceNextRoundLocked()...)
 		}
 	} else if !sb.awaitingAck && !sb.pendingEnd && sb.allLivingReadyLocked() {
-		out = append(out, sb.completeRoundLocked()...)
+		var roundOut []battleOutboundPacket
+		roundOut, fledFighters = sb.completeRoundLocked()
+		out = append(out, roundOut...)
 	}
 	toggleSyncs := sb.drainPendingToggleSyncsLocked()
 	sb.mu.Unlock()
@@ -1141,6 +1222,9 @@ func (sb *SparBattle) HandleDisconnect(s Session) {
 	}
 	flushBattleOutboundPackets(out)
 	flushPendingToggleSyncs(toggleSyncs)
+	for _, ff := range fledFighters {
+		sb.releaseSingleSparFighter(ff, "你在切磋中逃跑（判负），已主动撤离切磋，状态已恢复。")
+	}
 }
 
 func (sb *SparBattle) finishWithOutcome(winnerCamp int16, fledUnitID int32, fledName, disconnectedName string) {
@@ -1234,7 +1318,7 @@ func (sb *SparBattle) finishWithOutcome(winnerCamp int16, fledUnitID int32, fled
 			f.session.SendFloatingNotice(msg)
 		} else if fledUnitID > 0 {
 			if f.unitID == fledUnitID {
-				msg := fmt.Sprintf("你已主动撤离与【%s】的切磋，状态已恢复。", oppName)
+				msg := fmt.Sprintf("你在与【%s】的切磋中主动撤离（逃跑判负），状态已恢复。", oppName)
 				f.session.SendSystemNotice(msg)
 				f.session.SendFloatingNotice(msg)
 			} else if f.camp == winnerCamp {
@@ -1242,11 +1326,11 @@ func (sb *SparBattle) finishWithOutcome(winnerCamp int16, fledUnitID int32, fled
 				if loserName == "" {
 					loserName = oppName
 				}
-				msg := fmt.Sprintf("【%s】在切磋中主动撤退，你获胜了！双方状态已恢复。", loserName)
+				msg := fmt.Sprintf("【%s】在切磋中主动撤退（逃跑判负），你获胜了！双方状态已恢复。", loserName)
 				f.session.SendSystemNotice(msg)
 				f.session.SendFloatingNotice(msg)
 			} else {
-				msg := fmt.Sprintf("己方【%s】已主动撤离与【%s】的切磋，状态已恢复。", fledName, oppName)
+				msg := fmt.Sprintf("己方【%s】在切磋中主动撤离（逃跑判负），本次切磋落败，状态已恢复。", fledName)
 				f.session.SendSystemNotice(msg)
 				f.session.SendFloatingNotice(msg)
 			}
@@ -1263,7 +1347,7 @@ func (sb *SparBattle) finishWithOutcome(winnerCamp int16, fledUnitID int32, fled
 		}
 	}
 
-	if disconnectedName == "" && fledUnitID == 0 && (winnerCamp == 1 || winnerCamp == 2) {
+	if disconnectedName == "" && (winnerCamp == 1 || winnerCamp == 2) {
 		winnerLead := camp1Leader
 		loserLead := camp2Leader
 		winnerCount := camp1Count
