@@ -893,6 +893,11 @@ func (s *GameSession) handleNPCDialog(pkt *protocol.Packet) {
 		s.mu.Unlock()
 		return
 	}
+	if npcID == ui.SkillSilverConfirmDialogID {
+		s.handleSkillSilverConfirmDialog()
+		s.mu.Unlock()
+		return
+	}
 
 	// 试炼开战确认需在无锁状态下进入战斗流程，避免组队开战跨会话加锁产生死锁
 	if def, found := npc.GetNPC(npcID); found && def.Category == npc.CategoryBattle {

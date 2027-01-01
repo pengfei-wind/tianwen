@@ -222,8 +222,9 @@ type ActiveBuff struct {
 	DisplayText    string
 	DisplayVisual  int32
 	SkillLevel     int32
-	Stacks         int // 当前叠加层数（默认 1）
-	MaxStacks      int // 最大叠加层数（0 或 1 表示不可叠加）
+	Stacks         int   // 当前叠加层数（默认 1）
+	MaxStacks      int   // 最大叠加层数（0 或 1 表示不可叠加）
+	DotDamageBonus int32 // 施法者毒系掌控附加的固定持续伤害
 	Effects        []config.BuffEffectStat
 }
 
@@ -708,6 +709,10 @@ type battleCombatantStats struct {
 	FireResist           int16
 	WaterResist          int16
 	EarthResist          int16
+	SealHit              int16
+	SealResist           int16
+	PoisonDamageBonus    int32
+	PoisonDamageReduce   int32
 	EquipEffects         battleEquipEffects
 }
 
@@ -766,6 +771,10 @@ func capturePlayerCombatantStats(p *player.Player, unitID int32) battleCombatant
 		FireResist:           p.TotalStats.FireResist,
 		WaterResist:          p.TotalStats.WaterResist,
 		EarthResist:          p.TotalStats.EarthResist,
+		SealHit:              p.TotalStats.SealHit,
+		SealResist:           p.TotalStats.SealResist,
+		PoisonDamageBonus:    p.TotalStats.PoisonDamageBonus,
+		PoisonDamageReduce:   p.TotalStats.PoisonDamageReduce,
 		EquipEffects:         player.CollectPlayerEquipEffects(p),
 	}
 }

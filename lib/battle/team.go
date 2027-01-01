@@ -1244,8 +1244,9 @@ func (tb *TeamBattle) tickStartOfRoundPeriodicBuffsLocked(out *[]battleOutboundP
 			MaxMP:        f.maxMP,
 			Buffs:        &f.buffs,
 			EquipEffects: f.baseStats.EquipEffects,
-			GodBlessUsed: &f.godBlessUsed,
-			Pet:          f.pet,
+			GodBlessUsed:       &f.godBlessUsed,
+			Pet:                f.pet,
+			PoisonDamageReduce: f.baseStats.PoisonDamageReduce,
 		})
 		startEffects = append(startEffects, effs...)
 		if diedNow {

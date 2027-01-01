@@ -98,6 +98,12 @@ var descriptionTable = map[string]string{
 
 // Description 返回技能详情页展示的招式说明文案
 func Description(name string, tab int, logic *config.SkillLogic, canToggle bool) string {
+	if spec, ok := LookupTongXiuSpec(name); ok {
+		if spec.CustomDesc != "" {
+			return spec.CustomDesc
+		}
+		return fmt.Sprintf("永久提升自身%s，每级提升%d点。", spec.EffectUnitLabel, spec.EffectPerLevel)
+	}
 	if desc, ok := descriptionTable[name]; ok {
 		return desc
 	}
@@ -191,6 +197,12 @@ func DescriptionAtLevel(name string, tab int, level int16, logic *config.SkillLo
 	if lvl < 1 {
 		lvl = 1
 	}
+	if spec, ok := LookupTongXiuSpec(name); ok {
+		if spec.CustomLevelDesc != nil {
+			return spec.CustomLevelDesc(lvl)
+		}
+		return fmt.Sprintf("%s提升%d点。", spec.EffectUnitLabel, spec.EffectPerLevel*lvl)
+	}
 	switch name {
 	case "离火攻心":
 		targets := 2
@@ -263,7 +275,8 @@ func DescriptionAtLevel(name string, tab int, level int16, logic *config.SkillLo
 // UpgradeRequirement 返回指定等级升级所需的角色等级、银两与修为
 func UpgradeRequirement(level int16) (reqLevel int, silverCost, cultCost int32) {
 	reqLevel = int(level)*3 + 1
-	silverCost = int32(level)*1200 + 800
-	cultCost = int32(level)*300 + 200
+	cost := NormalTongXiuCoinAndCultCost(int(level) + 1)
+	silverCost = int32(cost)
+	cultCost = int32(cost)
 	return reqLevel, silverCost, cultCost
 }

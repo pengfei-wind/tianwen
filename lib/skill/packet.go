@@ -32,7 +32,7 @@ func BuildDisplayRows(sectCode, tab, page int, activeToggle string, lookup func(
 	rows := make([]ui.SkillDisplayRow, len(catalogRows))
 	for i, cat := range catalogRows {
 		level := int16(1)
-		if tab == TabMenXiu {
+		if tab == TabMenXiu || tab == TabTongXiu || tab == TabLife {
 			level = 0
 		}
 		isToggled := false

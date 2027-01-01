@@ -322,7 +322,7 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 						for i := range b.enemies {
 							if b.enemies[i].ID == hit.TargetID && b.enemies[i].HP > 0 {
 								effects = append(effects, applyPostHitStunAndSilence(logic, b.enemies[i].ID, b.enemies[i].HP, &b.enemies[i].Buffs, b.roundActedUnits[b.enemies[i].ID])...)
-								effects = append(effects, applyPostHitPhysSeal(logic, skillLevel, b.enemies[i].ID, b.enemies[i].HP, b.enemies[i].CurseResist, &b.enemies[i].Buffs, b.roundActedUnits[b.enemies[i].ID])...)
+								effects = append(effects, applyPostHitPhysSealWithMastery(logic, skillLevel, b.enemies[i].ID, b.enemies[i].HP, p.TotalStats.SealHit, b.enemies[i].CurseResist, 0, &b.enemies[i].Buffs, b.roundActedUnits[b.enemies[i].ID])...)
 								break
 							}
 						}
@@ -344,7 +344,7 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 			}
 
 			if logic.Buff != nil {
-				if debuffEffs, handled := tryApplyPvEEnemySkillDebuffs(logic, skillName, skillLevel, plan.Hits, dodgedTargets, b.enemies); handled {
+				if debuffEffs, handled := tryApplyPvEEnemySkillDebuffs(logic, skillName, skillLevel, plan.Hits, dodgedTargets, b.enemies, p.TotalStats.SealHit, p.TotalStats.PoisonDamageBonus); handled {
 					effects = append(effects, debuffEffs...)
 				} else if isToggleBattleSkill(logic, skillName) {
 					ab := buildActiveBuffFromSkill(logic, skillName, skillLevel)

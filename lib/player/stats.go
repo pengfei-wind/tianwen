@@ -170,8 +170,10 @@ type CombatStats struct {
 	DamageReduce     int16 // 全系最终减伤，万分比
 	PhysDamageReduce int16 // 物理减伤，万分比
 	MagDamageReduce  int16 // 法术减伤，万分比
-	PhysFlatDamage   int32
-	MagFlatDamage    int32
+	PhysFlatDamage     int32
+	MagFlatDamage      int32
+	PoisonDamageBonus  int32 // 毒系掌控附加固定毒伤点数
+	PoisonDamageReduce int32 // 毒系掌控降低所受固定毒伤点数
 
 	HPRegen int32
 	MPRegen int32
@@ -242,6 +244,8 @@ func (s *CombatStats) Add(other CombatStats) {
 	s.MagDamageReduce += other.MagDamageReduce
 	s.PhysFlatDamage += other.PhysFlatDamage
 	s.MagFlatDamage += other.MagFlatDamage
+	s.PoisonDamageBonus += other.PoisonDamageBonus
+	s.PoisonDamageReduce += other.PoisonDamageReduce
 	s.HPRegen += other.HPRegen
 	s.MPRegen += other.MPRegen
 	s.LightningCrit += other.LightningCrit

@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"tw_wind/config"
+	"tw_wind/lib/skill"
 )
 
 const (
@@ -403,6 +404,37 @@ func FabaoQualityPower(q int8) int {
 	return clampEquipQualityPower(q)
 }
 
+// ComputeNormalCultivationPower 计算角色普通修炼总实力（含既有修炼字段及全部通修等级折算）
+func ComputeNormalCultivationPower(p *Player) int {
+	if p == nil {
+		return 0
+	}
+	total := 0
+	for _, lvl := range []int8{
+		p.Cultivations.AttackLevel,
+		p.Cultivations.DefenseLevel,
+		p.Cultivations.MagDefLevel,
+		p.Cultivations.SealResLevel,
+	} {
+		if lvl > 0 {
+			total += int(lvl)
+		}
+	}
+	if len(p.Skills.Skills) > 0 {
+		seen := make(map[string]bool)
+		for _, sk := range p.Skills.Skills {
+			if sk == nil || sk.Level <= 0 || seen[sk.Name] {
+				continue
+			}
+			if pts := skill.TongXiuPower(sk.Name, sk.Level); pts > 0 {
+				seen[sk.Name] = true
+				total += pts
+			}
+		}
+	}
+	return total
+}
+
 // ComputePlayerPowerBreakdown 计算角色基础实力、额外实力与总实力明细
 func ComputePlayerPowerBreakdown(p *Player) PlayerPowerBreakdown {
 	var pb PlayerPowerBreakdown
@@ -484,16 +516,7 @@ func ComputePlayerPowerBreakdown(p *Player) PlayerPowerBreakdown {
 		}
 	}
 
-	for _, lvl := range []int8{
-		p.Cultivations.AttackLevel,
-		p.Cultivations.DefenseLevel,
-		p.Cultivations.MagDefLevel,
-		p.Cultivations.SealResLevel,
-	} {
-		if lvl > 0 {
-			pb.CultivationPower += int(lvl)
-		}
-	}
+	pb.CultivationPower = ComputeNormalCultivationPower(p)
 
 	_, pb.WingLevelPower = WingLevelInfoAndPower(p, equippedWingItem)
 

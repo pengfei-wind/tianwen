@@ -164,6 +164,13 @@ func (s *GameSession) handleSkillPanelAction(pkt *protocol.Packet, resourceID, e
 	skill.HandlePanelAction(&skillSessionAdapter{s: s}, &s.skillUI, pkt, resourceID, extra)
 }
 
+func (s *GameSession) handleSkillSilverConfirmDialog() {
+	if s == nil || s.player == nil {
+		return
+	}
+	skill.HandleSilverConfirmDialog(&skillSessionAdapter{s: s}, &s.skillUI)
+}
+
 var (
 	_ skill.ShortcutBridge = (*skillSessionAdapter)(nil)
 	_ skill.SessionBridge  = (*skillSessionAdapter)(nil)
@@ -181,6 +188,10 @@ func (a *skillSessionAdapter) SendSystemNotice(msg string) {
 	a.s.SendSystemNotice(msg)
 }
 
+func (a *skillSessionAdapter) SendFloatingNotice(msg string) {
+	a.s.SendFloatingNotice(msg)
+}
+
 func (a *skillSessionAdapter) SendUIFormOpen(formID int32, fileName string, uiBytes []byte, popupMenus ...string) {
 	a.s.sendUIFormOpen(formID, fileName, uiBytes, popupMenus...)
 }
@@ -191,6 +202,10 @@ func (a *skillSessionAdapter) SendUIFormClose(formID int32) {
 
 func (a *skillSessionAdapter) SendOpenNativeForm(formID int32, mode int16, subCmd int16) {
 	a.s.sendOpenNativeFormPacket(formID, mode, subCmd)
+}
+
+func (a *skillSessionAdapter) SendConfirmDialog(dialogID int32, prompt string) {
+	a.s.sendConfirmDialogPacket(dialogID, prompt)
 }
 
 func (a *skillSessionAdapter) CloseMutuallyExclusivePanels() {
@@ -221,6 +236,34 @@ func (a *skillSessionAdapter) PlayerLevel() int {
 		return 0
 	}
 	return int(a.s.player.Level)
+}
+
+func (a *skillSessionAdapter) PlayerCultivation() int32 {
+	if a.s == nil || a.s.player == nil {
+		return 0
+	}
+	return a.s.player.Wealth.Cultivation
+}
+
+func (a *skillSessionAdapter) PlayerExp() int64 {
+	if a.s == nil || a.s.player == nil {
+		return 0
+	}
+	return a.s.player.Exp
+}
+
+func (a *skillSessionAdapter) PlayerReserveCoins() int64 {
+	if a.s == nil || a.s.player == nil {
+		return 0
+	}
+	return a.s.player.GetReserveCoins()
+}
+
+func (a *skillSessionAdapter) PlayerSilverCoins() int64 {
+	if a.s == nil || a.s.player == nil {
+		return 0
+	}
+	return a.s.player.GetSilver()
 }
 
 func (a *skillSessionAdapter) LookupSkillByClientID(clientID int32) (string, bool) {
@@ -404,6 +447,22 @@ func (a *skillSessionAdapter) UpgradeLearnedSkill(skillName string, addLevel, ma
 		a.s.syncSceneRealmBadge()
 	}
 	return target.Level, false
+}
+
+func (a *skillSessionAdapter) UpgradeTongXiuSkill(skillName string, addLevels int16, cultCost int32, expCost, coinCost int64, allowSilverFallback bool) (int16, int64, int64, error) {
+	spec, ok := skill.LookupTongXiuSpec(skillName)
+	if !ok {
+		return 0, 0, 0, nil
+	}
+	newLevel, usedReserve, usedSilver, err := a.s.player.LearnTongXiuSkill(spec, addLevels, cultCost, expCost, coinCost, allowSilverFallback)
+	if err != nil {
+		return newLevel, usedReserve, usedSilver, err
+	}
+	a.s.SyncVitals()
+	a.s.SyncExperience()
+	a.s.SyncWealth()
+	a.s.syncSceneRealmBadge()
+	return newLevel, usedReserve, usedSilver, nil
 }
 
 func (a *skillSessionAdapter) SyncBattleAutoSkill(clientID int32, enabled bool) {

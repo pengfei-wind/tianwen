@@ -19,7 +19,6 @@ const (
 	SkillListTable    int32 = 187005
 	SkillTabTongXiu   int32 = 187006
 	SkillTabLife      int32 = 187007
-	SkillTabFabao     int32 = 187017
 	SkillPageLabel    int32 = 187008
 	SkillTitleWidget  int32 = 187010
 	SkillColName      int32 = 187011
@@ -34,6 +33,8 @@ const (
 	SkillDetailBody       int32 = 187032
 	SkillDetailUpgrade    int32 = 187046
 	SkillDetailUpgradeMax int32 = 187047
+
+	SkillSilverConfirmDialogID int32 = 187901
 
 	SkillMenuResource int32 = 187000
 
@@ -55,7 +56,7 @@ const (
 	SkillFormWidth         int16 = FormWidth
 	SkillFormHeight        int16 = FormHeight
 	SkillThemedCmd         int16 = ThemedCmd
-	SkillWidgetCount       byte  = 13
+	SkillWidgetCount       byte  = 12
 	SkillDetailWidgetCount byte  = 7
 	SkillTableCols               = 4
 	SkillTableRowToken           = 20
@@ -123,8 +124,13 @@ type SkillDetailView struct {
 	ReqLevel             string
 	ReqLevelInsufficient bool
 	ReqSect              string
+	CoinLabel            string
 	ReqSilver            string
+	ReqCoinInsufficient  bool
 	ReqCult              string
+	ReqCultInsufficient  bool
+	ReqExp               string
+	ReqExpInsufficient   bool
 	ReqSkill             string
 	Description          string
 }
@@ -192,8 +198,6 @@ func skillListFocus(tab int) int8 {
 		return skillRel(SkillTabTongXiu)
 	case 3:
 		return skillRel(SkillTabLife)
-	case 4:
-		return skillRel(SkillTabFabao)
 	default:
 		return skillRel(SkillTabMenJi)
 	}
@@ -228,11 +232,10 @@ func BuildSkillListUI(rows []SkillDisplayRow, page, tab, pageCount int) []byte {
 	buf := new(bytes.Buffer)
 
 	WriteFormHeader(buf, SkillListFormBase, 1, SkillFormWidth, SkillFormHeight, focus, 12, 13, SkillThemedCmd, skillListWidgetCount(n))
-	WriteLabel(buf, SkillTabMenJi, NoNeighbor, skillRel(SkillPagePrev), NoNeighbor, skillRel(SkillTabMenXiu), 6, 32, 44, 26, FlagButton, "门技")
-	WriteLabel(buf, SkillTabMenXiu, NoNeighbor, skillRel(SkillPagePrev), skillRel(SkillTabMenJi), skillRel(SkillTabTongXiu), 52, 32, 44, 26, FlagButton, "门修")
-	WriteLabel(buf, SkillTabTongXiu, NoNeighbor, skillRel(SkillPageNext), skillRel(SkillTabMenXiu), skillRel(SkillTabLife), 98, 32, 44, 26, FlagButton, "通修")
-	WriteLabel(buf, SkillTabLife, NoNeighbor, skillRel(SkillPageNext), skillRel(SkillTabTongXiu), skillRel(SkillTabFabao), 144, 32, 44, 26, FlagButton, "生活")
-	WriteLabel(buf, SkillTabFabao, NoNeighbor, skillRel(SkillPageNext), skillRel(SkillTabLife), NoNeighbor, 190, 32, 44, 26, FlagButton, "法宝")
+	WriteLabel(buf, SkillTabMenJi, NoNeighbor, skillRel(SkillPagePrev), NoNeighbor, skillRel(SkillTabMenXiu), 6, 32, 54, 26, FlagButton, "门技")
+	WriteLabel(buf, SkillTabMenXiu, NoNeighbor, skillRel(SkillPagePrev), skillRel(SkillTabMenJi), skillRel(SkillTabTongXiu), 64, 32, 54, 26, FlagButton, "门修")
+	WriteLabel(buf, SkillTabTongXiu, NoNeighbor, skillRel(SkillPageNext), skillRel(SkillTabMenXiu), skillRel(SkillTabLife), 122, 32, 54, 26, FlagButton, "通修")
+	WriteLabel(buf, SkillTabLife, NoNeighbor, skillRel(SkillPageNext), skillRel(SkillTabTongXiu), NoNeighbor, 180, 32, 54, 26, FlagButton, "生活")
 	WriteLabel(buf, SkillPagePrev, skillRel(SkillTabMenJi), rowDown, NoNeighbor, skillRel(SkillPageNext), 16, 66, 80, 26, FlagButton, "*上一页")
 	WriteLabel(buf, SkillPageLabel, NoNeighbor, NoNeighbor, goldLeft, NoNeighbor, 104, 68, 32, 22, FlagVisible, fmt.Sprintf("%d/%d", page+1, pageCount))
 	WriteLabel(buf, SkillPageNext, skillRel(SkillTabLife), rowDown, skillRel(SkillPagePrev), NoNeighbor, 144, 66, 80, 26, FlagButton, "#下一页")
@@ -274,12 +277,31 @@ func BuildSkillDetailBodyText(view SkillDetailView) string {
 	if view.ReqLevelInsufficient {
 		reqLevelLine = "*0所需等级：*2" + view.ReqLevel
 	}
+	coinLabel := view.CoinLabel
+	if coinLabel == "" {
+		coinLabel = "消耗银两"
+	}
+	reqCoinLine := "*0" + coinLabel + "：" + view.ReqSilver
+	if view.ReqCoinInsufficient {
+		reqCoinLine = "*0" + coinLabel + "：*2" + view.ReqSilver
+	}
+	reqCultLine := "*0消耗修为：" + view.ReqCult
+	if view.ReqCultInsufficient {
+		reqCultLine = "*0消耗修为：*2" + view.ReqCult
+	}
 	lines = append(lines,
 		reqLevelLine,
 		"*0所需门派："+view.ReqSect,
-		"*0消耗银两："+view.ReqSilver,
-		"*0消耗修为："+view.ReqCult,
+		reqCoinLine,
+		reqCultLine,
 	)
+	if view.ReqExp != "" {
+		reqExpLine := "*0消耗经验：" + view.ReqExp
+		if view.ReqExpInsufficient {
+			reqExpLine = "*0消耗经验：*2" + view.ReqExp
+		}
+		lines = append(lines, reqExpLine)
+	}
 	if view.ReqSkill != "" {
 		lines = append(lines, "*0所需技能："+view.ReqSkill)
 	}

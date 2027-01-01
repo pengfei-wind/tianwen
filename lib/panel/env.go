@@ -394,14 +394,15 @@ type advancedPanelState struct {
 func (st *advancedPanelState) reset() { *st = advancedPanelState{} }
 
 type seePlayerPanelState struct {
-	pageOpen            bool
-	tab                 int
-	subView             int
-	targetID            int32
-	targetName          string
-	returnToPowerRank   bool
-	returnPowerRankTab  int
-	returnPowerRankPage int
+	pageOpen              bool
+	tab                   int
+	subView               int
+	targetID              int32
+	targetName            string
+	returnToPowerRank     bool
+	returnPowerRankTab    int
+	returnPowerRankFilter int
+	returnPowerRankPage   int
 }
 
 func (st *seePlayerPanelState) reset() { *st = seePlayerPanelState{} }
@@ -410,6 +411,7 @@ func (st *seePlayerPanelState) close() {
 	st.subView = ui.SeePlayerSubViewMain
 	st.returnToPowerRank = false
 	st.returnPowerRankTab = 0
+	st.returnPowerRankFilter = 0
 	st.returnPowerRankPage = 0
 }
 

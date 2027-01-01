@@ -505,7 +505,7 @@ func (tb *TeamBattle) ApplyGuardedMultiHitSkillLocked(
 		var stepMagicTargets []*teamFighter
 		if hit.IsDodged {
 			stepEffects = append(stepEffects, textBattleEffect(target.charID, "闪避"))
-		} else if spec, ok := tryRollParry(target.player, nil, target.buffs, target.hp); ok {
+		} else if spec, ok := tryRollSkillParry(logic, target.player, nil, target.buffs, target.hp); ok {
 			anyParried = true
 			parrySpec = spec
 			stepEffects = append(stepEffects, textBattleEffect(target.charID, "招架"))
@@ -704,7 +704,7 @@ func (tb *TeamBattle) applyEnemyGroupOrSingleSkillLocked(
 			continue
 		}
 		if ht != nil {
-			if spec, ok := tryRollParry(ht.player, nil, ht.buffs, ht.hp); ok {
+			if spec, ok := tryRollSkillParry(logic, ht.player, nil, ht.buffs, ht.hp); ok {
 				effects = append(effects, textBattleEffect(ht.charID, "招架"))
 				if !seenParryFighter[ht.charID] {
 					seenParryFighter[ht.charID] = true

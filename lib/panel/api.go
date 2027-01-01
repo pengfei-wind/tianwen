@@ -137,7 +137,12 @@ func (e *Env[S]) OpenPowerRankPanel(s S) bool {
 
 // OpenPowerRankPanelAt 按指定榜单类型与页码打开排行榜列表界面（Form 246）
 func (e *Env[S]) OpenPowerRankPanelAt(s S, kind, page int, forceRefresh bool) bool {
-	return e.openPowerRankListAt(s, kind, page, forceRefresh)
+	return e.openPowerRankListAt(s, kind, 0, page, forceRefresh)
+}
+
+// OpenPowerRankPanelAtWithFilter 按指定榜单类型、二级筛选条件与页码打开排行榜列表界面（Form 246）
+func (e *Env[S]) OpenPowerRankPanelAtWithFilter(s S, kind, filter, page int, forceRefresh bool) bool {
+	return e.openPowerRankListAt(s, kind, filter, page, forceRefresh)
 }
 
 // HandlePowerRankUIForm 处理实力排行榜窗体（Form 246）交互事件

@@ -16,7 +16,6 @@ const (
 	TabMenXiu  = 1 // 门派修真心法
 	TabTongXiu = 2 // 江湖通用修习
 	TabLife    = 3 // 生活辅助技艺
-	TabFabao   = 4 // 已佩戴法宝祭宝特技
 
 	MaxPages    = 32
 	RowsPerPage = 5
@@ -218,19 +217,57 @@ func SyncCatalogFromConfig() {
 }
 
 func registerUniversalCatalog() {
-	universalTongXiu := []CatalogEntry{
-		{Name: "强身术", MaxLevel: 120, IconID: IconID(5511616, 24)},
-		{Name: "冥想法", MaxLevel: 120, IconID: IconID(5511616, 5)},
-		{Name: "遁地术", MaxLevel: 1, IconID: IconID(5871616, 1)},
-	}
-	universalLife := []CatalogEntry{
+	baseLife := []CatalogEntry{
 		{Name: "炼药术", MaxLevel: 100, IconID: IconID(5511616, 17)},
 		{Name: "烹饪术", MaxLevel: 100, IconID: IconID(5511616, 19)},
 		{Name: "锻造术", MaxLevel: 100, IconID: IconID(5511616, 22)},
 	}
+
+	tongXiuPages := make(map[int][]TongXiuSpec)
+	var lifeMasteries []TongXiuSpec
+	for _, spec := range AllTongXiuSpecs() {
+		if spec.EffectiveTab() == TabLife {
+			lifeMasteries = append(lifeMasteries, spec)
+		} else {
+			tongXiuPages[spec.Page] = append(tongXiuPages[spec.Page], spec)
+		}
+	}
+	sort.SliceStable(lifeMasteries, func(i, j int) bool {
+		return lifeMasteries[i].Slot < lifeMasteries[j].Slot
+	})
+	lifeEntries := make([]CatalogEntry, 0, len(lifeMasteries)+len(baseLife))
+	for _, spec := range lifeMasteries {
+		lifeEntries = append(lifeEntries, CatalogEntry{
+			Name:     spec.Name,
+			MaxLevel: spec.MaxLevel,
+			IconID:   spec.IconID,
+		})
+	}
+	lifeEntries = append(lifeEntries, baseLife...)
+
+	pageNums := make([]int, 0, len(tongXiuPages))
+	for pg := range tongXiuPages {
+		pageNums = append(pageNums, pg)
+	}
+	sort.Ints(pageNums)
+
 	for sect := int(SectWushuang); sect <= int(SectTianxuan); sect++ {
-		setCatalogPage(sect, TabTongXiu, 0, universalTongXiu)
-		setCatalogPage(sect, TabLife, 0, universalLife)
+		for _, pg := range pageNums {
+			specs := tongXiuPages[pg]
+			sort.SliceStable(specs, func(i, j int) bool {
+				return specs[i].Slot < specs[j].Slot
+			})
+			entries := make([]CatalogEntry, 0, len(specs))
+			for _, spec := range specs {
+				entries = append(entries, CatalogEntry{
+					Name:     spec.Name,
+					MaxLevel: spec.MaxLevel,
+					IconID:   spec.IconID,
+				})
+			}
+			setCatalogPage(sect, TabTongXiu, pg, entries)
+		}
+		setCatalogPage(sect, TabLife, 0, lifeEntries)
 	}
 }
 
@@ -321,6 +358,10 @@ func IsToggleable(name string) bool {
 func IsUniversalSkillName(name string) bool {
 	if name == "" {
 		return false
+	}
+	switch name {
+	case "强身术", "冥想法", "遁地术":
+		return true
 	}
 	catalogMu.RLock()
 	defer catalogMu.RUnlock()

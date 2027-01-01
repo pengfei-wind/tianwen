@@ -254,8 +254,26 @@ func applyPostHitStunAndSilence(logic *config.SkillLogic, targetID int32, target
 	return effects
 }
 
+// resolveControlHitChance 计算考虑施法者诅咒掌控与目标坚韧掌控抵消后的最终控制命中率
+func resolveControlHitChance(baseChance float64, casterSealHit, targetCurseResist, targetSealResist int16) float64 {
+	resist := resolveCurseResist(targetCurseResist)
+	effective := baseChance + float64(int32(casterSealHit)-int32(targetSealResist)-int32(resist))/10000.0
+	if effective < 0.05 {
+		return 0.05
+	}
+	if effective > 0.95 {
+		return 0.95
+	}
+	return effective
+}
+
 // applyPostHitPhysSeal 在天雷斩等技能命中存活目标后按几率与诅咒抗性施加物理技能封印
 func applyPostHitPhysSeal(logic *config.SkillLogic, skillLevel int16, targetID int32, targetHP int32, targetCurseResist int16, targetBuffs *[]ActiveBuff, targetAlreadyActed bool) []BattleEffect {
+	return applyPostHitPhysSealWithMastery(logic, skillLevel, targetID, targetHP, 0, targetCurseResist, 0, targetBuffs, targetAlreadyActed)
+}
+
+// applyPostHitPhysSealWithMastery 在天雷斩等技能命中存活目标后结合诅咒掌控与坚韧掌控施加物理技能封印
+func applyPostHitPhysSealWithMastery(logic *config.SkillLogic, skillLevel int16, targetID int32, targetHP int32, casterSealHit, targetCurseResist, targetSealResist int16, targetBuffs *[]ActiveBuff, targetAlreadyActed bool) []BattleEffect {
 	if logic == nil || logic.PostHitPhysSealTurns <= 0 || targetHP <= 0 || targetBuffs == nil {
 		return nil
 	}
@@ -264,7 +282,7 @@ func applyPostHitPhysSeal(logic *config.SkillLogic, skillLevel int16, targetID i
 		lvl = 1
 	}
 	baseChance := logic.PostHitPhysSealBaseChance + logic.PostHitPhysSealChanceGrowth*float64(lvl-1)
-	if !rollSleepByCurseResist(baseChance, targetCurseResist) {
+	if !rollSleepByControlMastery(baseChance, casterSealHit, targetCurseResist, targetSealResist) {
 		return []BattleEffect{textBattleEffect(targetID, "抵抗")}
 	}
 	ab := ActiveBuff{
@@ -299,24 +317,26 @@ func resolveSleepBaseChance(logic *config.SkillLogic, skillLevel int16) float64 
 	return 0.60
 }
 
-func rollSleepByCurseResist(baseChance float64, targetCurseResist int16) bool {
+func rollSleepByControlMastery(baseChance float64, casterSealHit, targetCurseResist, targetSealResist int16) bool {
 	if baseChance <= 0 {
 		baseChance = 0.60
 	}
-	resist := resolveCurseResist(targetCurseResist)
-	effective := baseChance - float64(resist)/10000.0
-	if effective < 0.05 {
-		effective = 0.05
-	} else if effective > 0.95 {
-		effective = 0.95
-	}
-	return battleRandFloat() < effective
+	return battleRandFloat() < resolveControlHitChance(baseChance, casterSealHit, targetCurseResist, targetSealResist)
+}
+
+func rollSleepByCurseResist(baseChance float64, targetCurseResist int16) bool {
+	return rollSleepByControlMastery(baseChance, 0, targetCurseResist, 0)
 }
 
 // applySleepBuffToTarget 按昏睡率与诅咒抗性判定昏睡命中，返回状态或抵抗飘字效果
 func applySleepBuffToTarget(targetID int32, targetBuffs *[]ActiveBuff, curseResist int16, logic *config.SkillLogic, skillName string, skillLevel int16) BattleEffect {
+	return applySleepBuffToTargetWithMastery(targetID, targetBuffs, 0, curseResist, 0, logic, skillName, skillLevel)
+}
+
+// applySleepBuffToTargetWithMastery 按昏睡率、诅咒掌控与坚韧掌控抵消判定昏睡命中
+func applySleepBuffToTargetWithMastery(targetID int32, targetBuffs *[]ActiveBuff, casterSealHit, curseResist, targetSealResist int16, logic *config.SkillLogic, skillName string, skillLevel int16) BattleEffect {
 	baseChance := resolveSleepBaseChance(logic, skillLevel)
-	if rollSleepByCurseResist(baseChance, curseResist) {
+	if rollSleepByControlMastery(baseChance, casterSealHit, curseResist, targetSealResist) {
 		ab := buildActiveBuffFromSkill(logic, skillName, skillLevel)
 		ab.BuffType = config.BuffTypeSleep
 		ab.IsPermanent = false
@@ -384,24 +404,26 @@ func resolveCharmBaseChance(logic *config.SkillLogic, skillLevel int16) float64 
 	return 0.60
 }
 
-func rollCharmByCurseResist(baseChance float64, targetCurseResist int16) bool {
+func rollCharmByControlMastery(baseChance float64, casterSealHit, targetCurseResist, targetSealResist int16) bool {
 	if baseChance <= 0 {
 		baseChance = 0.60
 	}
-	resist := resolveCurseResist(targetCurseResist)
-	effective := baseChance - float64(resist)/10000.0
-	if effective < 0.05 {
-		effective = 0.05
-	} else if effective > 0.95 {
-		effective = 0.95
-	}
-	return battleRandFloat() < effective
+	return battleRandFloat() < resolveControlHitChance(baseChance, casterSealHit, targetCurseResist, targetSealResist)
+}
+
+func rollCharmByCurseResist(baseChance float64, targetCurseResist int16) bool {
+	return rollCharmByControlMastery(baseChance, 0, targetCurseResist, 0)
 }
 
 // applyCharmBuffToTarget 按魅惑率与诅咒抗性判定魅惑命中，返回状态或抵抗飘字效果
 func applyCharmBuffToTarget(targetID int32, targetBuffs *[]ActiveBuff, curseResist int16, logic *config.SkillLogic, skillName string, skillLevel int16) BattleEffect {
+	return applyCharmBuffToTargetWithMastery(targetID, targetBuffs, 0, curseResist, 0, logic, skillName, skillLevel)
+}
+
+// applyCharmBuffToTargetWithMastery 按魅惑率、诅咒掌控与坚韧掌控抵消判定魅惑命中
+func applyCharmBuffToTargetWithMastery(targetID int32, targetBuffs *[]ActiveBuff, casterSealHit, curseResist, targetSealResist int16, logic *config.SkillLogic, skillName string, skillLevel int16) BattleEffect {
 	baseChance := resolveCharmBaseChance(logic, skillLevel)
-	if rollCharmByCurseResist(baseChance, curseResist) {
+	if rollCharmByControlMastery(baseChance, casterSealHit, curseResist, targetSealResist) {
 		ab := buildActiveBuffFromSkill(logic, skillName, skillLevel)
 		ab.BuffType = config.BuffTypeCharm
 		ab.IsPermanent = false
@@ -436,19 +458,12 @@ func resolveFreezeBaseChance(logic *config.SkillLogic) float64 {
 	return 0.80
 }
 
-// rollFreezeByCurseResist 按基础冰冻率与诅咒抗性判定冰冻命中与持续回合数
-func rollFreezeByCurseResist(baseChance float64, targetCurseResist int16) (frozen bool, turns int) {
+// rollFreezeByControlMastery 按基础冰冻率、诅咒掌控与坚韧掌控抵消判定冰冻命中与持续回合数
+func rollFreezeByControlMastery(baseChance float64, casterSealHit, targetCurseResist, targetSealResist int16) (frozen bool, turns int) {
 	if baseChance <= 0 {
 		baseChance = 0.80
 	}
-	resist := resolveCurseResist(targetCurseResist)
-	effective := baseChance - float64(resist)/10000.0
-	if effective < 0.05 {
-		effective = 0.05
-	} else if effective > 0.95 {
-		effective = 0.95
-	}
-	if battleRandFloat() >= effective {
+	if battleRandFloat() >= resolveControlHitChance(baseChance, casterSealHit, targetCurseResist, targetSealResist) {
 		return false, 0
 	}
 
@@ -461,6 +476,11 @@ func rollFreezeByCurseResist(baseChance float64, targetCurseResist int16) (froze
 	default:
 		return true, 1
 	}
+}
+
+// rollFreezeByCurseResist 按基础冰冻率与诅咒抗性判定冰冻命中与持续回合数
+func rollFreezeByCurseResist(baseChance float64, targetCurseResist int16) (frozen bool, turns int) {
+	return rollFreezeByControlMastery(baseChance, 0, targetCurseResist, 0)
 }
 
 func resolveCounterParamsFromEffects(effects []config.BuffEffectStat, lvl int32, name string, customVisual int32) (rate, atkRate float64, flatBonus int32, skillName string, skillLevel int16, targetEffect int32) {
@@ -694,14 +714,35 @@ func tryRollParryWithMultiplier(p *player.Player, skills map[int32]*player.Learn
 	return parryCounterSpec{}, false
 }
 
-// tryRollParry 在单位存活且未受控时判定 PvE 招架免伤与法术还击
+// isParryableSkill 判断技能伤害类型是否为可被心剑回锋招架的物理伤害
+func isParryableSkill(logic *config.SkillLogic) bool {
+	return logic != nil && logic.Formula.EffectType == config.EffectTypePhysicalDamage
+}
+
+// tryRollParry 在单位存活且未受控时判定 PvE 物理攻击招架免伤与法术还击
 func tryRollParry(p *player.Player, skills map[int32]*player.LearnedSkill, buffs []ActiveBuff, hp int32) (parryCounterSpec, bool) {
 	return tryRollParryWithMultiplier(p, skills, buffs, hp, 1.0)
 }
 
-// tryRollSparParry 在玩家对战中按 50% 衰减倍率判定招架免伤与法术还击
+// tryRollSparParry 在玩家对战中按 50% 衰减倍率判定物理攻击招架免伤与法术还击
 func tryRollSparParry(p *player.Player, skills map[int32]*player.LearnedSkill, buffs []ActiveBuff, hp int32) (parryCounterSpec, bool) {
 	return tryRollParryWithMultiplier(p, skills, buffs, hp, pvpParryRateMultiplier)
+}
+
+// tryRollSkillParry 仅在技能造成物理伤害时判定 PvE 招架免伤与法术还击
+func tryRollSkillParry(logic *config.SkillLogic, p *player.Player, skills map[int32]*player.LearnedSkill, buffs []ActiveBuff, hp int32) (parryCounterSpec, bool) {
+	if !isParryableSkill(logic) {
+		return parryCounterSpec{}, false
+	}
+	return tryRollParry(p, skills, buffs, hp)
+}
+
+// tryRollSparSkillParry 仅在技能造成物理伤害时判定玩家对战招架免伤与法术还击
+func tryRollSparSkillParry(logic *config.SkillLogic, p *player.Player, skills map[int32]*player.LearnedSkill, buffs []ActiveBuff, hp int32) (parryCounterSpec, bool) {
+	if !isParryableSkill(logic) {
+		return parryCounterSpec{}, false
+	}
+	return tryRollSparParry(p, skills, buffs, hp)
 }
 
 func resolveCounterAttackVisuals(p *player.Player, customTargetEffect int32) (actionType, attackerEffect, targetEffect int32) {

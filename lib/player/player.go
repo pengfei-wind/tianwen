@@ -1219,6 +1219,12 @@ func (p *Player) ReincarnationDescription() string {
 	}
 }
 
+// 角色基础体力上限与基础活力上限
+const (
+	BaseMaxStamina        int16 = 100
+	BaseMaxVitalityEnergy int16 = 100
+)
+
 // RecalculateStats 重算角色总属性与战力徽章，并限制气血法力不超过上限
 func (p *Player) RecalculateStats() {
 	p.mu.Lock()
@@ -1229,6 +1235,24 @@ func (p *Player) RecalculateStats() {
 	}
 	p.TotalStats = p.computeTotalStatsLocked()
 	p.RealmBadge = StrengthBadgeFromBreakdown(ComputePlayerPowerBreakdown(p))
+
+	staminaBonus, vitalityBonus := ComputeTongXiuEnergyBonus(p.Skills.Skills)
+	newMaxStamina := BaseMaxStamina + staminaBonus
+	if p.Wealth.MaxStamina > 0 && newMaxStamina > p.Wealth.MaxStamina {
+		p.Wealth.Stamina += newMaxStamina - p.Wealth.MaxStamina
+	}
+	p.Wealth.MaxStamina = newMaxStamina
+	if p.Wealth.Stamina > p.Wealth.MaxStamina {
+		p.Wealth.Stamina = p.Wealth.MaxStamina
+	}
+	newMaxVitality := BaseMaxVitalityEnergy + vitalityBonus
+	if p.Wealth.MaxVitalityEnergy > 0 && newMaxVitality > p.Wealth.MaxVitalityEnergy {
+		p.Wealth.VitalityEnergy += newMaxVitality - p.Wealth.MaxVitalityEnergy
+	}
+	p.Wealth.MaxVitalityEnergy = newMaxVitality
+	if p.Wealth.VitalityEnergy > p.Wealth.MaxVitalityEnergy {
+		p.Wealth.VitalityEnergy = p.Wealth.MaxVitalityEnergy
+	}
 
 	if p.HP > p.TotalStats.MaxHP || p.HP == 0 {
 		p.HP = p.TotalStats.MaxHP
@@ -1247,6 +1271,257 @@ func (p *Player) GetTotalStats() CombatStats {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.computeTotalStatsLocked()
+}
+
+// ComputeTongXiuBonusStats 汇总角色已学通修技能提供的常驻面板与元素属性加成（按技能名去重）
+func ComputeTongXiuBonusStats(skills map[int32]*LearnedSkill) CombatStats {
+	var bonus CombatStats
+	if len(skills) == 0 {
+		return bonus
+	}
+	seen := make(map[string]bool)
+	for _, sk := range skills {
+		if sk == nil || sk.Level <= 0 || seen[sk.Name] {
+			continue
+		}
+		spec, ok := skill.LookupTongXiuSpec(sk.Name)
+		if !ok {
+			continue
+		}
+		seen[sk.Name] = true
+		lvl := int32(sk.Level)
+		bonus.PhysAtk += spec.PhysAtkPerLevel * lvl
+		bonus.MagAtk += spec.MagAtkPerLevel * lvl
+		bonus.PhysDef += spec.PhysDefPerLevel * lvl
+		bonus.MagDef += spec.MagDefPerLevel * lvl
+		bonus.MaxHP += spec.MaxHPPerLevel * lvl
+		bonus.MaxHPPercent += spec.MaxHPPercentPerLevel * lvl
+		bonus.MaxMP += spec.CalcMaxMPBonus(sk.Level)
+		bonus.LightningAtk += spec.LightningAtkPerLevel * lvl
+		bonus.WindResist += int16(int32(spec.WindResistPerLevel) * lvl)
+		bonus.LightningResist += int16(int32(spec.LightningResistPerLevel) * lvl)
+		bonus.WaterResist += int16(int32(spec.WaterResistPerLevel) * lvl)
+		bonus.FireResist += int16(int32(spec.FireResistPerLevel) * lvl)
+		bonus.EarthResist += int16(int32(spec.EarthResistPerLevel) * lvl)
+		bonus.SealHit += int16(int32(spec.SealHitPerLevel) * lvl)
+		bonus.SealResist += int16(int32(spec.SealResistPerLevel) * lvl)
+		bonus.PoisonDamageBonus += spec.PoisonDmgBonusPerLevel * lvl
+		bonus.PoisonDamageReduce += spec.PoisonDmgReducePerLevel * lvl
+	}
+	return bonus
+}
+
+// ComputeTongXiuEnergyBonus 汇总已学生活/通修技能提供的体力上限与活力上限加成（按技能名去重）
+func ComputeTongXiuEnergyBonus(skills map[int32]*LearnedSkill) (maxStaminaBonus, maxVitalityBonus int16) {
+	if len(skills) == 0 {
+		return 0, 0
+	}
+	seen := make(map[string]bool)
+	for _, sk := range skills {
+		if sk == nil || sk.Level <= 0 || seen[sk.Name] {
+			continue
+		}
+		spec, ok := skill.LookupTongXiuSpec(sk.Name)
+		if !ok {
+			continue
+		}
+		seen[sk.Name] = true
+		lvl := int32(sk.Level)
+		if spec.MaxStaminaPerLevel > 0 {
+			maxStaminaBonus += int16(int32(spec.MaxStaminaPerLevel) * lvl)
+		}
+		if spec.MaxVitalityPerLevel > 0 {
+			maxVitalityBonus += int16(int32(spec.MaxVitalityPerLevel) * lvl)
+		}
+	}
+	return maxStaminaBonus, maxVitalityBonus
+}
+
+func scalePositiveInt32(val int32, rate float64) int32 {
+	if val <= 0 || rate <= 0 {
+		return 0
+	}
+	return int32(math.Round(float64(val) * rate))
+}
+
+func scalePositiveInt16(val int16, rate float64) int16 {
+	if val <= 0 || rate <= 0 {
+		return 0
+	}
+	return int16(math.Round(float64(val) * rate))
+}
+
+func scalePositiveInt8(val int8, rate float64) int8 {
+	if val <= 0 || rate <= 0 {
+		return 0
+	}
+	return int8(math.Round(float64(val) * rate))
+}
+
+func scaleCombatStatsByRate(base CombatStats, rate float64) CombatStats {
+	if rate <= 0 {
+		return CombatStats{}
+	}
+	return CombatStats{
+		MaxHP:            scalePositiveInt32(base.MaxHP, rate),
+		MaxMP:            scalePositiveInt32(base.MaxMP, rate),
+		PhysAtk:          scalePositiveInt32(base.PhysAtk, rate),
+		MagAtk:           scalePositiveInt32(base.MagAtk, rate),
+		PhysDef:          scalePositiveInt32(base.PhysDef, rate),
+		MagDef:           scalePositiveInt32(base.MagDef, rate),
+		Speed:            scalePositiveInt16(base.Speed, rate),
+		Hit:              scalePositiveInt16(base.Hit, rate),
+		Dodge:            scalePositiveInt16(base.Dodge, rate),
+		PhysCrit:         scalePositiveInt16(base.PhysCrit, rate),
+		MagCrit:          scalePositiveInt16(base.MagCrit, rate),
+		CritDamage:       scalePositiveInt16(base.CritDamage, rate),
+		CritDamageResist: scalePositiveInt16(base.CritDamageResist, rate),
+		PhysCritResist:   scalePositiveInt16(base.PhysCritResist, rate),
+		MagCritResist:    scalePositiveInt16(base.MagCritResist, rate),
+		SealHit:          scalePositiveInt16(base.SealHit, rate),
+		SealResist:       scalePositiveInt16(base.SealResist, rate),
+		CurseResist:      scalePositiveInt16(base.CurseResist, rate),
+		HealPower:        scalePositiveInt16(base.HealPower, rate),
+		DamageBonus:      scalePositiveInt16(base.DamageBonus, rate),
+		PhysDamageBonus:  scalePositiveInt16(base.PhysDamageBonus, rate),
+		MagDamageBonus:   scalePositiveInt16(base.MagDamageBonus, rate),
+		DamageReduce:     scalePositiveInt16(base.DamageReduce, rate),
+		PhysDamageReduce: scalePositiveInt16(base.PhysDamageReduce, rate),
+		MagDamageReduce:  scalePositiveInt16(base.MagDamageReduce, rate),
+		PhysFlatDamage:   scalePositiveInt32(base.PhysFlatDamage, rate),
+		MagFlatDamage:    scalePositiveInt32(base.MagFlatDamage, rate),
+		LightningCrit:    scalePositiveInt8(base.LightningCrit, rate),
+		WindCrit:         scalePositiveInt8(base.WindCrit, rate),
+		FireCrit:         scalePositiveInt8(base.FireCrit, rate),
+		WaterCrit:        scalePositiveInt8(base.WaterCrit, rate),
+		EarthCrit:        scalePositiveInt8(base.EarthCrit, rate),
+		LightningAtk:     scalePositiveInt32(base.LightningAtk, rate),
+		WindAtk:          scalePositiveInt32(base.WindAtk, rate),
+		FireAtk:          scalePositiveInt32(base.FireAtk, rate),
+		WaterAtk:         scalePositiveInt32(base.WaterAtk, rate),
+		EarthAtk:         scalePositiveInt32(base.EarthAtk, rate),
+		LightningResist:  scalePositiveInt16(base.LightningResist, rate),
+		WindResist:       scalePositiveInt16(base.WindResist, rate),
+		FireResist:       scalePositiveInt16(base.FireResist, rate),
+		WaterResist:      scalePositiveInt16(base.WaterResist, rate),
+		EarthResist:      scalePositiveInt16(base.EarthResist, rate),
+		MaxHPPercent:     scalePositiveInt32(base.MaxHPPercent, rate),
+		MaxMPPercent:     scalePositiveInt16(base.MaxMPPercent, rate),
+		PhysPenetrate:    scalePositiveInt16(base.PhysPenetrate, rate),
+		MagPenetrate:     scalePositiveInt16(base.MagPenetrate, rate),
+		DefenseEnhance:   scalePositiveInt16(base.DefenseEnhance, rate),
+		MagDefEnhance:    scalePositiveInt16(base.MagDefEnhance, rate),
+	}
+}
+
+// ComputeTongXiuEquipmentBonus 按归元护体、灵力精通、人兵合一、金钟罡气对对应部位已穿戴装备按百分比增幅
+func ComputeTongXiuEquipmentBonus(equip *Inventory, skills map[int32]*LearnedSkill) CombatStats {
+	var total CombatStats
+	if equip == nil || len(skills) == 0 {
+		return total
+	}
+	seen := make(map[string]bool)
+	for _, sk := range skills {
+		if sk == nil || sk.Level <= 0 || seen[sk.Name] {
+			continue
+		}
+		spec, ok := skill.LookupTongXiuSpec(sk.Name)
+		if !ok || spec.EquipPercentPerLevel <= 0 || len(spec.EquipSlots) == 0 {
+			continue
+		}
+		seen[sk.Name] = true
+		lvl := sk.Level
+		if spec.MaxLevel > 0 && lvl > spec.MaxLevel {
+			lvl = spec.MaxLevel
+		}
+		rate := float64(int32(lvl)*int32(spec.EquipPercentPerLevel)) / 100.0
+		for _, slotID := range spec.EquipSlots {
+			item := equip.GetSlotItem(EquipSlot(slotID))
+			if item == nil {
+				continue
+			}
+			total.Add(scaleCombatStatsByRate(item.GetTotalStats(), rate))
+		}
+	}
+	return total
+}
+
+// LearnTongXiuSkill 原子校验并扣除修为、经验与货币（储备金优先），提升指定通修技能等级并重算属性
+func (p *Player) LearnTongXiuSkill(spec skill.TongXiuSpec, addLevels int16, cultCost int32, expCost, coinCost int64, allowSilverFallback bool) (newLevel int16, usedReserve, usedSilver int64, err error) {
+	if p == nil {
+		return 0, 0, 0, fmt.Errorf("角色尚未就绪")
+	}
+	if addLevels <= 0 {
+		return 0, 0, 0, fmt.Errorf("升级级数非法")
+	}
+
+	p.mu.Lock()
+	if p.Skills.Skills == nil {
+		p.Skills.Skills = make(map[int32]*LearnedSkill)
+	}
+	var target *LearnedSkill
+	for _, sk := range p.Skills.Skills {
+		if sk != nil && sk.Name == spec.Name {
+			target = sk
+			break
+		}
+	}
+	var curLevel int16
+	if target != nil {
+		curLevel = target.Level
+	}
+	if curLevel >= spec.MaxLevel {
+		p.mu.Unlock()
+		return curLevel, 0, 0, fmt.Errorf("【%s】已达到最高等级（%d级），无法继续升级", spec.Name, spec.MaxLevel)
+	}
+	effectiveCap := skill.TongXiuEffectiveCap(spec, int(p.Level))
+	if curLevel >= effectiveCap {
+		curPlayerLv := int(p.Level)
+		p.mu.Unlock()
+		if spec.MaxLevel > 0 && spec.MaxLevel <= 12 {
+			return curLevel, 0, 0, fmt.Errorf("角色等级不足，升级【%s】至 %d 级需要角色达到 %d 级（当前 %d 级）", spec.Name, curLevel+1, (int(curLevel)+1)*10, curPlayerLv)
+		}
+		return curLevel, 0, 0, fmt.Errorf("角色等级不足，【%s】当前最高可学习至 %d 级（不能超过角色等级）", spec.Name, effectiveCap)
+	}
+	if int(curLevel)+int(addLevels) > int(effectiveCap) {
+		addLevels = effectiveCap - curLevel
+	}
+	if p.Wealth.Cultivation < cultCost {
+		curCult := p.Wealth.Cultivation
+		p.mu.Unlock()
+		return curLevel, 0, 0, fmt.Errorf("修为不足，升级【%s】需要 %d 修为（当前 %d）", spec.Name, cultCost, curCult)
+	}
+	if p.Exp < expCost {
+		curExp := p.Exp
+		p.mu.Unlock()
+		return curLevel, 0, 0, fmt.Errorf("经验不足，升级【%s】需要 %d 经验（当前 %d）", spec.Name, expCost, curExp)
+	}
+	if coinCost > 0 {
+		var ok bool
+		usedReserve, usedSilver, _, ok = p.SpendCoinWithReserveFirst(coinCost, allowSilverFallback)
+		if !ok {
+			curReserve := p.Wealth.ReserveCoins
+			curSilver := p.Wealth.SilverCoins
+			p.mu.Unlock()
+			return curLevel, 0, 0, fmt.Errorf("储备金与银两合计不足，升级【%s】需要 %d（当前储备金 %d，银两 %d）", spec.Name, coinCost, curReserve, curSilver)
+		}
+	}
+	p.Wealth.Cultivation -= cultCost
+	p.Exp -= expCost
+	if target == nil {
+		target = &LearnedSkill{
+			SkillID: spec.SkillID,
+			Name:    spec.Name,
+			Level:   0,
+		}
+		p.Skills.Skills[spec.SkillID] = target
+	}
+	target.Level += addLevels
+	newLevel = target.Level
+	p.mu.Unlock()
+
+	p.RecalculateStats()
+	return newLevel, usedReserve, usedSilver, nil
 }
 
 func (p *Player) computeTotalStatsLocked() CombatStats {
@@ -1289,6 +1564,8 @@ func (p *Player) computeTotalStatsLocked() CombatStats {
 
 	total.Add(p.TitleBonus)
 	total.Add(p.Cultivations.GetBonusStats())
+	total.Add(ComputeTongXiuBonusStats(p.Skills.Skills))
+	total.Add(ComputeTongXiuEquipmentBonus(p.Equipment, p.Skills.Skills))
 
 	for _, sk := range p.Skills.Skills {
 		if sk != nil {
@@ -1350,7 +1627,7 @@ func (p *Player) FormatAttributeTabStrings() []string {
 	}
 
 	power := p.CalculateCombatPower()
-	tab0 := fmt.Sprintf("0*0等级：%d_战力：%d_称号：%s_生命：%d/%d_法力：%d/%d_怒气：%d/%d_转世：%s_升级经验：%d_实际经验：%d",
+	tab0 := fmt.Sprintf("0*9等级：*0%d_*9战力：*0%d_*9称号：*0%s_*9生命：*0%d/%d_*9法力：*0%d/%d_*9怒气：*0%d/%d_*9转世：*0%s_*9升级经验：*0%d_*9实际经验：*0%d",
 		p.Level,
 		power,
 		p.Title,
@@ -1363,13 +1640,13 @@ func (p *Player) FormatAttributeTabStrings() []string {
 	)
 
 	tab1Parts := []string{
-		fmt.Sprintf("1*0攻击：%d", stats.PhysAtk),
-		fmt.Sprintf("法攻：%d", stats.MagAtk),
-		fmt.Sprintf("防御：%d", stats.PhysDef),
-		fmt.Sprintf("法防：%d", stats.MagDef),
-		fmt.Sprintf("速度：%d", stats.Speed),
-		fmt.Sprintf("命中：%d", stats.Hit),
-		fmt.Sprintf("闪躲：%d", stats.Dodge),
+		fmt.Sprintf("1*9攻击：*0%d", stats.PhysAtk),
+		fmt.Sprintf("*9法攻：*0%d", stats.MagAtk),
+		fmt.Sprintf("*9防御：*0%d", stats.PhysDef),
+		fmt.Sprintf("*9法防：*0%d", stats.MagDef),
+		fmt.Sprintf("*9速度：*0%d", stats.Speed),
+		fmt.Sprintf("*9命中：*0%d", stats.Hit),
+		fmt.Sprintf("*9闪躲：*0%d", stats.Dodge),
 	}
 
 	critDmgBonusBP := int16(0)
@@ -1407,20 +1684,50 @@ func (p *Player) FormatAttributeTabStrings() []string {
 		if shownOptional >= 3 {
 			tab1Parts = append(tab1Parts, " ")
 		}
-		tab1Parts = append(tab1Parts, fmt.Sprintf("%s：%.1f%%", slot.label, float64(slot.valBP)/100.0))
+		tab1Parts = append(tab1Parts, fmt.Sprintf("*9%s：*0%.1f%%", slot.label, float64(slot.valBP)/100.0))
 		shownOptional++
 	}
 	tab1 := strings.Join(tab1Parts, "_")
 
-	tab2 := fmt.Sprintf("2*0雷暴几率：%d%%_风暴几率：%d%%_火暴几率：%d%%_水暴几率：%d%%_土暴几率：%d%%",
-		stats.LightningCrit,
-		stats.WindCrit,
-		stats.FireCrit,
-		stats.WaterCrit,
-		stats.EarthCrit,
-	)
+	elemSpecs := []struct {
+		name   string
+		atk    int32
+		resist int16
+		crit   int8
+	}{
+		{name: "雷", atk: stats.LightningAtk, resist: stats.LightningResist, crit: stats.LightningCrit},
+		{name: "风", atk: stats.WindAtk, resist: stats.WindResist, crit: stats.WindCrit},
+		{name: "火", atk: stats.FireAtk, resist: stats.FireResist, crit: stats.FireCrit},
+		{name: "水", atk: stats.WaterAtk, resist: stats.WaterResist, crit: stats.WaterCrit},
+		{name: "土", atk: stats.EarthAtk, resist: stats.EarthResist, crit: stats.EarthCrit},
+	}
+	tab2Parts := make([]string, 0, len(elemSpecs)*4+2)
+	for _, e := range elemSpecs {
+		if e.atk > 0 {
+			tab2Parts = append(tab2Parts, fmt.Sprintf("*9%s攻：*0+%d", e.name, e.atk))
+		}
+		if e.resist > 0 {
+			tab2Parts = append(tab2Parts, fmt.Sprintf("*9%s防：*0+%d", e.name, e.resist))
+		}
+		if critBP := int32(stats.MagCrit) + int32(e.crit)*100; critBP > 0 {
+			tab2Parts = append(tab2Parts, fmt.Sprintf("*9%s暴几率：*0%.1f%%", e.name, float64(critBP)/100.0))
+		}
+		if critResBP := int32(stats.MagCritResist); critResBP > 0 {
+			tab2Parts = append(tab2Parts, fmt.Sprintf("*9%s暴回避：*0%.1f%%", e.name, float64(critResBP)/100.0))
+		}
+	}
+	if stats.PoisonDamageBonus > 0 {
+		tab2Parts = append(tab2Parts, fmt.Sprintf("*9毒伤：*0+%d", stats.PoisonDamageBonus))
+	}
+	if stats.PoisonDamageReduce > 0 {
+		tab2Parts = append(tab2Parts, fmt.Sprintf("*9毒防：*0+%d", stats.PoisonDamageReduce))
+	}
+	tab2 := "2*0"
+	if len(tab2Parts) > 0 {
+		tab2 = "2" + strings.Join(tab2Parts, "_")
+	}
 
-	tab3 := fmt.Sprintf("3*0银两：%d_储备金：%d_充值积分：%d_仙晶：%d_修为：%d_体力：%d/%d_活力：%d/%d_门贡：%d_人气(功德)：%d_PK值：%d_配偶：%s_帮派：%s_家族：%s_曾用名：%s",
+	tab3 := fmt.Sprintf("3*9银两：*0%d_*9储备金：*0%d_*9充值积分：*0%d_*9仙晶：*0%d_*9修为：*0%d_*9体力：*0%d/%d_*9活力：*0%d/%d_*9门贡：*0%d_*9人气(功德)：*0%d_*9PK值：*0%d_*9配偶：*0%s_*9帮派：*0%s_*9家族：*0%s_*9曾用名：*0%s",
 		p.Wealth.SilverCoins,
 		p.Wealth.ReserveCoins,
 		p.Wealth.RechargePoints,

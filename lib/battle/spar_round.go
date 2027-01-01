@@ -659,7 +659,7 @@ func (sb *SparBattle) executeSparPetActionLocked(out *[]battleOutboundPacket, ow
 							effects = append(effects, textBattleEffect(tf.unitID, "闪避"))
 							continue
 						}
-						if spec, ok := tryRollSparParry(tf.player, tf.skills, tf.buffs, tf.hp); ok {
+						if spec, ok := tryRollSparSkillParry(logic, tf.player, tf.skills, tf.buffs, tf.hp); ok {
 							effects = append(effects, textBattleEffect(tf.unitID, "招架"))
 							if !seenParryFighter[tf.unitID] {
 								seenParryFighter[tf.unitID] = true

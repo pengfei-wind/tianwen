@@ -879,10 +879,11 @@ func (e *Env[S]) handleSeePlayerUIForm(s S, pkt *protocol.Packet, subCmd, resour
 		}
 		returnToRank := s.PanelState().SeePlayerUI.returnToPowerRank
 		retTab := s.PanelState().SeePlayerUI.returnPowerRankTab
+		retFilter := s.PanelState().SeePlayerUI.returnPowerRankFilter
 		retPage := s.PanelState().SeePlayerUI.returnPowerRankPage
 		e.closeSeePlayerPanel(s)
 		if returnToRank {
-			e.OpenPowerRankPanelAt(s, retTab, retPage, false)
+			e.OpenPowerRankPanelAtWithFilter(s, retTab, retFilter, retPage, false)
 		}
 		return
 	}
@@ -1826,12 +1827,7 @@ func (e *Env[S]) openAdvancedPowerDetail(s S, kind int8) {
 		title = "人物修炼总和"
 		cols = []int16{118, 94}
 		rowH = 18
-		normal := 0
-		for _, lv := range []int8{p.Cultivations.AttackLevel, p.Cultivations.DefenseLevel, p.Cultivations.MagDefLevel, p.Cultivations.SealResLevel} {
-			if lv > 0 {
-				normal += int(lv)
-			}
-		}
+		normal := player.ComputeNormalCultivationPower(p)
 		total = normal
 		rows = 3
 		cells = []string{

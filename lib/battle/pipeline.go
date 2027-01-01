@@ -229,8 +229,9 @@ type combatantRoundTickUnit struct {
 	FabaoEffect  *fabaoEffectState
 	EquipEffects battleEquipEffects
 	GodBlessUsed *bool
-	Pet          *battlePetCombatant
-	MinDotDamage int32
+	Pet                *battlePetCombatant
+	MinDotDamage       int32
+	PoisonDamageReduce int32
 }
 
 // tickCombatantUnitStartOfRound 结算单个友方或切磋参战角色及其宠物的回合初状态效果
@@ -238,15 +239,16 @@ func tickCombatantUnitStartOfRound(u combatantRoundTickUnit) (effects []BattleEf
 	if u.HP != nil && *u.HP > 0 && u.Buffs != nil && len(*u.Buffs) > 0 {
 		prevHP := *u.HP
 		effects = append(effects, tickBuffsStartOfRound(u.Buffs, buffTickOptions{
-			UnitID:          u.UnitID,
-			HP:              u.HP,
-			MaxHP:           u.MaxHP,
-			MP:              u.MP,
-			MaxMP:           u.MaxMP,
-			MinDotDamage:    u.MinDotDamage,
-			AllowTypedRegen: true,
-			EquipEffects:    u.EquipEffects,
-			GodBlessUsed:    u.GodBlessUsed,
+			UnitID:             u.UnitID,
+			HP:                 u.HP,
+			MaxHP:              u.MaxHP,
+			MP:                 u.MP,
+			MaxMP:              u.MaxMP,
+			MinDotDamage:       u.MinDotDamage,
+			PoisonDamageReduce: u.PoisonDamageReduce,
+			AllowTypedRegen:    true,
+			EquipEffects:       u.EquipEffects,
+			GodBlessUsed:       u.GodBlessUsed,
 		})...)
 		if prevHP > 0 && *u.HP <= 0 {
 			playerDiedNow = true
@@ -513,11 +515,15 @@ func executePvEMultiHitEnemySkill(
 			if len(landedTargets) > 0 && enemy.HP > 0 && logic.Buff != nil && logic.Buff.BuffType == config.BuffTypeDotDamage {
 				var dotBuff ActiveBuff
 				var hasDot bool
+				var poisonBonus int32
+				if casterPlayer != nil {
+					poisonBonus = casterPlayer.TotalStats.PoisonDamageBonus
+				}
 				if logic.Buff.DotUsesCasterMagicDamage {
 					casterSnap := capturePlayerCombatantStats(casterPlayer, casterID)
 					dotBuff, hasDot = buildCasterMagicDotBuff(casterSnap, *casterBuffs, buildEnemyConfigBattleStats(*enemy, true), nil, logic, skillLevel)
 				} else {
-					dotBuff, hasDot = buildSkillDotBuff(logic, int32(skillLevel))
+					dotBuff, hasDot = buildSkillDotBuffWithBonus(logic, int32(skillLevel), poisonBonus)
 				}
 				if hasDot {
 					steps[len(steps)-1] = append(steps[len(steps)-1], applyStackableDotBuffWithVisual(enemy.ID, &enemy.Buffs, dotBuff))
@@ -583,11 +589,15 @@ func executePvEMultiHitEnemySkill(
 			if len(landedTargets) > 0 && enemy.HP > 0 && logic.Buff != nil && logic.Buff.BuffType == config.BuffTypeDotDamage {
 				var dotBuff ActiveBuff
 				var hasDot bool
+				var poisonBonus int32
+				if casterPlayer != nil {
+					poisonBonus = casterPlayer.TotalStats.PoisonDamageBonus
+				}
 				if logic.Buff.DotUsesCasterMagicDamage {
 					casterSnap := capturePlayerCombatantStats(casterPlayer, casterID)
 					dotBuff, hasDot = buildCasterMagicDotBuff(casterSnap, *casterBuffs, buildEnemyConfigBattleStats(*enemy, true), nil, logic, skillLevel)
 				} else {
-					dotBuff, hasDot = buildSkillDotBuff(logic, int32(skillLevel))
+					dotBuff, hasDot = buildSkillDotBuffWithBonus(logic, int32(skillLevel), poisonBonus)
 				}
 				if hasDot {
 					stepEffects = append(stepEffects, applyStackableDotBuffWithVisual(enemy.ID, &enemy.Buffs, dotBuff))
@@ -642,6 +652,8 @@ func tryApplyPvEEnemySkillDebuffs(
 	hits []config.SkillHitResult,
 	dodgedTargets map[int32]bool,
 	enemies []BattleEnemyCombatant,
+	casterSealHit int16,
+	casterPoisonBonus int32,
 ) (effects []BattleEffect, handled bool) {
 	if logic == nil || logic.Buff == nil || logic.Scope != config.SkillScopeEnemy {
 		return nil, false
@@ -664,7 +676,7 @@ func tryApplyPvEEnemySkillDebuffs(
 				curseResist = ep.CurseResist
 				targetBuffs = &ep.Buffs
 			}
-			effects = append(effects, applyFreezeBuffToTarget(hit.TargetID, targetBuffs, curseResist, logic, skillName, skillLevel))
+			effects = append(effects, applyFreezeBuffToTargetWithMastery(hit.TargetID, targetBuffs, casterSealHit, curseResist, 0, logic, skillName, skillLevel))
 		}
 		return effects, true
 
@@ -676,12 +688,12 @@ func tryApplyPvEEnemySkillDebuffs(
 				curseResist = ep.CurseResist
 				targetBuffs = &ep.Buffs
 			}
-			effects = append(effects, applySleepBuffToTarget(hit.TargetID, targetBuffs, curseResist, logic, skillName, skillLevel))
+			effects = append(effects, applySleepBuffToTargetWithMastery(hit.TargetID, targetBuffs, casterSealHit, curseResist, 0, logic, skillName, skillLevel))
 		}
 		return effects, true
 
 	case config.BuffTypeDotDamage:
-		if dotBuff, ok := buildSkillDotBuff(logic, int32(skillLevel)); ok {
+		if dotBuff, ok := buildSkillDotBuffWithBonus(logic, int32(skillLevel), casterPoisonBonus); ok {
 			for _, hit := range hits {
 				if dodgedTargets[hit.TargetID] {
 					continue

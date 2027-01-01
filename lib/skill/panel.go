@@ -9,14 +9,32 @@ import (
 	"tw_wind/lib/ui"
 )
 
+// SilverConfirmState 等待确认使用银两补足储备金的通修学习状态
+type SilverConfirmState struct {
+	Active    bool
+	SkillName string
+	ToMax     bool
+	DetailRow int
+}
+
+// Clear 清空待确认的银两补足状态
+func (c *SilverConfirmState) Clear() {
+	c.Active = false
+	c.SkillName = ""
+	c.ToMax = false
+	c.DetailRow = 0
+}
+
 // PanelState 技能面板翻页、详情与开关技交互状态
 type PanelState struct {
-	PageOpen          bool
-	ListPage          int
-	ListTab           int
-	DetailOpen        bool
-	DetailRow         int
-	ActiveToggleSkill string
+	PageOpen             bool
+	ListPage             int
+	ListTab              int
+	DetailOpen           bool
+	DetailRow            int
+	DetailSkillName      string
+	ActiveToggleSkill    string
+	PendingSilverConfirm SilverConfirmState
 	// 记录最近一次带页码的原生翻页请求，避免旧客户端同帧补发 extra=0 导致一次点击翻两页
 	lastNativeFlipAt  time.Time
 	lastNativeFlipRes int32
@@ -29,6 +47,8 @@ func (st *PanelState) Reset() {
 	st.ListTab = 0
 	st.DetailOpen = false
 	st.DetailRow = 0
+	st.DetailSkillName = ""
+	st.PendingSilverConfirm.Clear()
 	st.lastNativeFlipAt = time.Time{}
 	st.lastNativeFlipRes = 0
 }
@@ -37,6 +57,8 @@ func (st *PanelState) Reset() {
 func (st *PanelState) Close() {
 	st.PageOpen = false
 	st.DetailOpen = false
+	st.DetailSkillName = ""
+	st.PendingSilverConfirm.Clear()
 	st.lastNativeFlipAt = time.Time{}
 	st.lastNativeFlipRes = 0
 }
@@ -54,14 +76,20 @@ type FabaoSkillEntry struct {
 type SessionBridge interface {
 	SendPacket(pkt *protocol.Packet) error
 	SendSystemNotice(msg string)
+	SendFloatingNotice(msg string)
 	SendUIFormOpen(formID int32, fileName string, uiBytes []byte, popupMenus ...string)
 	SendUIFormClose(formID int32)
 	SendOpenNativeForm(formID int32, mode int16, subCmd int16)
+	SendConfirmDialog(dialogID int32, prompt string)
 	CloseMutuallyExclusivePanels()
 	SavePlayer() error
 
 	NormalizedSectCode() int
 	PlayerLevel() int
+	PlayerCultivation() int32
+	PlayerExp() int64
+	PlayerReserveCoins() int64
+	PlayerSilverCoins() int64
 	HasActivePet() bool
 	ActivePetModelID() int32
 	EnsureCharacterSkills() bool
@@ -72,6 +100,7 @@ type SessionBridge interface {
 	UpdateToggleAutoCast(activeName string)
 	SetSkillAutoCast(clientID int32, enabled bool) (found bool, toggleable bool, skillName string)
 	UpgradeLearnedSkill(skillName string, addLevel, maxLevel int16, toMax bool) (newLevel int16, alreadyMax bool)
+	UpgradeTongXiuSkill(skillName string, addLevels int16, cultCost int32, expCost, coinCost int64, allowSilverFallback bool) (newLevel int16, usedReserve, usedSilver int64, err error)
 	SyncBattleAutoSkill(clientID int32, enabled bool)
 	SyncBattleToggleSkill(activeName string)
 	WorldShortcuts() []ShortcutSlot
@@ -131,42 +160,70 @@ func SendCharacterSkillList(s SessionBridge) {
 	SendPetSkillList(s)
 }
 
-func pageCountFor(s SessionBridge, tab int) int {
-	if tab == TabFabao {
-		n := len(s.CollectFabaoSkills())
-		if n <= 0 {
-			return 1
-		}
-		return (n + RowsPerPage - 1) / RowsPerPage
+func collectTabRows(s SessionBridge, tab int) []ui.SkillDisplayRow {
+	sect := s.NormalizedSectCode()
+	activeToggle := s.ResolveActiveToggleSkillName()
+	basePages := PageCount(sect, tab)
+	raw := make([]ui.SkillDisplayRow, 0, basePages*RowsPerPage+4)
+	for pg := 0; pg < basePages; pg++ {
+		raw = append(raw, BuildDisplayRows(sect, tab, pg, activeToggle, s.LookupDisplaySkill)...)
 	}
-	return PageCount(s.NormalizedSectCode(), tab)
+	if tab == TabMenJi {
+		for _, fb := range s.CollectFabaoSkills() {
+			raw = append(raw, ui.SkillDisplayRow{
+				Name:            fb.Name,
+				DisplayName:     fb.Name,
+				Level:           1,
+				MaxLevel:        1,
+				IconID:          fb.IconID,
+				CanBindShortcut: true,
+			})
+		}
+	}
+	// 稳定分区：已学技能（Level > 0）排在前面，未学技能排在后面
+	learned := make([]ui.SkillDisplayRow, 0, len(raw))
+	unlearned := make([]ui.SkillDisplayRow, 0, len(raw))
+	for _, r := range raw {
+		if r.Level > 0 {
+			learned = append(learned, r)
+		} else {
+			unlearned = append(unlearned, r)
+		}
+	}
+	return append(learned, unlearned...)
+}
+
+func findEquippedFabaoSkill(s SessionBridge, name string) (FabaoSkillEntry, bool) {
+	if s == nil || name == "" {
+		return FabaoSkillEntry{}, false
+	}
+	for _, fb := range s.CollectFabaoSkills() {
+		if fb.Name == name {
+			return fb, true
+		}
+	}
+	return FabaoSkillEntry{}, false
+}
+
+func pageCountFor(s SessionBridge, tab int) int {
+	n := len(collectTabRows(s, tab))
+	if n <= 0 {
+		return 1
+	}
+	return (n + RowsPerPage - 1) / RowsPerPage
 }
 
 func displayRows(s SessionBridge, st *PanelState) []ui.SkillDisplayRow {
-	if st.ListTab == TabFabao {
-		fabaoSkills := s.CollectFabaoSkills()
-		start := st.ListPage * RowsPerPage
-		if start >= len(fabaoSkills) {
-			return nil
-		}
-		end := start + RowsPerPage
-		if end > len(fabaoSkills) {
-			end = len(fabaoSkills)
-		}
-		rows := make([]ui.SkillDisplayRow, 0, end-start)
-		for _, fb := range fabaoSkills[start:end] {
-			rows = append(rows, ui.SkillDisplayRow{
-				Name:        fb.Name,
-				DisplayName: fb.Name,
-				Level:       1,
-				MaxLevel:    1,
-				IconID:      fb.IconID,
-			})
-		}
-		return rows
+	allRows := collectTabRows(s, st.ListTab)
+	start := st.ListPage * RowsPerPage
+	if start >= len(allRows) {
+		return nil
 	}
-	sect := s.NormalizedSectCode()
-	return BuildDisplayRows(sect, st.ListTab, st.ListPage, s.ResolveActiveToggleSkillName(), s.LookupDisplaySkill)
+	end := start + RowsPerPage
+	if end > len(allRows) {
+		end = len(allRows)
+	}
+	return allRows[start:end]
 }
 
 func sendListUI(s SessionBridge, st *PanelState) {
@@ -232,16 +289,33 @@ func openDetail(s SessionBridge, st *PanelState, row int) {
 	st.PageOpen = true
 	st.DetailOpen = true
 	st.DetailRow = row
+	st.PendingSilverConfirm.Clear()
 
 	curRow := rows[row]
+	st.DetailSkillName = curRow.Name
 	logic := config.GetSkillLogic(curRow.Name)
+	fbEntry, isFabaoSkill := findEquippedFabaoSkill(s, curRow.Name)
 	reqSect := SectName(int8(sect))
 	if st.ListTab == TabTongXiu || st.ListTab == TabLife {
 		reqSect = "通用"
-	} else if st.ListTab == TabFabao {
+	} else if isFabaoSkill {
 		reqSect = "法宝"
 	}
 	reqLevel, silverCost, cultCost := UpgradeRequirement(curRow.Level)
+	coinLabel := "消耗银两"
+	reqCoinText := fmt.Sprintf("%d", silverCost)
+	reqExpText := ""
+	var reqCoinInsufficient, reqCultInsufficient, reqExpInsufficient bool
+	if spec, ok := LookupTongXiuSpec(curRow.Name); ok {
+		var stepExp, stepReserve int64
+		reqLevel, cultCost, stepExp, stepReserve = TongXiuUpgradeStepCost(spec, curRow.Level)
+		coinLabel = "消耗储备金"
+		reqCoinText = fmt.Sprintf("%d", stepReserve)
+		reqExpText = fmt.Sprintf("%d", stepExp)
+		reqCoinInsufficient = s.PlayerReserveCoins()+s.PlayerSilverCoins() < stepReserve
+		reqCultInsufficient = s.PlayerCultivation() < cultCost
+		reqExpInsufficient = s.PlayerExp() < stepExp
+	}
 	curEffLvl := curRow.Level
 	if curEffLvl < 1 {
 		curEffLvl = 1
@@ -263,14 +337,9 @@ func openDetail(s SessionBridge, st *PanelState, row int) {
 	if curRow.Level > 0 && (curRow.MaxLevel <= 0 || curRow.Level < curRow.MaxLevel) {
 		reqSkill = fmt.Sprintf("%s%d级", curRow.ShownName(), curRow.Level)
 	}
-	if st.ListTab == TabFabao {
-		for _, fb := range s.CollectFabaoSkills() {
-			if fb.Name == curRow.Name && fb.Description != "" {
-				desc = fb.Description
-				curEffect = fb.Description
-				break
-			}
-		}
+	if isFabaoSkill && fbEntry.Description != "" {
+		desc = fbEntry.Description
+		curEffect = fbEntry.Description
 	}
 
 	view := ui.SkillDetailView{
@@ -283,8 +352,13 @@ func openDetail(s SessionBridge, st *PanelState, row int) {
 		ReqLevel:             fmt.Sprintf("%d", reqLevel),
 		ReqLevelInsufficient: s.PlayerLevel() < reqLevel,
 		ReqSect:              reqSect,
-		ReqSilver:            fmt.Sprintf("%d", silverCost),
+		CoinLabel:            coinLabel,
+		ReqSilver:            reqCoinText,
+		ReqCoinInsufficient:  reqCoinInsufficient,
 		ReqCult:              fmt.Sprintf("%d", cultCost),
+		ReqCultInsufficient:  reqCultInsufficient,
+		ReqExp:               reqExpText,
+		ReqExpInsufficient:   reqExpInsufficient,
 		ReqSkill:             reqSkill,
 		Description:          desc,
 	}
@@ -296,38 +370,227 @@ func openDetail(s SessionBridge, st *PanelState, row int) {
 	_ = s.SendPacket(ui.SkillDetailNamePacket(view.Name, view.Level > 0))
 }
 
+func openDetailByName(s SessionBridge, st *PanelState, skillName string) {
+	if skillName != "" {
+		allRows := collectTabRows(s, st.ListTab)
+		for idx, r := range allRows {
+			if r.Name == skillName || r.ShownName() == skillName {
+				st.ListPage = idx / RowsPerPage
+				st.DetailRow = idx % RowsPerPage
+				openDetail(s, st, st.DetailRow)
+				return
+			}
+		}
+	}
+	openDetail(s, st, st.DetailRow)
+}
+
+func findDetailRow(s SessionBridge, st *PanelState) (ui.SkillDisplayRow, bool) {
+	if st.DetailSkillName != "" {
+		allRows := collectTabRows(s, st.ListTab)
+		for idx, r := range allRows {
+			if r.Name == st.DetailSkillName {
+				st.ListPage = idx / RowsPerPage
+				st.DetailRow = idx % RowsPerPage
+				return r, true
+			}
+		}
+	}
+	rows := displayRows(s, st)
+	if st.DetailRow < 0 || st.DetailRow >= len(rows) {
+		return ui.SkillDisplayRow{}, false
+	}
+	return rows[st.DetailRow], true
+}
+
 // CloseDetail 关闭技能详情子窗体并返回技能列表页
 func CloseDetail(s SessionBridge, st *PanelState) {
 	if s == nil || st == nil {
 		return
 	}
 	st.DetailOpen = false
+	st.DetailSkillName = ""
+	st.PendingSilverConfirm.Clear()
 	rebuildPanel(s, st)
 }
 
 func handleDetailClick(s SessionBridge, st *PanelState, resourceID int32) {
-	rows := displayRows(s, st)
-	if st.DetailRow < 0 || st.DetailRow >= len(rows) {
+	row, ok := findDetailRow(s, st)
+	if !ok {
 		return
 	}
-	row := rows[st.DetailRow]
 
 	switch resourceID {
 	case ui.SkillDetailUpgrade:
-		if st.ListTab == TabFabao {
-			s.SendSystemNotice("祭宝特技随佩戴法宝自动激活，无需升级")
+		if _, isFabao := findEquippedFabaoSkill(s, row.Name); isFabao {
+			msg := "祭宝特技随佩戴法宝自动激活，无需升级"
+			_ = s.SendPacket(ui.SkillChromePacket(ui.SkillDetailChromeText()))
+			s.SendFloatingNotice(msg)
+			s.SendSystemNotice(msg)
+			return
+		}
+		if spec, ok := LookupTongXiuSpec(row.Name); ok {
+			upgradeTongXiuSkill(s, st, spec, row.Level, false, false)
 			return
 		}
 		upgradeSkill(s, row.Name, 1, row.MaxLevel, false)
-		openDetail(s, st, st.DetailRow)
+		openDetailByName(s, st, row.Name)
 	case ui.SkillDetailUpgradeMax:
-		if st.ListTab == TabFabao {
-			s.SendSystemNotice("祭宝特技随佩戴法宝自动激活，无需升级")
+		if _, isFabao := findEquippedFabaoSkill(s, row.Name); isFabao {
+			msg := "祭宝特技随佩戴法宝自动激活，无需升级"
+			_ = s.SendPacket(ui.SkillChromePacket(ui.SkillDetailChromeText()))
+			s.SendFloatingNotice(msg)
+			s.SendSystemNotice(msg)
+			return
+		}
+		if spec, ok := LookupTongXiuSpec(row.Name); ok {
+			upgradeTongXiuSkill(s, st, spec, row.Level, true, false)
 			return
 		}
 		upgradeSkill(s, row.Name, 0, row.MaxLevel, true)
-		openDetail(s, st, st.DetailRow)
+		openDetailByName(s, st, row.Name)
 	}
+}
+
+func formatTongXiuCoinSpend(usedReserve, usedSilver int64) string {
+	switch {
+	case usedReserve > 0 && usedSilver > 0:
+		return fmt.Sprintf("储备金 %d、银两 %d", usedReserve, usedSilver)
+	case usedReserve > 0:
+		return fmt.Sprintf("储备金 %d", usedReserve)
+	default:
+		return fmt.Sprintf("银两 %d", usedSilver)
+	}
+}
+
+func notifyTongXiuFailure(s SessionBridge, st *PanelState, skillName, msg string) {
+	openDetailByName(s, st, skillName)
+	s.SendFloatingNotice(msg)
+	s.SendSystemNotice(msg)
+}
+
+func upgradeTongXiuSkill(s SessionBridge, st *PanelState, spec TongXiuSpec, curLevel int16, toMax, allowSilverFallback bool) {
+	if s == nil || st == nil {
+		return
+	}
+	if curLevel < 0 {
+		curLevel = 0
+	}
+	if curLevel >= spec.MaxLevel {
+		notifyTongXiuFailure(s, st, spec.Name, fmt.Sprintf("【%s】已达到最高等级（%d级），无法继续升级", spec.Name, spec.MaxLevel))
+		return
+	}
+	playerLv := s.PlayerLevel()
+	effectiveCap := TongXiuEffectiveCap(spec, playerLv)
+	if curLevel >= effectiveCap {
+		if spec.MaxLevel > 0 && spec.MaxLevel <= 12 {
+			notifyTongXiuFailure(s, st, spec.Name, fmt.Sprintf("角色等级不足，升级【%s】至 %d 级需要角色达到 %d 级（当前 %d 级）", spec.Name, curLevel+1, (int(curLevel)+1)*10, playerLv))
+		} else {
+			notifyTongXiuFailure(s, st, spec.Name, fmt.Sprintf("角色等级不足，【%s】当前最高可学习至 %d 级（不能超过角色等级）", spec.Name, effectiveCap))
+		}
+		return
+	}
+
+	cult := s.PlayerCultivation()
+	exp := s.PlayerExp()
+	reserve := s.PlayerReserveCoins()
+	if reserve < 0 {
+		reserve = 0
+	}
+	silver := s.PlayerSilverCoins()
+	if silver < 0 {
+		silver = 0
+	}
+	totalCoins := reserve + silver
+
+	var addLevels int16
+	var cultCost int32
+	var expCost int64
+	var coinCost int64
+
+	if toMax {
+		addLevels, cultCost, expCost, coinCost = TongXiuMaxAffordableLevels(spec, curLevel, playerLv, cult, exp, totalCoins)
+		if addLevels <= 0 {
+			_, stepCult, stepExp, stepCoin := TongXiuUpgradeStepCost(spec, curLevel)
+			switch {
+			case cult < stepCult:
+				notifyTongXiuFailure(s, st, spec.Name, fmt.Sprintf("修为不足，升级【%s】需要 %d 修为（当前 %d）", spec.Name, stepCult, cult))
+			case exp < stepExp:
+				notifyTongXiuFailure(s, st, spec.Name, fmt.Sprintf("经验不足，升级【%s】需要 %d 经验（当前 %d）", spec.Name, stepExp, exp))
+			default:
+				notifyTongXiuFailure(s, st, spec.Name, fmt.Sprintf("储备金与银两合计不足，升级【%s】需要 %d（当前储备金 %d，银两 %d）", spec.Name, stepCoin, reserve, silver))
+			}
+			return
+		}
+	} else {
+		addLevels = 1
+		_, cultCost, expCost, coinCost = TongXiuUpgradeStepCost(spec, curLevel)
+		if cult < cultCost {
+			notifyTongXiuFailure(s, st, spec.Name, fmt.Sprintf("修为不足，升级【%s】需要 %d 修为（当前 %d）", spec.Name, cultCost, cult))
+			return
+		}
+		if exp < expCost {
+			notifyTongXiuFailure(s, st, spec.Name, fmt.Sprintf("经验不足，升级【%s】需要 %d 经验（当前 %d）", spec.Name, expCost, exp))
+			return
+		}
+		if totalCoins < coinCost {
+			notifyTongXiuFailure(s, st, spec.Name, fmt.Sprintf("储备金与银两合计不足，升级【%s】需要 %d（当前储备金 %d，银两 %d）", spec.Name, coinCost, reserve, silver))
+			return
+		}
+	}
+
+	if reserve < coinCost && !allowSilverFallback {
+		needSilver := coinCost - reserve
+		var prompt string
+		if reserve > 0 {
+			prompt = fmt.Sprintf("储备金不足（需 %d，当前 %d），是否使用储备金 %d 与银两 %d 补足差额升级【%s】？", coinCost, reserve, reserve, needSilver, spec.Name)
+		} else {
+			prompt = fmt.Sprintf("储备金不足（需 %d，当前 0），是否直接使用银两 %d 升级【%s】？", coinCost, needSilver, spec.Name)
+		}
+		st.PendingSilverConfirm = SilverConfirmState{
+			Active:    true,
+			SkillName: spec.Name,
+			ToMax:     toMax,
+			DetailRow: st.DetailRow,
+		}
+		_ = s.SendPacket(ui.SkillChromePacket(ui.SkillDetailChromeText()))
+		s.SendConfirmDialog(ui.SkillSilverConfirmDialogID, prompt)
+		s.SendSystemNotice(prompt)
+		return
+	}
+
+	st.PendingSilverConfirm.Clear()
+	newLevel, usedReserve, usedSilver, err := s.UpgradeTongXiuSkill(spec.Name, addLevels, cultCost, expCost, coinCost, allowSilverFallback)
+	if err != nil {
+		notifyTongXiuFailure(s, st, spec.Name, err.Error())
+		return
+	}
+	_ = s.SavePlayer()
+	SendCharacterSkillList(s)
+	msg := fmt.Sprintf("【%s】已提升至 %d 级，消耗修为 %d、经验 %d、%s。", spec.Name, newLevel, cultCost, expCost, formatTongXiuCoinSpend(usedReserve, usedSilver))
+	s.SendFloatingNotice(msg)
+	s.SendSystemNotice(msg)
+	openDetailByName(s, st, spec.Name)
+}
+
+// HandleSilverConfirmDialog 处理通修学习时储备金不足转银两补足的弹窗确认回调
+func HandleSilverConfirmDialog(s SessionBridge, st *PanelState) {
+	if s == nil || st == nil || !st.PendingSilverConfirm.Active {
+		return
+	}
+	pending := st.PendingSilverConfirm
+	st.PendingSilverConfirm.Clear()
+
+	spec, ok := LookupTongXiuSpec(pending.SkillName)
+	if !ok {
+		return
+	}
+	curLevel, _ := s.LookupDisplaySkill(spec.Name, spec.Name)
+	if st.DetailOpen {
+		st.DetailSkillName = spec.Name
+		st.DetailRow = pending.DetailRow
+	}
+	upgradeTongXiuSkill(s, st, spec, curLevel, pending.ToMax, true)
 }
 
 func setSkillSwitch(s SessionBridge, st *PanelState, skillName string, enable bool) {
@@ -389,8 +652,6 @@ func applyPageClick(s SessionBridge, st *PanelState, resourceID, extra int32) bo
 		nextTab, nextPage = TabTongXiu, 0
 	case ui.SkillTabLife:
 		nextTab, nextPage = TabLife, 0
-	case ui.SkillTabFabao:
-		nextTab, nextPage = TabFabao, 0
 	case ui.SkillPagePrev:
 		if extra > 0 && int(extra) != st.ListPage+1 {
 			return false
@@ -430,6 +691,8 @@ func applyPageClick(s SessionBridge, st *PanelState, resourceID, extra int32) bo
 		return false
 	}
 
+	st.PendingSilverConfirm.Clear()
+	st.DetailSkillName = ""
 	st.ListTab = nextTab
 	st.ListPage = nextPage
 	if isPageFlip {

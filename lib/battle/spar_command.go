@@ -1081,8 +1081,9 @@ func (sb *SparBattle) tickStartOfRoundPeriodicBuffsLocked(out *[]battleOutboundP
 			Buffs:        &f.buffs,
 			EquipEffects: f.baseStats.EquipEffects,
 			GodBlessUsed: &f.godBlessUsed,
-			Pet:          f.pet,
-			MinDotDamage: sparMinDotDamage,
+			Pet:                f.pet,
+			MinDotDamage:       sparMinDotDamage,
+			PoisonDamageReduce: f.baseStats.PoisonDamageReduce,
 		})
 		startEffects = append(startEffects, effs...)
 		if diedNow {

@@ -91,7 +91,7 @@ func (e *Env) executeEnemySkillInSoloBattle(s Session, enemy *BattleEnemyCombata
 			continue
 		}
 
-		if spec, ok := tryRollParry(p, nil, b.playerBuffs, p.HP); ok {
+		if spec, ok := tryRollSkillParry(logic, p, nil, b.playerBuffs, p.HP); ok {
 			playerParried = true
 			parrySpec = spec
 			effects = append(effects, textBattleEffect(b.playerUnitID, "招架"))
@@ -477,8 +477,9 @@ func (e *Env) tickSoloRoundStartBuffsLocked(s Session) {
 		MaxMP:        p.TotalStats.MaxMP,
 		Buffs:        &b.playerBuffs,
 		EquipEffects: player.CollectPlayerEquipEffects(p),
-		GodBlessUsed: &b.godBlessUsed,
-		Pet:          b.pet,
+		GodBlessUsed:       &b.godBlessUsed,
+		Pet:                b.pet,
+		PoisonDamageReduce: p.TotalStats.PoisonDamageReduce,
 	})
 	if diedNow {
 		b.markAutoRestoreOnDeath()

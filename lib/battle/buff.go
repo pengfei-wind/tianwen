@@ -641,6 +641,9 @@ func applyStackableDotBuffWithVisual(targetID int32, targetBuffs *[]ActiveBuff, 
 			if dotBuff.SkillLevel > bf.SkillLevel {
 				bf.SkillLevel = dotBuff.SkillLevel
 			}
+			if dotBuff.DotDamageBonus > bf.DotDamageBonus {
+				bf.DotDamageBonus = dotBuff.DotDamageBonus
+			}
 			return textBattleEffect(targetID, dotBuff.DisplayText)
 		}
 	}
@@ -649,6 +652,11 @@ func applyStackableDotBuffWithVisual(targetID int32, targetBuffs *[]ActiveBuff, 
 
 // buildSkillDotBuff 根据技能持续掉血配置构造中毒或风蚀等 DOT 状态
 func buildSkillDotBuff(logic *config.SkillLogic, skillLevel int32) (ActiveBuff, bool) {
+	return buildSkillDotBuffWithBonus(logic, skillLevel, 0)
+}
+
+// buildSkillDotBuffWithBonus 根据技能持续掉血配置及攻方毒系掌控附加值构造 DOT 状态
+func buildSkillDotBuffWithBonus(logic *config.SkillLogic, skillLevel int32, poisonDmgBonus int32) (ActiveBuff, bool) {
 	if logic == nil || logic.Buff == nil || logic.Buff.BuffType != config.BuffTypeDotDamage || logic.Buff.Duration <= 0 {
 		return ActiveBuff{}, false
 	}
@@ -673,6 +681,7 @@ func buildSkillDotBuff(logic *config.SkillLogic, skillLevel int32) (ActiveBuff, 
 		SkillLevel:     skillLevel,
 		Stacks:         1,
 		MaxStacks:      logic.Buff.MaxStacks,
+		DotDamageBonus: poisonDmgBonus,
 		Effects:        logic.Buff.Effects,
 	}, true
 }
@@ -730,13 +739,19 @@ func buildCasterMagicDotBuff(
 		SkillLevel:     int32(skillLevel),
 		Stacks:         1,
 		MaxStacks:      1,
+		DotDamageBonus: casterSnap.PoisonDamageBonus,
 	}, true
 }
 
 // applyFreezeBuffToTarget 按诅咒抗性判定冰冻命中，返回状态或抵抗飘字效果
 func applyFreezeBuffToTarget(targetID int32, targetBuffs *[]ActiveBuff, curseResist int16, logic *config.SkillLogic, skillName string, skillLevel int16) BattleEffect {
+	return applyFreezeBuffToTargetWithMastery(targetID, targetBuffs, 0, curseResist, 0, logic, skillName, skillLevel)
+}
+
+// applyFreezeBuffToTargetWithMastery 按冰冻率、诅咒掌控与坚韧掌控抵消判定冰冻命中
+func applyFreezeBuffToTargetWithMastery(targetID int32, targetBuffs *[]ActiveBuff, casterSealHit, curseResist, targetSealResist int16, logic *config.SkillLogic, skillName string, skillLevel int16) BattleEffect {
 	baseChance := resolveFreezeBaseChance(logic)
-	if frozen, turns := rollFreezeByCurseResist(baseChance, curseResist); frozen {
+	if frozen, turns := rollFreezeByControlMastery(baseChance, casterSealHit, curseResist, targetSealResist); frozen {
 		ab := resolveBuffFreezeEffect(logic, skillName, skillLevel, turns)
 		return applyTimedBuffWithVisual(targetID, targetBuffs, ab, ab.DisplayText)
 	}
@@ -744,16 +759,17 @@ func applyFreezeBuffToTarget(targetID int32, targetBuffs *[]ActiveBuff, curseRes
 }
 
 type buffTickOptions struct {
-	UnitID          int32
-	HP              *int32
-	MaxHP           int32
-	MP              *int32
-	MaxMP           int32
-	MinDotDamage    int32
-	AllowTypedRegen bool
-	SkipEffectRegen bool
-	EquipEffects    battleEquipEffects
-	GodBlessUsed    *bool
+	UnitID             int32
+	HP                 *int32
+	MaxHP              int32
+	MP                 *int32
+	MaxMP              int32
+	MinDotDamage       int32
+	PoisonDamageReduce int32
+	AllowTypedRegen    bool
+	SkipEffectRegen    bool
+	EquipEffects       battleEquipEffects
+	GodBlessUsed       *bool
 }
 
 func hasBuffEffectKey(effects []config.BuffEffectStat, key string) bool {
@@ -852,6 +868,12 @@ func tickBuffsStartOfRound(buffs *[]ActiveBuff, opts buffTickOptions) []BattleEf
 			}
 			if bf.Stacks > 1 && dmg > 0 {
 				dmg *= int32(bf.Stacks)
+			}
+			if dmg > 0 && (bf.DotDamageBonus > 0 || opts.PoisonDamageReduce > 0) {
+				dmg += bf.DotDamageBonus - opts.PoisonDamageReduce
+				if dmg < 1 {
+					dmg = 1
+				}
 			}
 			if dmg > 0 {
 				prevHP := *opts.HP
