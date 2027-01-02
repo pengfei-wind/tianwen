@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"tw_wind/config"
 	"tw_wind/lib/app"
+	"tw_wind/lib/player"
 	"tw_wind/lib/storage"
 	"unicode/utf8"
 )
@@ -195,6 +196,7 @@ func exportInventoryDTOs(inv *app.Inventory) []inventoryItemDTO {
 			dto.RequiredLevel = it.RequiredLevel
 			dto.Quality = it.Quality
 			dto.IsWing = it.IsWing()
+			dto.IsCostume = it.IsCostume()
 			dto.WingLayer = it.WingLayer
 			dto.IsIdentified = it.IsIdentified
 			if len(it.Qualifications) > 0 {
@@ -256,32 +258,44 @@ func buildCharacterExtendedDTO(p *app.Player) characterExtendedDTO {
 	if p.Fabao != nil && p.Fabao.DisplaySlot >= -1 && int(p.Fabao.DisplaySlot) < app.FabaoEquipSlotCount {
 		fabaoDisplay = p.Fabao.DisplaySlot
 	}
+	pb := player.ComputePlayerPowerBreakdown(p)
 	dto := characterExtendedDTO{
-		Exp:               p.Exp,
-		NextLevelExp:      p.NextLevelExp,
-		Title:             p.Title,
-		RealmBadge:        p.RealmBadge,
-		StorageSilver:     p.Wealth.StorageSilver,
-		TongBao:           p.Wealth.TongBao,
-		RechargePoints:    p.Wealth.RechargePoints,
-		Cultivation:       p.Wealth.Cultivation,
-		Aura:              p.Wealth.Aura,
-		PotentialPoints:   p.PotentialPoints,
-		MaxPotential:      app.MaxPotentialPointsForLevel(p.Level),
-		UnassignedPoints:  unassigned,
-		SpecUnlocked:      p.Build.SpecUnlocked,
-		Build2Unassigned:  p.Build.BuildTwo.UnassignedPoints,
-		CultAttackLevel:   p.Cultivations.AttackLevel,
-		CultDefenseLevel:  p.Cultivations.DefenseLevel,
-		CultMagDefLevel:   p.Cultivations.MagDefLevel,
-		CultSealResLevel:  p.Cultivations.SealResLevel,
-		Stamina:           p.Wealth.Stamina,
-		VitalityEnergy:    p.Wealth.VitalityEnergy,
-		SectContribution:  p.Wealth.SectContribution,
-		GuildContribution: p.Wealth.GuildContribution,
-		Popularity:        p.Wealth.Popularity,
-		ChivalryPoints:    p.Wealth.ChivalryPoints,
-		ArenaPoints:       p.Wealth.ArenaPoints,
+		Exp:                    p.Exp,
+		NextLevelExp:           p.NextLevelExp,
+		Title:                  p.Title,
+		RealmBadge:             p.RealmBadge,
+		StorageSilver:          p.Wealth.StorageSilver,
+		TongBao:                p.Wealth.TongBao,
+		RechargePoints:         p.Wealth.RechargePoints,
+		Cultivation:            p.Wealth.Cultivation,
+		Aura:                   p.Wealth.Aura,
+		PotentialPoints:        p.PotentialPoints,
+		MaxPotential:           app.MaxPotentialPointsForLevel(p.Level),
+		UnassignedPoints:       unassigned,
+		SpecUnlocked:           p.Build.SpecUnlocked,
+		Build2Unassigned:       p.Build.BuildTwo.UnassignedPoints,
+		CultAttackLevel:        p.Cultivations.AttackLevel,
+		CultDefenseLevel:       p.Cultivations.DefenseLevel,
+		CultMagDefLevel:        p.Cultivations.MagDefLevel,
+		CultSealResLevel:       p.Cultivations.SealResLevel,
+		PetCultAttackLevel:     p.PetCultivations.AttackLevel,
+		PetCultDefenseLevel:    p.PetCultivations.DefenseLevel,
+		PetCultMagDefLevel:     p.PetCultivations.MagDefLevel,
+		PetCultSealResLevel:    p.PetCultivations.SealResLevel,
+		NormalCultivationPower: player.ComputeNormalCultivationPower(p),
+		PowerGrandTotal:        pb.GrandTotal,
+		Stamina:                p.Wealth.Stamina,
+		MaxStamina:             p.Wealth.MaxStamina,
+		VitalityEnergy:         p.Wealth.VitalityEnergy,
+		MaxVitalityEnergy:      p.Wealth.MaxVitalityEnergy,
+		SectContribution:       p.Wealth.SectContribution,
+		GuildContribution:      p.Wealth.GuildContribution,
+		GuildName:              p.Social.GuildName,
+		Popularity:             p.Wealth.Popularity,
+		ChivalryPoints:         p.Wealth.ChivalryPoints,
+		ArenaPoints:            p.Wealth.ArenaPoints,
+		TongXiuSkills:          exportCharacterTongXiuSkills(p),
+		SectSkills:             exportCharacterSectSkills(p),
 		BagItems:          exportInventoryDTOs(p.Bag),
 		MaterialItems:     exportInventoryDTOs(p.MaterialBag),
 		EquipItems:        exportInventoryDTOs(p.Equipment),
@@ -374,10 +388,22 @@ type updateCharacterRequest struct {
 	Aura             *int64           `json:"aura"`
 	PotentialPoints  *int64           `json:"potential_points"`
 	UnassignedPoints *int64           `json:"unassigned_points"`
-	CultAttackLevel  *int64           `json:"cult_attack_level"`
-	CultDefenseLevel *int64           `json:"cult_defense_level"`
-	CultMagDefLevel  *int64           `json:"cult_mag_def_level"`
-	CultSealResLevel *int64           `json:"cult_seal_res_level"`
+	CultAttackLevel     *int64  `json:"cult_attack_level"`
+	CultDefenseLevel    *int64  `json:"cult_defense_level"`
+	CultMagDefLevel     *int64  `json:"cult_mag_def_level"`
+	CultSealResLevel    *int64  `json:"cult_seal_res_level"`
+	PetCultAttackLevel  *int64  `json:"pet_cult_attack_level"`
+	PetCultDefenseLevel *int64  `json:"pet_cult_defense_level"`
+	PetCultMagDefLevel  *int64  `json:"pet_cult_mag_def_level"`
+	PetCultSealResLevel *int64  `json:"pet_cult_seal_res_level"`
+	Stamina             *int64  `json:"stamina"`
+	VitalityEnergy      *int64  `json:"vitality_energy"`
+	SectContribution    *int64  `json:"sect_contribution"`
+	GuildContribution   *int64  `json:"guild_contribution"`
+	GuildName           *string `json:"guild_name"`
+	Popularity          *int64  `json:"popularity"`
+	ChivalryPoints      *int64  `json:"chivalry_points"`
+	ArenaPoints         *int64  `json:"arena_points"`
 }
 
 func adjustSpecPointsByDelta(sp *app.StatPoints, delta int16) {
@@ -541,10 +567,38 @@ func validateUpdateCharacterRequest(req *updateCharacterRequest) (*int8, error) 
 		{"防御修炼", req.CultDefenseLevel},
 		{"法防修炼", req.CultMagDefLevel},
 		{"抗封修炼", req.CultSealResLevel},
+		{"宠物攻击修炼", req.PetCultAttackLevel},
+		{"宠物防御修炼", req.PetCultDefenseLevel},
+		{"宠物法防修炼", req.PetCultMagDefLevel},
+		{"宠物抗封修炼", req.PetCultSealResLevel},
 	} {
 		if pair.val != nil && (*pair.val < 0 || *pair.val > maxCultivationLevel) {
 			return nil, fmt.Errorf("%s等级必须在 0 至 %d 之间", pair.label, maxCultivationLevel)
 		}
+	}
+	if req.Stamina != nil && (*req.Stamina < 0 || *req.Stamina > math.MaxInt16) {
+		return nil, errors.New("体力必须在 0 至 32767 之间")
+	}
+	if req.VitalityEnergy != nil && (*req.VitalityEnergy < 0 || *req.VitalityEnergy > math.MaxInt16) {
+		return nil, errors.New("活力必须在 0 至 32767 之间")
+	}
+	if req.SectContribution != nil && (*req.SectContribution < 0 || *req.SectContribution > math.MaxInt32) {
+		return nil, errors.New("门贡必须在 0 至 2147483647 之间")
+	}
+	if req.GuildContribution != nil && (*req.GuildContribution < 0 || *req.GuildContribution > math.MaxInt32) {
+		return nil, errors.New("帮贡必须在 0 至 2147483647 之间")
+	}
+	if req.Popularity != nil && (*req.Popularity < 0 || *req.Popularity > math.MaxInt32) {
+		return nil, errors.New("人气必须在 0 至 2147483647 之间")
+	}
+	if req.ChivalryPoints != nil && (*req.ChivalryPoints < 0 || *req.ChivalryPoints > math.MaxInt32) {
+		return nil, errors.New("侠义值必须在 0 至 2147483647 之间")
+	}
+	if req.ArenaPoints != nil && (*req.ArenaPoints < 0 || *req.ArenaPoints > math.MaxInt32) {
+		return nil, errors.New("擂台积分必须在 0 至 2147483647 之间")
+	}
+	if req.GuildName != nil && utf8.RuneCountInString(strings.TrimSpace(*req.GuildName)) > 24 {
+		return nil, errors.New("帮派名称不能超过 24 个字符")
 	}
 
 	var parsedBadge *int8
@@ -709,6 +763,54 @@ func (s *Server) handleUpdateCharacter(w http.ResponseWriter, r *http.Request) {
 		p.Cultivations.SealResLevel = int8(*req.CultSealResLevel)
 		changedFields = append(changedFields, "cult_seal_res_level")
 	}
+	if req.PetCultAttackLevel != nil {
+		p.PetCultivations.AttackLevel = int8(*req.PetCultAttackLevel)
+		changedFields = append(changedFields, "pet_cult_attack_level")
+	}
+	if req.PetCultDefenseLevel != nil {
+		p.PetCultivations.DefenseLevel = int8(*req.PetCultDefenseLevel)
+		changedFields = append(changedFields, "pet_cult_defense_level")
+	}
+	if req.PetCultMagDefLevel != nil {
+		p.PetCultivations.MagDefLevel = int8(*req.PetCultMagDefLevel)
+		changedFields = append(changedFields, "pet_cult_mag_def_level")
+	}
+	if req.PetCultSealResLevel != nil {
+		p.PetCultivations.SealResLevel = int8(*req.PetCultSealResLevel)
+		changedFields = append(changedFields, "pet_cult_seal_res_level")
+	}
+	if req.Stamina != nil {
+		p.Wealth.Stamina = int16(*req.Stamina)
+		changedFields = append(changedFields, "stamina")
+	}
+	if req.VitalityEnergy != nil {
+		p.Wealth.VitalityEnergy = int16(*req.VitalityEnergy)
+		changedFields = append(changedFields, "vitality_energy")
+	}
+	if req.SectContribution != nil {
+		p.Wealth.SectContribution = int32(*req.SectContribution)
+		changedFields = append(changedFields, "sect_contribution")
+	}
+	if req.GuildContribution != nil {
+		p.Wealth.GuildContribution = int32(*req.GuildContribution)
+		changedFields = append(changedFields, "guild_contribution")
+	}
+	if req.GuildName != nil {
+		p.Social.GuildName = strings.TrimSpace(*req.GuildName)
+		changedFields = append(changedFields, "guild_name")
+	}
+	if req.Popularity != nil {
+		p.Wealth.Popularity = int32(*req.Popularity)
+		changedFields = append(changedFields, "popularity")
+	}
+	if req.ChivalryPoints != nil {
+		p.Wealth.ChivalryPoints = int32(*req.ChivalryPoints)
+		changedFields = append(changedFields, "chivalry_points")
+	}
+	if req.ArenaPoints != nil {
+		p.Wealth.ArenaPoints = int32(*req.ArenaPoints)
+		changedFields = append(changedFields, "arena_points")
+	}
 
 	var sectResult *app.SectConvertResult
 	oldSectCode := p.SectCode
@@ -803,6 +905,7 @@ func (s *Server) handleUpdateCharacter(w http.ResponseWriter, r *http.Request) {
 	if onlinePlayer, ok := app.OnlinePlayers.FindPlayerByCharID(charID); ok && onlinePlayer != nil {
 		app.OnlinePlayers.KickExistingSessionWithoutSave(onlinePlayer.AccountID)
 	}
+	app.InvalidatePowerRankCache()
 
 	auditDetails := map[string]any{
 		"fields":       changedFields,
@@ -917,6 +1020,7 @@ func (s *Server) handleConvertCharacterRace(w http.ResponseWriter, r *http.Reque
 	if onlinePlayer, ok := app.OnlinePlayers.FindPlayerByCharID(charID); ok && onlinePlayer != nil {
 		app.OnlinePlayers.KickExistingSessionWithoutSave(onlinePlayer.AccountID)
 	}
+	app.InvalidatePowerRankCache()
 
 	s.recordAudit(r, "character.convert_race", "character", strconv.FormatInt(int64(charID), 10), map[string]any{
 		"old_race_code": oldRace,
@@ -1020,6 +1124,7 @@ func (s *Server) handleConvertCharacterGender(w http.ResponseWriter, r *http.Req
 	if onlinePlayer, ok := app.OnlinePlayers.FindPlayerByCharID(charID); ok && onlinePlayer != nil {
 		app.OnlinePlayers.KickExistingSessionWithoutSave(onlinePlayer.AccountID)
 	}
+	app.InvalidatePowerRankCache()
 
 	s.recordAudit(r, "character.convert_gender", "character", strconv.FormatInt(int64(charID), 10), map[string]any{
 		"old_gender":       res.OldGender,
@@ -1133,6 +1238,7 @@ func (s *Server) handleConvertCharacterSect(w http.ResponseWriter, r *http.Reque
 	if onlinePlayer, ok := app.OnlinePlayers.FindPlayerByCharID(charID); ok && onlinePlayer != nil {
 		app.OnlinePlayers.KickExistingSessionWithoutSave(onlinePlayer.AccountID)
 	}
+	app.InvalidatePowerRankCache()
 
 	s.recordAudit(r, "character.convert_sect", "character", strconv.FormatInt(int64(charID), 10), map[string]any{
 		"old_sect_code":     result.OldSectCode,
@@ -1410,6 +1516,7 @@ func (s *Server) handleCharacterRawJSON(w http.ResponseWriter, r *http.Request) 
 	if onlinePlayer, ok := app.OnlinePlayers.FindPlayerByCharID(charID); ok && onlinePlayer != nil {
 		app.OnlinePlayers.KickExistingSessionWithoutSave(onlinePlayer.AccountID)
 	}
+	app.InvalidatePowerRankCache()
 
 	s.recordAudit(r, "character.raw_json_update", "character", strconv.FormatInt(int64(charID), 10), map[string]any{
 		"old_revision": req.Revision,
@@ -1458,6 +1565,7 @@ func (s *Server) handleDeleteCharacter(w http.ResponseWriter, r *http.Request) {
 	if onlinePlayer, ok := app.OnlinePlayers.FindPlayerByCharID(charID); ok && onlinePlayer != nil {
 		app.OnlinePlayers.KickExistingSessionWithoutSave(onlinePlayer.AccountID)
 	}
+	app.InvalidatePowerRankCache()
 
 	if err := s.gameStore.ForceDeleteCharacter(charID); err != nil {
 		if errors.Is(err, storage.ErrNotFound) {

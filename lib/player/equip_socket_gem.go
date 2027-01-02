@@ -341,6 +341,72 @@ func (p *Player) OpenBagItemSocket(instanceID int64) (*Item, int8, error) {
 	return item, item.SocketCount, nil
 }
 
+// CountDragonHornByTier 统计随身背包中指定凹槽等阶（1~6）龙角的总数量
+func (p *Player) CountDragonHornByTier(tier int8) int32 {
+	if p == nil {
+		return 0
+	}
+	spec, ok := config.GetDragonHornSpecByTier(tier)
+	if !ok || spec == nil {
+		return 0
+	}
+	return p.CountBagConsumableByTemplate(spec.TemplateID)
+}
+
+// ConsumeDragonHornByTier 从随身背包消耗 1 个指定凹槽等阶（1~6）的龙角，优先消耗非绑定叠堆
+func (p *Player) ConsumeDragonHornByTier(tier int8) (item *Item, remaining int32, gridSlot int16, ok bool) {
+	if p == nil || p.Bag == nil {
+		return nil, 0, -1, false
+	}
+	spec, found := config.GetDragonHornSpecByTier(tier)
+	if !found || spec == nil {
+		return nil, 0, -1, false
+	}
+
+	p.Bag.mu.Lock()
+	defer p.Bag.mu.Unlock()
+
+	var (
+		pickSlot int16 = -1
+		pickItem *Item
+	)
+	for slot, it := range p.Bag.Slots {
+		if it == nil || it.Type == ItemTypeEquip || it.Slot != EquipSlotNone || it.Count <= 0 {
+			continue
+		}
+		if config.NormalizeDragonHornID(it.TemplateID) != spec.TemplateID {
+			continue
+		}
+		if pickItem == nil {
+			pickSlot = slot
+			pickItem = it
+			continue
+		}
+		// 优先消耗非绑定叠堆，同绑定状态下取更靠前格位
+		if pickItem.IsBind && !it.IsBind {
+			pickSlot = slot
+			pickItem = it
+		} else if pickItem.IsBind == it.IsBind && slot < pickSlot {
+			pickSlot = slot
+			pickItem = it
+		}
+	}
+	if pickItem == nil {
+		return nil, 0, -1, false
+	}
+
+	pickItem.Count--
+	remaining = pickItem.Count
+	gridSlot = pickSlot - 1
+	if gridSlot < 0 {
+		gridSlot = 0
+	}
+	if remaining <= 0 {
+		delete(p.Bag.Slots, pickSlot)
+	}
+	return pickItem, remaining, gridSlot, true
+}
+
 // InlayBagGem 将背包灵石镶嵌至背包装备首个空槽
 func (p *Player) InlayBagGem(equipInstanceID int64, gemInstanceID int64) (equip *Item, slotIndex int8, gemTpl *config.GemTemplate, gemRemoved bool, removedGemID int64, err error) {
 	if p == nil || p.Bag == nil {

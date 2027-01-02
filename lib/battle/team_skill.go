@@ -349,6 +349,7 @@ func (tb *TeamBattle) executeFighterCommandLocked(out *[]battleOutboundPacket, f
 						ab.SkipNextTick = true
 					}
 					if logic.Buff.TargetSelf || logic.Scope == config.SkillScopeSelf {
+						markSelfDebuffUndispellable(&ab)
 						effects = append(effects, applyTimedBuffWithVisual(f.charID, &f.buffs, ab, ab.DisplayText))
 					} else if logic.Scope == config.SkillScopeAlly {
 						for _, hit := range plan.Hits {

@@ -345,3 +345,133 @@ func ForgeQualityPlainFlagsPacket() *protocol.Packet {
 		WidgetFlag{ID: ForgeFusePreviewTable, Flag: TableCellHighlightMask, Value: 0},
 	)
 }
+
+// BuildForgeDowngradeUI 构建 Form 188 独立装备降级界面布局
+func BuildForgeDowngradeUI() []byte {
+	body := new(bytes.Buffer)
+	var widgetCount byte
+
+	WriteLabel(body, ForgeFuseMainLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 14, 26, 212, 16, FlagVisible, "请选择要降级的装备:")
+	widgetCount++
+	WriteTable(body, ForgeUpperSlotTable, NoNeighbor, NoNeighbor, forgeRel(ForgeBtnDowngrade), forgeRel(ForgeFusePreviewTable), 14, 46, 212, 24, []int16{24, 188}, []int8{24}, FlagButton)
+	widgetCount++
+
+	WriteLabel(body, ForgeFuseMatTitleLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 14, 78, 212, 16, FlagVisible, "降级所需消耗:")
+	widgetCount++
+	WriteLabel(body, ForgeUpgradeSilverLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 14, 100, 212, 16, FlagVisible, "消耗银两: —")
+	widgetCount++
+	WriteLabel(body, ForgeUpgradeMat1Label, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 14, 122, 212, 16, FlagVisible, "当前等级: —")
+	widgetCount++
+	WriteLabel(body, ForgeUpgradeMat2Label, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 14, 144, 212, 16, FlagVisible, "目标等级: —")
+	widgetCount++
+
+	WriteLabel(body, ForgeFusePreviewTitleLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 14, 170, 212, 16, FlagVisible, "降级后装备预览:")
+	widgetCount++
+	WriteTable(body, ForgeFusePreviewTable, NoNeighbor, NoNeighbor, forgeRel(ForgeUpperSlotTable), forgeRel(ForgeBtnDowngrade), 14, 190, 212, 24, []int16{24, 188}, []int8{24}, FlagButton)
+	widgetCount++
+
+	WriteLabel(body, ForgeBtnDowngrade, NoNeighbor, NoNeighbor, forgeRel(ForgeFusePreviewTable), forgeRel(ForgeUpperSlotTable), 14, 222, 88, 24, FlagButton, "确认降级")
+	widgetCount++
+
+	WriteLabel(body, ForgeSoftLeft, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 0, SoftKeyY, 45, 20, FlagVisible, "")
+	widgetCount++
+	WriteLabel(body, ForgeSoftRight, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 195, SoftKeyY, 45, 20, FlagVisible, "")
+	widgetCount++
+
+	out := new(bytes.Buffer)
+	WriteFormHeader(out, ForgeFormBase, 1, FormWidth, FormHeight, forgeRel(ForgeUpperSlotTable), forgeRel(ForgeSoftLeft), forgeRel(ForgeSoftRight), ThemedCmd, widgetCount)
+	_, _ = out.Write(body.Bytes())
+	return out.Bytes()
+}
+
+// ForgeDowngradePlainFlagsPacket 构造独立装备降级界面的无框左对齐与表格整行高亮样式包
+func ForgeDowngradePlainFlagsPacket() *protocol.Packet {
+	return StyleFlagsPacket(
+		ForgeFormID,
+		nil,
+		nil,
+		WidgetFlag{ID: ForgeFuseMainLabel, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: ForgeFuseMainLabel, Flag: CenterAlignFlag, Value: 0},
+		WidgetFlag{ID: ForgeFuseMatTitleLabel, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: ForgeFuseMatTitleLabel, Flag: CenterAlignFlag, Value: 0},
+		WidgetFlag{ID: ForgeUpgradeSilverLabel, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: ForgeUpgradeSilverLabel, Flag: CenterAlignFlag, Value: 0},
+		WidgetFlag{ID: ForgeUpgradeMat1Label, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: ForgeUpgradeMat1Label, Flag: CenterAlignFlag, Value: 0},
+		WidgetFlag{ID: ForgeUpgradeMat2Label, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: ForgeUpgradeMat2Label, Flag: CenterAlignFlag, Value: 0},
+		WidgetFlag{ID: ForgeFusePreviewTitleLabel, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: ForgeFusePreviewTitleLabel, Flag: CenterAlignFlag, Value: 0},
+		WidgetFlag{ID: ForgeUpperSlotTable, Flag: TableNoGridFlag, Value: 1},
+		WidgetFlag{ID: ForgeFusePreviewTable, Flag: TableNoGridFlag, Value: 1},
+		WidgetFlag{ID: ForgeUpperSlotTable, Flag: TableRowHighlightFlag, Value: 1},
+		WidgetFlag{ID: ForgeUpperSlotTable, Flag: TableCellHighlightMask, Value: 0},
+		WidgetFlag{ID: ForgeFusePreviewTable, Flag: TableRowHighlightFlag, Value: 1},
+		WidgetFlag{ID: ForgeFusePreviewTable, Flag: TableCellHighlightMask, Value: 0},
+	)
+}
+
+// BuildForgeAppraiseUI 构建 Form 188 独立装备鉴定界面布局，与提品、降级子视图保持一致
+func BuildForgeAppraiseUI() []byte {
+	body := new(bytes.Buffer)
+	var widgetCount byte
+
+	WriteLabel(body, ForgeFuseMainLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 14, 26, 212, 16, FlagVisible, "请选择要鉴定的装备:")
+	widgetCount++
+	WriteTable(body, ForgeUpperSlotTable, NoNeighbor, NoNeighbor, forgeRel(ForgeBtnAppraise), forgeRel(ForgeFusePreviewTable), 14, 46, 212, 24, []int16{24, 188}, []int8{24}, FlagButton)
+	widgetCount++
+
+	WriteLabel(body, ForgeFuseMatTitleLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 14, 78, 212, 16, FlagVisible, "鉴定所需消耗:")
+	widgetCount++
+	WriteLabel(body, ForgeUpgradeSilverLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 14, 100, 212, 16, FlagVisible, "消耗银两: —")
+	widgetCount++
+	WriteLabel(body, ForgeUpgradeMat1Label, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 14, 122, 212, 16, FlagVisible, "装备品质: —")
+	widgetCount++
+	WriteLabel(body, ForgeUpgradeMat2Label, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 14, 144, 212, 16, FlagVisible, "鉴定状态: —")
+	widgetCount++
+
+	WriteLabel(body, ForgeFusePreviewTitleLabel, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 14, 170, 212, 16, FlagVisible, "装备属性查看:")
+	widgetCount++
+	WriteTable(body, ForgeFusePreviewTable, NoNeighbor, NoNeighbor, forgeRel(ForgeUpperSlotTable), forgeRel(ForgeBtnAppraise), 14, 190, 212, 24, []int16{24, 188}, []int8{24}, FlagButton)
+	widgetCount++
+
+	WriteLabel(body, ForgeBtnAppraise, NoNeighbor, NoNeighbor, forgeRel(ForgeFusePreviewTable), forgeRel(ForgeUpperSlotTable), 14, 222, 88, 24, FlagButton, "确认鉴定")
+	widgetCount++
+
+	WriteLabel(body, ForgeSoftLeft, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 0, SoftKeyY, 45, 20, FlagVisible, "")
+	widgetCount++
+	WriteLabel(body, ForgeSoftRight, NoNeighbor, NoNeighbor, NoNeighbor, NoNeighbor, 195, SoftKeyY, 45, 20, FlagVisible, "")
+	widgetCount++
+
+	out := new(bytes.Buffer)
+	WriteFormHeader(out, ForgeFormBase, 1, FormWidth, FormHeight, forgeRel(ForgeUpperSlotTable), forgeRel(ForgeSoftLeft), forgeRel(ForgeSoftRight), ThemedCmd, widgetCount)
+	_, _ = out.Write(body.Bytes())
+	return out.Bytes()
+}
+
+// ForgeAppraisePlainFlagsPacket 构造独立装备鉴定界面的无框左对齐与表格整行高亮样式包
+func ForgeAppraisePlainFlagsPacket() *protocol.Packet {
+	return StyleFlagsPacket(
+		ForgeFormID,
+		nil,
+		nil,
+		WidgetFlag{ID: ForgeFuseMainLabel, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: ForgeFuseMainLabel, Flag: CenterAlignFlag, Value: 0},
+		WidgetFlag{ID: ForgeFuseMatTitleLabel, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: ForgeFuseMatTitleLabel, Flag: CenterAlignFlag, Value: 0},
+		WidgetFlag{ID: ForgeUpgradeSilverLabel, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: ForgeUpgradeSilverLabel, Flag: CenterAlignFlag, Value: 0},
+		WidgetFlag{ID: ForgeUpgradeMat1Label, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: ForgeUpgradeMat1Label, Flag: CenterAlignFlag, Value: 0},
+		WidgetFlag{ID: ForgeUpgradeMat2Label, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: ForgeUpgradeMat2Label, Flag: CenterAlignFlag, Value: 0},
+		WidgetFlag{ID: ForgeFusePreviewTitleLabel, Flag: PlainTextFlag, Value: 1},
+		WidgetFlag{ID: ForgeFusePreviewTitleLabel, Flag: CenterAlignFlag, Value: 0},
+		WidgetFlag{ID: ForgeUpperSlotTable, Flag: TableNoGridFlag, Value: 1},
+		WidgetFlag{ID: ForgeFusePreviewTable, Flag: TableNoGridFlag, Value: 1},
+		WidgetFlag{ID: ForgeUpperSlotTable, Flag: TableRowHighlightFlag, Value: 1},
+		WidgetFlag{ID: ForgeUpperSlotTable, Flag: TableCellHighlightMask, Value: 0},
+		WidgetFlag{ID: ForgeFusePreviewTable, Flag: TableRowHighlightFlag, Value: 1},
+		WidgetFlag{ID: ForgeFusePreviewTable, Flag: TableCellHighlightMask, Value: 0},
+	)
+}

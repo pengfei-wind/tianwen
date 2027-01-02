@@ -734,6 +734,72 @@ func BuildLevelUpgradePreviewSnapshot(item *Item, sectCode int8) (*Item, bool) {
 	return &preview, true
 }
 
+// BuildLevelDowngradePreviewSnapshot 构造装备降至上一等级段或羽翼降层后的只读预览快照
+func BuildLevelDowngradePreviewSnapshot(item *Item, sectCode int8) (*Item, bool) {
+	if item == nil {
+		return nil, false
+	}
+	preview := cloneItemForPreview(item)
+	preview.SyncMetaFromTemplate()
+	if preview.IsCostume() || preview.IsFabao() || preview.HasSpecialEffect(config.EquipEffectWuJiBie) {
+		return nil, false
+	}
+	tpl, hasTpl := config.GetEquipmentTemplate(preview.TemplateID)
+	if !hasTpl || tpl == nil {
+		return nil, false
+	}
+
+	if preview.Slot == EquipSlotWing || config.IsWingTemplate(tpl) {
+		curLayer := config.NormalizeWingLayer(preview.WingLayer)
+		if curLayer > config.WingMinLayer {
+			preview.WingLayer = curLayer - 1
+			preview.SyncMetaFromTemplate()
+			preview.CalculateScore()
+			return &preview, true
+		}
+		prevTpl, hasPrev := config.FindPrevLevelTemplate(tpl, sectCode)
+		if !hasPrev || prevTpl == nil {
+			return nil, false
+		}
+		preview.TemplateID = prevTpl.TemplateID
+		preview.Name = prevTpl.Name
+		preview.Slot = EquipSlot(prevTpl.Slot)
+		preview.RequiredLevel = prevTpl.RequiredLevel
+		preview.RequiredSect = config.ParseSectCode(prevTpl.RequiredSect)
+		preview.EnhanceLevel = 0
+		preview.WingLayer = config.WingMaxLayer
+		if prevTpl.MaxDurability > 0 {
+			preview.MaxDurability = prevTpl.MaxDurability
+			preview.Durability = prevTpl.MaxDurability
+		}
+		preview.SyncMetaFromTemplate()
+		preview.CalculateScore()
+		return &preview, true
+	}
+
+	prevTpl, hasPrev := config.FindPrevLevelTemplate(tpl, sectCode)
+	if !hasPrev || prevTpl == nil {
+		return nil, false
+	}
+	preview.TemplateID = prevTpl.TemplateID
+	preview.Name = prevTpl.Name
+	preview.Slot = EquipSlot(prevTpl.Slot)
+	preview.RequiredLevel = prevTpl.RequiredLevel
+	preview.RequiredSect = config.ParseSectCode(prevTpl.RequiredSect)
+	preview.EnhanceLevel = 0
+	if prevTpl.MaxDurability > 0 {
+		preview.MaxDurability = prevTpl.MaxDurability
+		preview.Durability = prevTpl.MaxDurability
+	}
+	preview.SyncMetaFromTemplate()
+	preview.applyComputedBaseStats(prevTpl, preview.Quality)
+	if preview.IsIdentified {
+		preview.Qualifications = prevTpl.AdaptQualifications(preview.Quality, preview.Qualifications)
+	}
+	preview.CalculateScore()
+	return &preview, true
+}
+
 // BuildQualityUpgradePreviewSnapshot 构造装备提升一档品质后的只读预览快照
 func BuildQualityUpgradePreviewSnapshot(item *Item) (*Item, bool) {
 	if item == nil {

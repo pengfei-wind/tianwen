@@ -172,6 +172,11 @@ func LookupPlayerPowerRank(charID int32) int {
 	return panelEnv.LookupPlayerPowerRank(charID)
 }
 
+// InvalidatePowerRankCache 清空实力排行榜缓存，供后台改档等场景触发刷新
+func InvalidatePowerRankCache() {
+	panelEnv.InvalidatePowerRankCache()
+}
+
 func OnlineSceneSessionCount(mapID int32) int {
 	return GlobalSceneHub.OnlineCount(mapID)
 }

@@ -341,9 +341,9 @@ func EquipBonusPointsSum(item *Item) int {
 	return sum
 }
 
-// EquipExtraAttrItemPower 计算单件常规装备附加五维提供的实力（每 5 点 1 分，单件向下取整）
+// EquipExtraAttrItemPower 计算单件常规装备附加五维提供的实力（每 5 点 1 分，单件向下取整；羽翼、法宝与时装不计入）
 func EquipExtraAttrItemPower(item *Item) int {
-	if item == nil || item.Slot == EquipSlotWing || item.IsWing() || (!item.IsCostume() && (item.Slot == EquipSlotTalisman || item.IsFabao())) {
+	if item == nil || item.Slot == EquipSlotWing || item.IsWing() || item.IsCostume() || item.Slot == EquipSlotTalisman || item.IsFabao() {
 		return 0
 	}
 	return EquipBonusPointsSum(item) / 5
@@ -454,7 +454,7 @@ func ComputePlayerPowerBreakdown(p *Player) PlayerPowerBreakdown {
 	if p.Equipment != nil {
 		p.Equipment.mu.RLock()
 		for slotKey, item := range p.Equipment.Slots {
-			if item == nil {
+			if item == nil || item.IsCostume() {
 				continue
 			}
 			slot := item.Slot
@@ -463,10 +463,6 @@ func ComputePlayerPowerBreakdown(p *Player) PlayerPowerBreakdown {
 			}
 			switch slot {
 			case EquipSlotTalisman:
-				if item.IsCostume() {
-					pb.EquipExtraAttrPower += EquipExtraAttrItemPower(item)
-					continue
-				}
 				if item.InstanceID > 0 {
 					seenFabaoIDs[item.InstanceID] = true
 				}

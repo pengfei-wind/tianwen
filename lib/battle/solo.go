@@ -532,6 +532,10 @@ func (e *Env) StartTrialBattle(s Session, npcDef *npc.Definition) bool {
 		magDef = 50
 	}
 
+	enemyModelID := trialPlayerModelID
+	if npcDef.ModelID >= 410000 && npcDef.ModelID < 420000 {
+		enemyModelID = 300000 + ((npcDef.ModelID%100000)/100)*100 + 5
+	}
 	const enemyCount = 10
 	enemies := make([]BattleEnemyCombatant, enemyCount)
 	for i := 0; i < enemyCount; i++ {
@@ -547,7 +551,7 @@ func (e *Env) StartTrialBattle(s Session, npcDef *npc.Definition) bool {
 			Title:    npcDef.Title,
 			Level:    enemyLevel,
 			Sect:     41,
-			ModelID:  trialPlayerModelID,
+			ModelID:  enemyModelID,
 			HP:       enemyHP,
 			MaxHP:    enemyMaxHP,
 			MP:       enemyMP,
@@ -755,7 +759,7 @@ func parseBattleCommandPacket(pkt *protocol.Packet, battle *BattleSession) (Batt
 			actorPos = 2
 		}
 		resolvedTarget := int32(targetID)
-		if resolvedTarget == 300 || resolvedTarget == 70001 {
+		if resolvedTarget == 300 || resolvedTarget == 70001 || resolvedTarget == npc.TrialSkeletonNPCID {
 			resolvedTarget = battle.enemyUnitID
 		}
 		return BattleCommand{

@@ -10,6 +10,7 @@ import (
 	"tw_wind/config"
 	"tw_wind/lib/economy"
 	"tw_wind/lib/fabao"
+	"tw_wind/lib/npc"
 	"tw_wind/lib/pet"
 	"tw_wind/lib/player"
 	"tw_wind/lib/protocol"
@@ -112,14 +113,18 @@ func (s *GameSession) buildItemSyncPacket(subCmd int8, item *Item, slot int8, gr
 	if !isEquip && config.IsCostumeReforgeCrystalID(item.TemplateID) {
 		userRule = 1140
 	} else if !isEquip && item.Type == ItemTypeConsumable {
-		userRule = 3140
-		if item.TemplateID == StatRespecPillTemplateID || config.IsWingWutongCrystalID(item.TemplateID) || config.IsMedusaEggID(item.TemplateID) {
-			userRule = 1140
-		} else if spec, ok := config.GetPotionSpec(item.TemplateID); ok && spec != nil {
-			if spec.IsRevive {
-				userRule = 2140
-			} else if spec.RestoreHP <= 0 && spec.RestoreMP <= 0 && (spec.GainCultivation > 0 || spec.GainAura > 0 || spec.AutoHPPool > 0 || spec.AutoMPPool > 0) {
+		if config.IsDragonHornID(item.TemplateID) {
+			userRule = 0
+		} else {
+			userRule = 3140
+			if item.TemplateID == StatRespecPillTemplateID || config.IsWingWutongCrystalID(item.TemplateID) || config.IsMedusaEggID(item.TemplateID) {
 				userRule = 1140
+			} else if spec, ok := config.GetPotionSpec(item.TemplateID); ok && spec != nil {
+				if spec.IsRevive {
+					userRule = 2140
+				} else if spec.RestoreHP <= 0 && spec.RestoreMP <= 0 && (spec.GainCultivation > 0 || spec.GainAura > 0 || spec.AutoHPPool > 0 || spec.AutoMPPool > 0) {
+					userRule = 1140
+				}
 			}
 		}
 	}
@@ -288,6 +293,9 @@ func resolveItemDetail(viewer *Player, itemID int32) (int32, string) {
 	}
 	if config.IsMedusaEggID(itemID) {
 		return config.MedusaEggID, config.FormatMedusaEggDetailDescription(0)
+	}
+	if hornSpec, ok := config.GetDragonHornSpec(itemID); ok && hornSpec != nil {
+		return hornSpec.TemplateID, config.FormatDragonHornDetailDescription(hornSpec, 0)
 	}
 	return itemID, formatUnknownItem(itemID)
 }
@@ -534,12 +542,19 @@ func (s *GameSession) handleOpenInlayPanel(equipInstanceID int64) {
 		return
 	}
 	player.NormalizeItemLegacyGems(equip)
-	if !equip.IsWing() && equip.SocketCount <= 0 {
-		if equip.IsFabao() {
-			s.SendNotice(fmt.Sprintf("【%s】尚未开启凹槽，请先前往长安法宝大师处开启凹槽", equip.Name))
-		} else {
-			s.SendNotice(fmt.Sprintf("【%s】尚未开启凹槽，请先前往长安天工铸造师处开启凹槽", equip.Name))
+	if !equip.IsWing() && !equip.IsFabao() {
+		_, _, inEquip := s.player.FindEquippedItem(equip.InstanceID)
+		if !inEquip {
+			s.OpenEquipSocketPanel(equip.InstanceID)
+			return
 		}
+		if equip.SocketCount <= 0 {
+			s.SendNotice("仅限背包中的装备可开启凹槽，请先卸下")
+			return
+		}
+	}
+	if !equip.IsWing() && equip.SocketCount <= 0 {
+		s.SendNotice(fmt.Sprintf("【%s】尚未开启凹槽，请先前往长安法宝大师处开启凹槽", equip.Name))
 		return
 	}
 
@@ -974,7 +989,7 @@ func (s *GameSession) handleUseConsumableItem(instanceID int64) {
 		item.Type != ItemTypeEquip && item.Slot == EquipSlotNone &&
 		(item.InstanceID == instanceID || int32(item.InstanceID) == int32(instanceID)) &&
 		config.IsCostumeReforgeCrystalID(item.TemplateID) {
-		s.OpenCostumeReforgePanel(70038)
+		s.OpenCostumeReforgePanel(npc.CostumeReforgeNPCID)
 		return
 	}
 	if item, _, ok := s.player.FindBagItem(instanceID); ok && item != nil &&
@@ -985,7 +1000,7 @@ func (s *GameSession) handleUseConsumableItem(instanceID int64) {
 			return
 		}
 		if config.IsWingWutongCrystalID(item.TemplateID) {
-			s.OpenWingReforgePanel(70013)
+			s.OpenWingReforgePanel(npc.WingExpertNPCID)
 			return
 		}
 		if config.IsMedusaEggID(item.TemplateID) {
@@ -1104,6 +1119,12 @@ func (s *GameSession) handleTaskDialog(pkt *protocol.Packet) {
 		return
 	}
 
+	if s.chefuUI.pendingDialog != chefuDialogNone {
+		s.handleChefuDialog(int8(idxTaskVal))
+		s.mu.Unlock()
+		return
+	}
+
 	if s.yunyouUI.pendingDialog != yunyouDialogNone {
 		rawInput, _ := pkt.GetString(6)
 		s.handleYunyouPotentialDialog(int8(idxTaskVal), rawInput)
@@ -1123,6 +1144,12 @@ func (s *GameSession) handleTaskDialog(pkt *protocol.Packet) {
 		return
 	}
 
+	if s.panelUI.HasPendingCostumeReforgeDialog() {
+		s.handleCostumeReforgeDialog(int8(idxTaskVal))
+		s.mu.Unlock()
+		return
+	}
+
 	if s.fabaoMasterUI.PendingDialog != 0 {
 		s.handleFabaoMasterDialog(int8(idxTaskVal))
 		s.mu.Unlock()
@@ -1131,6 +1158,12 @@ func (s *GameSession) handleTaskDialog(pkt *protocol.Packet) {
 
 	if s.panelUI.HasPendingEquipCraftDialog() {
 		s.handleEquipCraftDialog(int8(idxTaskVal))
+		s.mu.Unlock()
+		return
+	}
+
+	if s.panelUI.HasPendingEquipSocketDialog() {
+		s.handleEquipSocketDialog(int8(idxTaskVal))
 		s.mu.Unlock()
 		return
 	}

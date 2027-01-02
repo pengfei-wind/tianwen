@@ -288,6 +288,10 @@ func (s *GameSession) OpenForgeMenu(npcID int32) {
 	panelEnv.OpenForgeMenu(s, npcID)
 }
 
+func (s *GameSession) OpenAppraiseMasterMenu(npcID int32) {
+	panelEnv.OpenAppraiseMasterMenu(s, npcID)
+}
+
 func (s *GameSession) handleForgeDialog(idxTask int8) {
 	panelEnv.HandleForgeDialog(s, idxTask)
 }
@@ -312,6 +316,14 @@ func (s *GameSession) OpenWingReforgePanel(npcID int32) {
 	panelEnv.OpenWingReforgePanel(s, npcID)
 }
 
+func (s *GameSession) OpenCostumeReforgeMenu(npcID int32) {
+	panelEnv.OpenCostumeReforgeMenu(s, npcID)
+}
+
+func (s *GameSession) handleCostumeReforgeDialog(idxTask int8) {
+	panelEnv.HandleCostumeReforgeDialog(s, idxTask)
+}
+
 func (s *GameSession) OpenCostumeReforgePanel(npcID int32) {
 	panelEnv.OpenCostumeReforgePanel(s, npcID)
 }
@@ -330,6 +342,18 @@ func (s *GameSession) OpenEquipAppendPanel(npcID int32) {
 
 func (s *GameSession) OpenWingAppendPanel(npcID int32) {
 	panelEnv.OpenWingAppendPanel(s, npcID)
+}
+
+func (s *GameSession) OpenEquipSocketPanel(equipID int64) {
+	panelEnv.OpenEquipSocketPanel(s, equipID)
+}
+
+func (s *GameSession) handleEquipSocketDialog(idxTask int8) {
+	panelEnv.HandleEquipSocketDialog(s, idxTask)
+}
+
+func (s *GameSession) OpenInlayPanel(equipInstanceID int64) {
+	s.handleOpenInlayPanel(equipInstanceID)
 }
 
 func (s *GameSession) sendFireEssenceTemplateDetail(tpl *config.MaterialTemplate) {

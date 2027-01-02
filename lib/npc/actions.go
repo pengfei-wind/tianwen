@@ -60,6 +60,11 @@ type ForgeMenuBridge interface {
 	OpenForgeMenu(npcID int32)
 }
 
+// AppraiseMasterMenuBridge 打开长安城鉴定大师功能菜单的会话扩展接口
+type AppraiseMasterMenuBridge interface {
+	OpenAppraiseMasterMenu(npcID int32)
+}
+
 // WingExpertMenuBridge 打开羽翼专家功能选择菜单的会话扩展接口
 type WingExpertMenuBridge interface {
 	OpenWingExpertMenu(npcID int32)
@@ -73,6 +78,21 @@ type FabaoMasterMenuBridge interface {
 // TowerEntryBridge 打开玲珑妖塔副本入口菜单的会话扩展接口
 type TowerEntryBridge interface {
 	OpenTowerEntryMenu(npcID int32)
+}
+
+// ChefuMenuBridge 打开车夫传送菜单的会话扩展接口
+type ChefuMenuBridge interface {
+	OpenChefuMenu(npcID int32)
+}
+
+// CostumeReforgeMenuBridge 打开时装洗炼菜单或面板的会话扩展接口
+type CostumeReforgeMenuBridge interface {
+	OpenCostumeReforgeMenu(npcID int32)
+}
+
+// CostumeReforgePanelBridge 直接打开时装洗炼面板的会话扩展接口
+type CostumeReforgePanelBridge interface {
+	OpenCostumeReforgePanel(npcID int32)
 }
 
 // PlayerBridge NPC 交互所需的玩家数据读写接口
@@ -983,4 +1003,154 @@ func (h *LiJingTowerActionHandler) OnConfirm(ctx *ActionContext) error {
 		return nil
 	}
 	return NewRealmActionHandler().OnConfirm(ctx)
+}
+
+// ChefuActionHandler 长安城车夫处理器，打开车夫传送选项菜单
+type ChefuActionHandler struct {
+	BaseHandler
+}
+
+func NewChefuActionHandler() *ChefuActionHandler {
+	return &ChefuActionHandler{BaseHandler: BaseHandler{cat: CategoryFunction}}
+}
+
+// OnClick 发送交互确认并打开车夫传送菜单，未接入菜单时回退提示弹窗
+func (h *ChefuActionHandler) OnClick(ctx *ActionContext) error {
+	if err := sendInteractionReceipt(ctx.Session); err != nil {
+		return err
+	}
+	if bridge, ok := ctx.Session.(ChefuMenuBridge); ok {
+		bridge.OpenChefuMenu(ctx.NPC.ID)
+		return nil
+	}
+	return sendConfirmationDialog(ctx.Session, ctx.NPC.ID, "阁下想去哪里?")
+}
+
+// OnConfirm 打开车夫传送菜单，未接入菜单时发送提示
+func (h *ChefuActionHandler) OnConfirm(ctx *ActionContext) error {
+	if bridge, ok := ctx.Session.(ChefuMenuBridge); ok {
+		bridge.OpenChefuMenu(ctx.NPC.ID)
+		return nil
+	}
+	ctx.Session.SendNotice("车夫传送功能暂未开放。")
+	return nil
+}
+
+// CostumeReforgeActionHandler 时装洗炼处理器，打开时装洗炼选择菜单或面板
+type CostumeReforgeActionHandler struct {
+	BaseHandler
+}
+
+func NewCostumeReforgeActionHandler() *CostumeReforgeActionHandler {
+	return &CostumeReforgeActionHandler{BaseHandler: BaseHandler{cat: CategoryFunction}}
+}
+
+// OnClick 发送交互确认并优先打开时装洗炼菜单
+func (h *CostumeReforgeActionHandler) OnClick(ctx *ActionContext) error {
+	if err := sendInteractionReceipt(ctx.Session); err != nil {
+		return err
+	}
+	if bridge, ok := ctx.Session.(CostumeReforgeMenuBridge); ok {
+		bridge.OpenCostumeReforgeMenu(ctx.NPC.ID)
+		return nil
+	}
+	if bridge, ok := ctx.Session.(CostumeReforgePanelBridge); ok {
+		bridge.OpenCostumeReforgePanel(ctx.NPC.ID)
+		return nil
+	}
+	prompt := "西市仙子：霓裳流彩映仙姿，少侠可在此消耗霓裳灵晶重洗时装附加属性。"
+	if ctx.NPC != nil && ctx.NPC.Dialogue != nil && ctx.NPC.Dialogue.Prompt != "" {
+		prompt = ctx.NPC.Dialogue.Prompt
+	}
+	return sendConfirmationDialog(ctx.Session, ctx.NPC.ID, prompt)
+}
+
+// OnConfirm 打开时装洗炼菜单或面板
+func (h *CostumeReforgeActionHandler) OnConfirm(ctx *ActionContext) error {
+	if bridge, ok := ctx.Session.(CostumeReforgeMenuBridge); ok {
+		bridge.OpenCostumeReforgeMenu(ctx.NPC.ID)
+		return nil
+	}
+	if bridge, ok := ctx.Session.(CostumeReforgePanelBridge); ok {
+		bridge.OpenCostumeReforgePanel(ctx.NPC.ID)
+		return nil
+	}
+	ctx.Session.SendNotice("请前往西长安城西市仙子处办理时装洗炼！")
+	return nil
+}
+
+// AppraiseMasterActionHandler 长安城鉴定大师处理器，打开装备鉴定菜单
+type AppraiseMasterActionHandler struct {
+	BaseHandler
+}
+
+func NewAppraiseMasterActionHandler() *AppraiseMasterActionHandler {
+	return &AppraiseMasterActionHandler{BaseHandler: BaseHandler{cat: CategoryFunction}}
+}
+
+func (h *AppraiseMasterActionHandler) Category() Category {
+	return CategoryFunction
+}
+
+// OnClick 发送交互回执并打开装备鉴定菜单
+func (h *AppraiseMasterActionHandler) OnClick(ctx *ActionContext) error {
+	if err := sendInteractionReceipt(ctx.Session); err != nil {
+		return err
+	}
+	if bridge, ok := ctx.Session.(AppraiseMasterMenuBridge); ok {
+		bridge.OpenAppraiseMasterMenu(ctx.NPC.ID)
+		return nil
+	}
+	prompt := "慧眼识珍宝，紫气辨神兵！少侠若有未鉴定的装备，尽可交由老夫鉴定资质。"
+	if ctx.NPC != nil && ctx.NPC.Dialogue != nil && ctx.NPC.Dialogue.Prompt != "" {
+		prompt = ctx.NPC.Dialogue.Prompt
+	}
+	return sendConfirmationDialog(ctx.Session, ctx.NPC.ID, prompt)
+}
+
+// OnConfirm 打开装备鉴定菜单
+func (h *AppraiseMasterActionHandler) OnConfirm(ctx *ActionContext) error {
+	if bridge, ok := ctx.Session.(AppraiseMasterMenuBridge); ok {
+		bridge.OpenAppraiseMasterMenu(ctx.NPC.ID)
+		return nil
+	}
+	ctx.Session.SendNotice("请前往长安城鉴定大师处鉴定装备！")
+	return nil
+}
+
+// GemWorkshopActionHandler 西长安城锻造大师处理器，直接打开装备开孔与灵石镶嵌工坊
+type GemWorkshopActionHandler struct {
+	BaseHandler
+}
+
+func NewGemWorkshopActionHandler() *GemWorkshopActionHandler {
+	return &GemWorkshopActionHandler{BaseHandler: BaseHandler{cat: CategoryFunction}}
+}
+
+// OnClick 发送交互确认并打开灵石镶嵌与开孔工坊界面
+func (h *GemWorkshopActionHandler) OnClick(ctx *ActionContext) error {
+	if err := sendInteractionReceipt(ctx.Session); err != nil {
+		return err
+	}
+	if ctx.Session.OpenForgeWorkshop(ctx.NPC) {
+		return nil
+	}
+	if bridge, ok := ctx.Session.(ForgeMenuBridge); ok {
+		bridge.OpenForgeMenu(ctx.NPC.ID)
+		return nil
+	}
+	return sendConfirmationDialog(ctx.Session, ctx.NPC.ID, "锻造大师：少侠可在此为装备开启凹槽、镶嵌或摘除灵石。")
+}
+
+// OnConfirm 打开灵石镶嵌与开孔工坊界面
+func (h *GemWorkshopActionHandler) OnConfirm(ctx *ActionContext) error {
+	if ctx.Session.OpenForgeWorkshop(ctx.NPC) {
+		return nil
+	}
+	if bridge, ok := ctx.Session.(ForgeMenuBridge); ok {
+		bridge.OpenForgeMenu(ctx.NPC.ID)
+		return nil
+	}
+	ctx.Session.SendNotice("请前往西长安城锻造大师处办理开孔与灵石镶嵌！")
+	return nil
 }

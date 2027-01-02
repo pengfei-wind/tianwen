@@ -323,7 +323,7 @@ func CollectEquipmentQualStats(stats EquipmentComputedStats) []QualStatOption {
 
 // NormalizeItemTemplateID 依次归一化灵石、消耗品、旧版打造材料与霓裳灵晶模板编号
 func NormalizeItemTemplateID(id int32) int32 {
-	return NormalizeCostumeReforgeCrystalID(NormalizeMaterialTemplateID(NormalizeConsumableTemplateID(NormalizeGemTemplateID(id))))
+	return NormalizeDragonHornID(NormalizeCostumeReforgeCrystalID(NormalizeMaterialTemplateID(NormalizeConsumableTemplateID(NormalizeGemTemplateID(id)))))
 }
 
 func collectQualBaseStats(stats EquipmentComputedStats) []qualStatDescriptor {

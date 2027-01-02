@@ -391,6 +391,7 @@ var skillSpecialTraits = map[string]func(logic *SkillLogic, r SkillConfigRow){
 			Duration:      3,
 			DisplayText:   "*2弱*3",
 			DisplayVisual: 20,
+			Undispellable: true,
 		}
 	},
 	"万岳朝宗": func(logic *SkillLogic, r SkillConfigRow) {

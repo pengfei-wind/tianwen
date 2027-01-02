@@ -381,6 +381,7 @@ func (e *Env) executePlayerBattleCommand(s Session, cmd BattleCommand) (bool, in
 					}
 
 					if logic.Buff.TargetSelf || logic.Scope == config.SkillScopeSelf {
+						markSelfDebuffUndispellable(&ab)
 						effects = append(effects, applyTimedBuffWithVisual(b.playerUnitID, &b.playerBuffs, ab, ab.DisplayText))
 					} else if logic.Scope == config.SkillScopeAlly {
 						for _, hit := range plan.Hits {

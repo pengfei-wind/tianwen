@@ -296,11 +296,29 @@ func (s *GameSession) handleCameraAnchor(pkt *protocol.Packet) {
 		if v, ok := pkt.GetInteger(5); ok {
 			targetMapID = int32(v)
 		}
+		if s.scene != nil && s.scene.MapID == targetMapID {
+			s.mu.Unlock()
+			return
+		}
 		targetX, targetY := int16(41), int16(40)
-		if targetMapID == 3 {
-			targetX, targetY = 12, 12
-		} else if targetMapID == 4 {
-			targetX, targetY = 8, 8
+		foundPortal := false
+		if s.scene != nil {
+			for _, p := range s.scene.Portals {
+				if p.TargetMapID == targetMapID {
+					targetX, targetY = p.TargetX, p.TargetY
+					foundPortal = true
+					break
+				}
+			}
+		}
+		if !foundPortal {
+			if newScene, ok := GlobalMaps.GetMap(targetMapID); ok {
+				targetX, targetY = newScene.DefaultSpawnX, newScene.DefaultSpawnY
+			} else if targetMapID == 3 {
+				targetX, targetY = 12, 12
+			} else if targetMapID == 4 {
+				targetX, targetY = 8, 8
+			}
 		}
 		log.Printf("[world] 玩家 %s 传送 (SubCmd 130) -> Map %d", s.player.Name, targetMapID)
 		charID := s.player.CharID
@@ -392,20 +410,26 @@ func (s *GameSession) handleSceneResource(pkt *protocol.Packet) {
 	}
 }
 
-// sendMapPortals 下发当前地图传送阵坐标（OpCode 1126 SubCmd 0）
+// sendMapPortals 下发当前地图已开放的传送阵坐标（OpCode 1126 SubCmd 0）
 func (s *GameSession) sendMapPortals() {
 	if s.scene == nil {
 		return
 	}
 	pkt := protocol.NewPacket(protocol.OpMapPortals)
 	pkt.AddByte(0)
-	if s.scene.MapID == tw_map.ChanganMapID {
-		pkt.AddByte(0)
-		_ = s.SendPacket(pkt)
-		return
-	}
-	pkt.AddByte(int8(len(s.scene.Portals)))
+	isTower := tw_map.IsTowerMapID(s.scene.MapID)
+	var active []tw_map.PortalZone
 	for _, p := range s.scene.Portals {
+		if isTower {
+			active = append(active, p)
+			continue
+		}
+		if _, exists := GlobalMaps.GetMap(p.TargetMapID); exists {
+			active = append(active, p)
+		}
+	}
+	pkt.AddByte(int8(len(active)))
+	for _, p := range active {
 		pkt.AddByte(int8(p.TargetMapID))
 		pkt.AddShort(p.SourceX)
 		pkt.AddShort(p.SourceY)
@@ -823,6 +847,7 @@ func (s *GameSession) handleNPCInteract(pkt *protocol.Packet) {
 		return
 	}
 	npcID := int32(npcIDVal)
+	s.chefuUI.reset()
 	s.towerUI.Reset()
 	s.sixiangUI.Reset()
 

@@ -14,13 +14,16 @@ import (
 )
 
 const (
-	forgeDialogNone int8 = 0
-	forgeDialogMain int8 = 1
+	forgeDialogNone     int8 = 0
+	forgeDialogMain     int8 = 1
+	forgeDialogAppraise int8 = 2
 
-	forgeSubViewUpgrade int8 = 0
-	forgeSubViewFuse    int8 = 1
-	forgeSubViewLevelUp int8 = 2
-	forgeSubViewQuality int8 = 3
+	forgeSubViewUpgrade   int8 = 0
+	forgeSubViewFuse      int8 = 1
+	forgeSubViewLevelUp   int8 = 2
+	forgeSubViewQuality   int8 = 3
+	forgeSubViewDowngrade int8 = 4
+	forgeSubViewAppraise  int8 = 5
 
 	forgeBagGridCols = ui.BagGridCols
 )
@@ -36,7 +39,7 @@ func (e *Env[S]) OpenForgeMenu(s S, npcID int32) {
 	if npcID > 0 {
 		s.PanelState().ForgeUI.npcID = npcID
 	} else {
-		s.PanelState().ForgeUI.npcID = 70038
+		s.PanelState().ForgeUI.npcID = npc.CraftMasterNPCID
 	}
 
 	s.SendTaskDialog(0, 0, 1, "炉火纯青淬百炼，凡铁亦能化仙兵！少侠今日需要办理哪项铸造业务？")
@@ -44,9 +47,28 @@ func (e *Env[S]) OpenForgeMenu(s S, npcID int32) {
 	s.SendTaskDialog(0, 2, 2, "提升品质")
 	s.SendTaskDialog(0, 3, 2, "装备融合")
 	s.SendTaskDialog(0, 4, 2, "装备追加")
-	s.SendTaskDialog(0, 5, 2, "装备锻造")
-	s.SendTaskDialog(0, 6, 2, "时装洗炼")
-	s.SendTaskDialog(0, 7, 2, "再见。")
+	s.SendTaskDialog(0, 5, 2, "装备降级")
+	s.SendTaskDialog(0, 6, 2, "再见。")
+	s.SendTaskDialog(0, 0, 100, "")
+}
+
+// OpenAppraiseMasterMenu 打开长安城鉴定大师 Form 6 功能选择菜单
+func (e *Env[S]) OpenAppraiseMasterMenu(s S, npcID int32) {
+	if s.IsNil() || s.Player() == nil {
+		return
+	}
+	s.ClearAllPendingNPCDialogs()
+
+	s.PanelState().ForgeUI.pendingDialog = forgeDialogAppraise
+	if npcID > 0 {
+		s.PanelState().ForgeUI.npcID = npcID
+	} else {
+		s.PanelState().ForgeUI.npcID = npc.AppraiseMasterNPCID
+	}
+
+	s.SendTaskDialog(0, 0, 1, "慧眼识珍宝，紫气辨神兵！少侠今日需要办理哪项业务？")
+	s.SendTaskDialog(0, 1, 2, "装备鉴定")
+	s.SendTaskDialog(0, 2, 2, "再见。")
 	s.SendTaskDialog(0, 0, 100, "")
 }
 
@@ -54,9 +76,16 @@ func (e *Env[S]) handleForgeDialog(s S, idxTask int8) {
 	if s.IsNil() || s.Player() == nil {
 		return
 	}
+	pending := s.PanelState().ForgeUI.pendingDialog
 	npcID := s.PanelState().ForgeUI.npcID
 	s.PanelState().ForgeUI.pendingDialog = forgeDialogNone
 	npcDef, _ := npc.GetNPC(npcID)
+	if pending == forgeDialogAppraise {
+		if idxTask == 1 {
+			e.OpenForgeAppraiseWorkshop(s, npcDef)
+		}
+		return
+	}
 	switch idxTask {
 	case 1:
 		e.OpenForgeUpgradeWorkshop(s, npcDef)
@@ -67,9 +96,7 @@ func (e *Env[S]) handleForgeDialog(s S, idxTask int8) {
 	case 4:
 		e.OpenEquipAppendPanel(s, npcID)
 	case 5:
-		e.OpenForgeWorkshop(s, npcDef)
-	case 6:
-		e.OpenCostumeReforgePanel(s, npcID)
+		e.OpenForgeDowngradeWorkshop(s, npcDef)
 	}
 }
 
@@ -86,7 +113,7 @@ func (e *Env[S]) OpenForgeWorkshop(s S, npcDef *npc.Definition) bool {
 	if npcDef != nil && npcDef.ID > 0 {
 		s.PanelState().ForgeUI.npcID = npcDef.ID
 	} else {
-		s.PanelState().ForgeUI.npcID = 70038
+		s.PanelState().ForgeUI.npcID = npc.CraftMasterNPCID
 	}
 
 	uiBytes := ui.BuildForgeWorkshopUI(forgeBagRowCount(s.Player()))
@@ -369,6 +396,14 @@ func (e *Env[S]) handleForgeUIForm(s S, pkt *protocol.Packet, subCmd, resourceID
 		e.handleForgeQualityUIForm(s, pkt, resourceID, extra)
 		return
 	}
+	if s.PanelState().ForgeUI.subView == forgeSubViewDowngrade {
+		e.handleForgeDowngradeUIForm(s, pkt, resourceID, extra)
+		return
+	}
+	if s.PanelState().ForgeUI.subView == forgeSubViewAppraise {
+		e.handleForgeAppraiseUIForm(s, pkt, resourceID, extra)
+		return
+	}
 
 	if resourceID == ui.ForgeSoftRight || resourceID == ui.SkillSoftRight {
 		e.closeForgePage(s)
@@ -573,6 +608,10 @@ func (e *Env[S]) refreshActiveForgeViewInPlace(s S) {
 		e.refreshForgeUpgradeInPlace(s)
 	case forgeSubViewQuality:
 		e.refreshForgeQualityInPlace(s)
+	case forgeSubViewDowngrade:
+		e.refreshForgeDowngradeInPlace(s)
+	case forgeSubViewAppraise:
+		e.refreshForgeAppraiseInPlace(s)
 	default:
 		e.refreshForgeStateInPlace(s)
 	}
@@ -846,37 +885,37 @@ func (e *Env[S]) forgeUpgradeLevelTier(s S, instanceID int64) {
 func (e *Env[S]) forgeDowngradeLevelTier(s S, instanceID int64) {
 	if instanceID <= 0 {
 		s.SendNotice("请先选择背包装备")
-		e.refreshForgeStateInPlace(s)
+		e.refreshActiveForgeViewInPlace(s)
 		return
 	}
 	if _, _, inEquip := s.Player().FindEquippedItem(instanceID); inEquip {
 		s.SendNotice("仅限背包中的装备可降级，请先卸下")
-		e.refreshForgeStateInPlace(s)
+		e.refreshActiveForgeViewInPlace(s)
 		return
 	}
 	item, _, ok := s.Player().FindBagItem(instanceID)
 	if !ok || item == nil {
 		s.SendNotice("未在背包中找到该装备，请重新放入")
 		s.PanelState().ForgeUI.targetID = 0
-		e.refreshForgeStateInPlace(s)
+		e.refreshActiveForgeViewInPlace(s)
 		return
 	}
 
 	item.SyncMetaFromTemplate()
 	if item.IsFabao() {
 		s.SendNotice("法宝不支持装备降级")
-		e.refreshForgeStateInPlace(s)
+		e.refreshActiveForgeViewInPlace(s)
 		return
 	}
 	if item.HasSpecialEffect(config.EquipEffectWuJiBie) {
 		s.SendNotice("无级别装备不可降级")
-		e.refreshForgeStateInPlace(s)
+		e.refreshActiveForgeViewInPlace(s)
 		return
 	}
 	tpl, hasTpl := config.GetEquipmentTemplate(item.TemplateID)
 	if !hasTpl || tpl == nil {
 		s.SendNotice(fmt.Sprintf("%s 暂不支持降级", item.Name))
-		e.refreshForgeStateInPlace(s)
+		e.refreshActiveForgeViewInPlace(s)
 		return
 	}
 
@@ -887,55 +926,55 @@ func (e *Env[S]) forgeDowngradeLevelTier(s S, instanceID int64) {
 			actionKey := fmt.Sprintf("forge:downgrade_wing_layer:%d:%d", instanceID, curLayer)
 			usedReserve, usedSilver, coinOK := s.TrySpendCoins(actionKey, cost, fmt.Sprintf("降级至 %s", config.WingRealmLayerText(tpl.RequiredLevel, curLayer-1)))
 			if !coinOK {
-				e.refreshForgeStateInPlace(s)
+				e.refreshActiveForgeViewInPlace(s)
 				return
 			}
 			downgraded, oldName, newReqLvl, err := s.Player().DowngradeItemLevelTier(instanceID)
 			if err != nil {
 				s.Player().RefundCoins(usedReserve, usedSilver)
 				s.SendNotice(err.Error())
-				e.refreshForgeStateInPlace(s)
+				e.refreshActiveForgeViewInPlace(s)
 				return
 			}
 			s.SyncWealth()
 			s.SyncVitals()
 			_ = s.SavePlayer()
 			s.SendNotice(fmt.Sprintf("降级成功！%s 降至 %d级 %s(%s)（%s）", oldName, newReqLvl, downgraded.Name, config.WingRealmLayerText(newReqLvl, downgraded.WingLayer), economy.FormatCoinSpendDesc(usedReserve, usedSilver)))
-			e.refreshForgeStateInPlace(s)
+			e.refreshActiveForgeViewInPlace(s)
 			return
 		}
 		prevTpl, hasPrev := config.FindPrevLevelTemplate(tpl, s.Player().SectCode)
 		if !hasPrev || prevTpl == nil {
 			s.SendNotice(fmt.Sprintf("%s 已是最低境界装备", item.Name))
-			e.refreshForgeStateInPlace(s)
+			e.refreshActiveForgeViewInPlace(s)
 			return
 		}
 		cost := forgeLevelTierCost(prevTpl)
 		actionKey := fmt.Sprintf("forge:downgrade_wing_tier:%d:%d", instanceID, prevTpl.TemplateID)
 		usedReserve, usedSilver, coinOK := s.TrySpendCoins(actionKey, cost, fmt.Sprintf("降级至 %d级 %s", prevTpl.RequiredLevel, prevTpl.Name))
 		if !coinOK {
-			e.refreshForgeStateInPlace(s)
+			e.refreshActiveForgeViewInPlace(s)
 			return
 		}
 		downgraded, oldName, newReqLvl, err := s.Player().DowngradeItemLevelTier(instanceID)
 		if err != nil {
 			s.Player().RefundCoins(usedReserve, usedSilver)
 			s.SendNotice(err.Error())
-			e.refreshForgeStateInPlace(s)
+			e.refreshActiveForgeViewInPlace(s)
 			return
 		}
 		s.SyncWealth()
 		s.SyncVitals()
 		_ = s.SavePlayer()
 		s.SendNotice(fmt.Sprintf("降级成功！%s 降至 %d级 %s(%s)（%s）", oldName, newReqLvl, downgraded.Name, config.WingRealmLayerText(newReqLvl, downgraded.WingLayer), economy.FormatCoinSpendDesc(usedReserve, usedSilver)))
-		e.refreshForgeStateInPlace(s)
+		e.refreshActiveForgeViewInPlace(s)
 		return
 	}
 
 	prevTpl, hasPrev := config.FindPrevLevelTemplate(tpl, s.Player().SectCode)
 	if !hasPrev || prevTpl == nil {
 		s.SendNotice(fmt.Sprintf("%s 已是最低等级装备", item.Name))
-		e.refreshForgeStateInPlace(s)
+		e.refreshActiveForgeViewInPlace(s)
 		return
 	}
 
@@ -943,7 +982,7 @@ func (e *Env[S]) forgeDowngradeLevelTier(s S, instanceID int64) {
 	actionKey := fmt.Sprintf("forge:downgrade:%d:%d", instanceID, prevTpl.TemplateID)
 	usedReserve, usedSilver, coinOK := s.TrySpendCoins(actionKey, cost, fmt.Sprintf("降级至 %d级 %s", prevTpl.RequiredLevel, prevTpl.Name))
 	if !coinOK {
-		e.refreshForgeStateInPlace(s)
+		e.refreshActiveForgeViewInPlace(s)
 		return
 	}
 
@@ -951,7 +990,7 @@ func (e *Env[S]) forgeDowngradeLevelTier(s S, instanceID int64) {
 	if err != nil {
 		s.Player().RefundCoins(usedReserve, usedSilver)
 		s.SendNotice(err.Error())
-		e.refreshForgeStateInPlace(s)
+		e.refreshActiveForgeViewInPlace(s)
 		return
 	}
 
@@ -959,44 +998,48 @@ func (e *Env[S]) forgeDowngradeLevelTier(s S, instanceID int64) {
 	s.SyncVitals()
 	_ = s.SavePlayer()
 	s.SendNotice(fmt.Sprintf("降级成功！%s 降至 %d级 %s（%s）", oldName, newReqLvl, downgraded.Name, economy.FormatCoinSpendDesc(usedReserve, usedSilver)))
-	e.refreshForgeStateInPlace(s)
+	e.refreshActiveForgeViewInPlace(s)
 }
 
 func (e *Env[S]) forgeAppraiseItem(s S, instanceID int64) {
 	if instanceID <= 0 {
 		s.SendNotice("请先选择背包装备")
-		e.refreshForgeStateInPlace(s)
+		e.refreshActiveForgeViewInPlace(s)
 		return
 	}
 	if _, _, inEquip := s.Player().FindEquippedItem(instanceID); inEquip {
 		s.SendNotice("仅限背包中的装备可鉴定，请先卸下")
-		e.refreshForgeStateInPlace(s)
+		e.refreshActiveForgeViewInPlace(s)
 		return
 	}
 	item, _, ok := s.Player().FindBagItem(instanceID)
 	if !ok || item == nil {
 		s.SendNotice("未在背包中找到该装备，请重新放入")
 		s.PanelState().ForgeUI.targetID = 0
-		e.refreshForgeStateInPlace(s)
+		e.refreshActiveForgeViewInPlace(s)
 		return
 	}
 
 	item.SyncMetaFromTemplate()
 	if !item.CanAppraise() {
-		s.SendNotice("羽翼类装备无法鉴定")
-		e.refreshForgeStateInPlace(s)
+		if item.IsWing() {
+			s.SendNotice("羽翼类装备无法鉴定")
+		} else {
+			s.SendNotice("该装备无法鉴定")
+		}
+		e.refreshActiveForgeViewInPlace(s)
 		return
 	}
 	if item.IsIdentified {
 		s.SendNotice(fmt.Sprintf("【%s】已经鉴定过，无法重复鉴定", item.Name))
-		e.refreshForgeStateInPlace(s)
+		e.refreshActiveForgeViewInPlace(s)
 		return
 	}
 	cost := forgeAppraiseCost(item)
 	actionKey := fmt.Sprintf("forge:appraise:%d:0", instanceID)
 	usedReserve, usedSilver, coinOK := s.TrySpendCoins(actionKey, cost, fmt.Sprintf("鉴定 %s", item.Name))
 	if !coinOK {
-		e.refreshForgeStateInPlace(s)
+		e.refreshActiveForgeViewInPlace(s)
 		return
 	}
 
@@ -1004,10 +1047,13 @@ func (e *Env[S]) forgeAppraiseItem(s S, instanceID int64) {
 	if err != nil {
 		s.Player().RefundCoins(usedReserve, usedSilver)
 		s.SendNotice(err.Error())
-		e.refreshForgeStateInPlace(s)
+		e.refreshActiveForgeViewInPlace(s)
 		return
 	}
 
+	if _, eqSlot, ok := s.Player().FindBagItem(appraised.InstanceID); ok && eqSlot > 0 {
+		s.SendItemSync(appraised, 0, eqSlot-1)
+	}
 	s.SyncWealth()
 	s.SyncVitals()
 	_ = s.SavePlayer()
@@ -1021,7 +1067,7 @@ func (e *Env[S]) forgeAppraiseItem(s S, instanceID int64) {
 	} else {
 		s.SendNotice(fmt.Sprintf("鉴定完成！%s 已激活属性资质", appraised.Name))
 	}
-	e.refreshForgeStateInPlace(s)
+	e.refreshActiveForgeViewInPlace(s)
 }
 
 func (e *Env[S]) forgeOpenSocket(s S, instanceID int64) {
@@ -1137,7 +1183,7 @@ func (e *Env[S]) OpenForgeFuseWorkshop(s S, npcDef *npc.Definition) bool {
 	if npcDef != nil && npcDef.ID > 0 {
 		s.PanelState().ForgeUI.npcID = npcDef.ID
 	} else {
-		s.PanelState().ForgeUI.npcID = 70038
+		s.PanelState().ForgeUI.npcID = npc.CraftMasterNPCID
 	}
 
 	e.reopenForgeFuseMainView(s)
@@ -1669,7 +1715,7 @@ func (e *Env[S]) OpenForgeUpgradeWorkshop(s S, npcDef *npc.Definition) bool {
 	if npcDef != nil && npcDef.ID > 0 {
 		s.PanelState().ForgeUI.npcID = npcDef.ID
 	} else {
-		s.PanelState().ForgeUI.npcID = 70038
+		s.PanelState().ForgeUI.npcID = npc.CraftMasterNPCID
 	}
 
 	s.SendUIFormOpen(ui.ForgeFormID, "188.ui", ui.BuildForgeUpgradeUI(), ui.ForgeFuseBagPickPopupMenuSpec)
@@ -1840,7 +1886,7 @@ func (e *Env[S]) OpenForgeQualityWorkshop(s S, npcDef *npc.Definition) bool {
 	if npcDef != nil && npcDef.ID > 0 {
 		s.PanelState().ForgeUI.npcID = npcDef.ID
 	} else {
-		s.PanelState().ForgeUI.npcID = 70038
+		s.PanelState().ForgeUI.npcID = npc.CraftMasterNPCID
 	}
 
 	s.SendUIFormOpen(ui.ForgeFormID, "188.ui", ui.BuildForgeQualityUI(), ui.ForgeFuseBagPickPopupMenuSpec)
@@ -1950,6 +1996,247 @@ func (e *Env[S]) handleForgeQualityUIForm(s S, pkt *protocol.Packet, resourceID,
 	}
 }
 
+// OpenForgeDowngradeWorkshop 打开独立的装备降级页面（Form 188 原生 Form 93 选装子视图）
+func (e *Env[S]) OpenForgeDowngradeWorkshop(s S, npcDef *npc.Definition) bool {
+	if s.IsNil() || s.Player() == nil {
+		return false
+	}
+
+	s.CloseMutuallyExclusivePanels()
+	s.PanelState().ForgeUI.reset()
+	s.PanelState().ForgeUI.pageOpen = true
+	s.PanelState().ForgeUI.subView = forgeSubViewDowngrade
+	if npcDef != nil && npcDef.ID > 0 {
+		s.PanelState().ForgeUI.npcID = npcDef.ID
+	} else {
+		s.PanelState().ForgeUI.npcID = npc.CraftMasterNPCID
+	}
+
+	s.SendUIFormOpen(ui.ForgeFormID, "188.ui", ui.BuildForgeDowngradeUI(), ui.ForgeFuseBagPickPopupMenuSpec)
+	_ = s.SendPacket(ui.ForgeDowngradePlainFlagsPacket())
+	e.refreshForgeDowngradeInPlace(s)
+	return true
+}
+
+func (e *Env[S]) refreshForgeDowngradeInPlace(s S) {
+	if s.Player() == nil {
+		return
+	}
+
+	var selected *player.Item
+	if s.PanelState().ForgeUI.targetID > 0 {
+		if it, _, ok := s.Player().FindBagItem(s.PanelState().ForgeUI.targetID); ok && it != nil && (it.Type == player.ItemTypeEquip || it.Slot != player.EquipSlotNone) {
+			selected = it
+		} else {
+			s.PanelState().ForgeUI.targetID = 0
+		}
+	}
+
+	s.SendUIText(ui.ForgeFormBase, "装备降级_@确定_@返回")
+	s.SendUIText(ui.ForgeFuseMainLabel, "0请选择要降级的装备:")
+	s.SendUIText(ui.ForgeFuseMatTitleLabel, "0降级所需消耗:")
+	s.SendUIText(ui.ForgeFusePreviewTitleLabel, "0降级后装备预览:")
+	s.SendUIText(ui.ForgeBtnDowngrade, "0确认降级")
+
+	slotSpec := fmt.Sprintf("$%d@%d@0_@0请点击选择要降级的装备@%d@0", ui.ForgeFuseEmptySlotIconID, ui.ForgeFuseBagActionCode, ui.ForgeFuseBagActionCode)
+	silverText := "0消耗银两: —"
+	curLevelText := "0当前等级: —"
+	targetLevelText := "0目标等级: —"
+	previewSpec := fmt.Sprintf("$%d@%d@0_@0—@%d@0", ui.ForgeFuseEmptySlotIconID, ui.ForgeFuseDirectActionCode, ui.ForgeFuseDirectActionCode)
+
+	if selected != nil {
+		selected.SyncMetaFromTemplate()
+		cProto := config.ClientPrototypeID(selected.TemplateID, selected.Quality)
+		colorDigit := forgeTitleColorDigit(selected.Quality)
+		slotSpec = fmt.Sprintf("#%d@0@%d@%d_@%d%s@%d@%d", uint32(cProto), ui.ForgeFuseBagActionCode, selected.InstanceID, colorDigit, formatForgeUpgradeItemName(selected), ui.ForgeFuseBagActionCode, selected.InstanceID)
+
+		if selected.IsWing() {
+			curLevelText = fmt.Sprintf("0当前等级: %s", config.WingRealmLayerText(selected.RequiredLevel, selected.WingLayer))
+		} else {
+			curLevelText = fmt.Sprintf("0当前等级: %d级", selected.RequiredLevel)
+		}
+
+		preview, canDowngrade := player.BuildLevelDowngradePreviewSnapshot(selected, s.Player().SectCode)
+		if !canDowngrade || preview == nil {
+			silverText = "3已达最低等级"
+			targetLevelText = "3目标等级: 无法降级"
+		} else {
+			if tpl, hasTpl := config.GetEquipmentTemplate(selected.TemplateID); hasTpl && tpl != nil {
+				if selected.Slot == player.EquipSlotWing || config.IsWingTemplate(tpl) {
+					curLayer := config.NormalizeWingLayer(selected.WingLayer)
+					if curLayer > config.WingMinLayer {
+						silverText = fmt.Sprintf("0消耗银两: %d", config.WingLayerUpgradeCost(tpl.RequiredLevel, curLayer-1))
+					} else if prevTpl, hasPrev := config.FindPrevLevelTemplate(tpl, s.Player().SectCode); hasPrev && prevTpl != nil {
+						silverText = fmt.Sprintf("0消耗银两: %d", forgeLevelTierCost(prevTpl))
+					}
+				} else if prevTpl, hasPrev := config.FindPrevLevelTemplate(tpl, s.Player().SectCode); hasPrev && prevTpl != nil {
+					silverText = fmt.Sprintf("0消耗银两: %d", forgeLevelTierCost(prevTpl))
+				}
+			}
+
+			if preview.IsWing() {
+				targetLevelText = fmt.Sprintf("0目标等级: %s", config.WingRealmLayerText(preview.RequiredLevel, preview.WingLayer))
+			} else {
+				targetLevelText = fmt.Sprintf("0目标等级: %d级", preview.RequiredLevel)
+			}
+			prevProto := config.ClientPrototypeID(preview.TemplateID, preview.Quality)
+			prevColor := forgeTitleColorDigit(preview.Quality)
+			previewSpec = fmt.Sprintf("#%d@0@%d@%d_@%d%s@%d@%d", uint32(prevProto), ui.ForgeFuseDirectActionCode, selected.InstanceID, prevColor, formatForgeUpgradeItemName(preview), ui.ForgeFuseDirectActionCode, selected.InstanceID)
+		}
+	}
+
+	s.SendUIText(ui.ForgeUpperSlotTable, slotSpec)
+	s.SendUIText(ui.ForgeUpgradeSilverLabel, silverText)
+	s.SendUIText(ui.ForgeUpgradeMat1Label, curLevelText)
+	s.SendUIText(ui.ForgeUpgradeMat2Label, targetLevelText)
+	s.SendUIText(ui.ForgeFusePreviewTable, previewSpec)
+}
+
+func (e *Env[S]) handleForgeDowngradeUIForm(s S, pkt *protocol.Packet, resourceID, _ int32) {
+	if resourceID == ui.ForgeSoftRight || resourceID == ui.SkillSoftRight {
+		e.closeForgePage(s)
+		return
+	}
+
+	switch resourceID {
+	case ui.ForgeUpperSlotTable:
+		e.handleForgeSingleSlotPick(s, pkt, false)
+	case ui.ForgeFusePreviewTable:
+		s.ClearSilverFallbackConfirm()
+		targetID := s.PanelState().ForgeUI.targetID
+		if targetID <= 0 {
+			s.SendNotice("请先选择要降级的装备")
+			return
+		}
+		item, _, ok := s.Player().FindBagItem(targetID)
+		if !ok || item == nil {
+			s.PanelState().ForgeUI.targetID = 0
+			e.refreshForgeDowngradeInPlace(s)
+			return
+		}
+		preview, canDowngrade := player.BuildLevelDowngradePreviewSnapshot(item, s.Player().SectCode)
+		if !canDowngrade || preview == nil {
+			s.SendNotice(fmt.Sprintf("%s 已是最低等级装备", item.Name))
+			return
+		}
+		e.sendForgeItemDetail(s, preview)
+	case ui.ForgeBtnDowngrade, ui.ForgeSoftLeft:
+		e.forgeDowngradeLevelTier(s, s.PanelState().ForgeUI.targetID)
+	default:
+		e.refreshForgeDowngradeInPlace(s)
+	}
+}
+
+// OpenForgeAppraiseWorkshop 打开独立的装备鉴定页面（Form 188 原生 Form 93 选装子视图）
+func (e *Env[S]) OpenForgeAppraiseWorkshop(s S, npcDef *npc.Definition) bool {
+	if s.IsNil() || s.Player() == nil {
+		return false
+	}
+
+	s.CloseMutuallyExclusivePanels()
+	s.ClearAllPendingNPCDialogs()
+	s.PanelState().ForgeUI.reset()
+	s.PanelState().ForgeUI.pageOpen = true
+	s.PanelState().ForgeUI.subView = forgeSubViewAppraise
+	if npcDef != nil && npcDef.ID > 0 {
+		s.PanelState().ForgeUI.npcID = npcDef.ID
+	} else {
+		s.PanelState().ForgeUI.npcID = npc.AppraiseMasterNPCID
+	}
+
+	s.SendUIFormOpen(ui.ForgeFormID, "188.ui", ui.BuildForgeAppraiseUI(), ui.ForgeFuseBagPickPopupMenuSpec)
+	_ = s.SendPacket(ui.ForgeAppraisePlainFlagsPacket())
+	e.refreshForgeAppraiseInPlace(s)
+	return true
+}
+
+func (e *Env[S]) refreshForgeAppraiseInPlace(s S) {
+	if s.Player() == nil {
+		return
+	}
+
+	var selected *player.Item
+	if s.PanelState().ForgeUI.targetID > 0 {
+		if it, _, ok := s.Player().FindBagItem(s.PanelState().ForgeUI.targetID); ok && it != nil && (it.Type == player.ItemTypeEquip || it.Slot != player.EquipSlotNone) {
+			selected = it
+		} else {
+			s.PanelState().ForgeUI.targetID = 0
+		}
+	}
+
+	s.SendUIText(ui.ForgeFormBase, "装备鉴定_@确定_@返回")
+	s.SendUIText(ui.ForgeFuseMainLabel, "0请选择要鉴定的装备:")
+	s.SendUIText(ui.ForgeFuseMatTitleLabel, "0鉴定所需消耗:")
+	s.SendUIText(ui.ForgeFusePreviewTitleLabel, "0装备属性查看:")
+	s.SendUIText(ui.ForgeBtnAppraise, "0确认鉴定")
+
+	slotSpec := fmt.Sprintf("$%d@%d@0_@0请点击选择要鉴定的装备@%d@0", ui.ForgeFuseEmptySlotIconID, ui.ForgeFuseBagActionCode, ui.ForgeFuseBagActionCode)
+	silverText := "0消耗银两: —"
+	qualityText := "0装备品质: —"
+	statusText := "0鉴定状态: —"
+	previewSpec := fmt.Sprintf("$%d@%d@0_@0—@%d@0", ui.ForgeFuseEmptySlotIconID, ui.ForgeFuseDirectActionCode, ui.ForgeFuseDirectActionCode)
+
+	if selected != nil {
+		selected.SyncMetaFromTemplate()
+		cProto := config.ClientPrototypeID(selected.TemplateID, selected.Quality)
+		colorDigit := forgeTitleColorDigit(selected.Quality)
+		itemName := formatForgeUpgradeItemName(selected)
+		slotSpec = fmt.Sprintf("#%d@0@%d@%d_@%d%s@%d@%d", uint32(cProto), ui.ForgeFuseBagActionCode, selected.InstanceID, colorDigit, itemName, ui.ForgeFuseBagActionCode, selected.InstanceID)
+		previewSpec = fmt.Sprintf("#%d@0@%d@%d_@%d%s@%d@%d", uint32(cProto), ui.ForgeFuseDirectActionCode, selected.InstanceID, colorDigit, itemName, ui.ForgeFuseDirectActionCode, selected.InstanceID)
+
+		qName := config.QualityTierName(selected.Quality)
+		qualityText = fmt.Sprintf("%d装备品质: %s", colorDigit, qName)
+
+		if !selected.IsIdentified {
+			silverText = fmt.Sprintf("0消耗银两: %d", forgeAppraiseCost(selected))
+			statusText = "2鉴定状态: 未鉴定"
+		} else {
+			silverText = "3已完成鉴定"
+			if len(selected.Qualifications) > 0 {
+				statusText = fmt.Sprintf("3当前资质: %s", selected.Qualifications[0].TierName)
+			} else {
+				statusText = "3鉴定状态: 已鉴定"
+			}
+		}
+	}
+
+	s.SendUIText(ui.ForgeUpperSlotTable, slotSpec)
+	s.SendUIText(ui.ForgeUpgradeSilverLabel, silverText)
+	s.SendUIText(ui.ForgeUpgradeMat1Label, qualityText)
+	s.SendUIText(ui.ForgeUpgradeMat2Label, statusText)
+	s.SendUIText(ui.ForgeFusePreviewTable, previewSpec)
+}
+
+func (e *Env[S]) handleForgeAppraiseUIForm(s S, pkt *protocol.Packet, resourceID, _ int32) {
+	if resourceID == ui.ForgeSoftRight || resourceID == ui.SkillSoftRight {
+		e.closeForgePage(s)
+		return
+	}
+
+	switch resourceID {
+	case ui.ForgeUpperSlotTable:
+		e.handleForgeSingleSlotPick(s, pkt, false)
+	case ui.ForgeFusePreviewTable:
+		s.ClearSilverFallbackConfirm()
+		targetID := s.PanelState().ForgeUI.targetID
+		if targetID <= 0 {
+			s.SendNotice("请先选择要鉴定的装备")
+			return
+		}
+		item, _, ok := s.Player().FindBagItem(targetID)
+		if !ok || item == nil {
+			s.PanelState().ForgeUI.targetID = 0
+			e.refreshForgeAppraiseInPlace(s)
+			return
+		}
+		e.sendForgeItemDetail(s, item)
+	case ui.ForgeBtnAppraise, ui.ForgeSoftLeft:
+		e.forgeAppraiseItem(s, s.PanelState().ForgeUI.targetID)
+	default:
+		e.refreshForgeAppraiseInPlace(s)
+	}
+}
+
 func (e *Env[S]) handleForgeSingleSlotPick(s S, pkt *protocol.Packet, isLevelUp bool) {
 	actionCode := int64(0)
 	if len(pkt.Elements) >= 7 {
@@ -1980,21 +2267,41 @@ func (e *Env[S]) handleForgeSingleSlotPick(s S, pkt *protocol.Packet, isLevelUp 
 		}
 		selected.SyncMetaFromTemplate()
 		if selected.IsFabao() {
-			if isLevelUp {
+			switch s.PanelState().ForgeUI.subView {
+			case forgeSubViewAppraise:
+				s.SendNotice("法宝无法进行装备鉴定")
+			case forgeSubViewDowngrade:
+				s.SendNotice("法宝不支持装备降级")
+			case forgeSubViewLevelUp:
 				s.SendNotice("法宝无法在此升级，请前往法宝大师处进行法宝升级")
-			} else {
+			default:
 				s.SendNotice("法宝无法在此提品，请前往法宝大师处进行法宝升品")
 			}
 			return
 		}
 		if selected.IsCostume() {
-			s.SendNotice("套装时装无需进行该操作")
+			if s.PanelState().ForgeUI.subView == forgeSubViewAppraise {
+				s.SendNotice("套装时装无法进行装备鉴定")
+			} else {
+				s.SendNotice("套装时装无需进行该操作")
+			}
 			return
 		}
-		if selected.HasSpecialEffect(config.EquipEffectWuJiBie) {
-			if isLevelUp {
-				s.SendNotice("无级别装备不可升级")
+		if s.PanelState().ForgeUI.subView == forgeSubViewAppraise && !selected.CanAppraise() {
+			if selected.IsWing() {
+				s.SendNotice("羽翼类装备无法鉴定")
 			} else {
+				s.SendNotice("该装备无法鉴定")
+			}
+			return
+		}
+		if s.PanelState().ForgeUI.subView != forgeSubViewAppraise && selected.HasSpecialEffect(config.EquipEffectWuJiBie) {
+			switch s.PanelState().ForgeUI.subView {
+			case forgeSubViewDowngrade:
+				s.SendNotice("无级别装备不可降级")
+			case forgeSubViewLevelUp:
+				s.SendNotice("无级别装备不可升级")
+			default:
 				s.SendNotice("无级别装备不可提升品质")
 			}
 			return

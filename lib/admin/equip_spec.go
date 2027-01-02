@@ -263,6 +263,7 @@ type EquipmentMetaDTO struct {
 	RequiredLevel          int16                           `json:"required_level"`
 	RequiredSect           string                          `json:"required_sect"`
 	IsWing                 bool                            `json:"is_wing"`
+	IsCostume              bool                            `json:"is_costume,omitempty"`
 	CanAppraise            bool                            `json:"can_appraise"`
 	CanAppend              bool                            `json:"can_append"`
 	DefaultQuality         int8                            `json:"default_quality"`
@@ -412,8 +413,175 @@ func listEquipLevelVariants(base *config.EquipmentTemplate) []EquipLevelVariant 
 	return variants
 }
 
+func costumeGenderLabel(requiredGender int8) string {
+	switch requiredGender {
+	case 1:
+		return "男"
+	case 2:
+		return "女"
+	default:
+		return "通用"
+	}
+}
+
+func getCostumeEquipmentMeta(tpl *config.CostumeTemplate) *EquipmentMetaDTO {
+	visible := config.VisibleCostumeTemplates()
+	variants := make([]EquipLevelVariant, 0, len(visible)+1)
+	foundSelf := false
+	for _, c := range visible {
+		if c == nil {
+			continue
+		}
+		if c.TemplateID == tpl.TemplateID {
+			foundSelf = true
+		}
+		variants = append(variants, EquipLevelVariant{
+			TemplateID:    c.TemplateID,
+			Name:          c.Name,
+			RequiredLevel: 1,
+		})
+	}
+	if !foundSelf {
+		variants = append([]EquipLevelVariant{{
+			TemplateID:    tpl.TemplateID,
+			Name:          tpl.Name,
+			RequiredLevel: 1,
+		}}, variants...)
+	}
+	return &EquipmentMetaDTO{
+		TemplateID:     tpl.TemplateID,
+		Name:           tpl.Name,
+		PartName:       "时装",
+		RequiredLevel:  1,
+		RequiredSect:   costumeGenderLabel(tpl.RequiredGender),
+		IsCostume:      true,
+		DefaultQuality: config.QualityImmortal,
+		MaxQuality:     config.QualityImmortal,
+		BonusMaxLines:  maxEquipBonusLines,
+		BonusSingleCap: config.CostumeReforgeSingleStatCap,
+		BonusTotalCap:  config.CostumeReforgeMaxBonusPoints,
+		QualTiers:      make([]EquipQualTierMeta, 0),
+		QualStats:      make([]EquipStatOption, 0),
+		AppendStats:    make([]EquipStatOption, 0),
+		LevelVariants:  variants,
+	}
+}
+
+func validateCostumeBonusPointsLimits(bp EquipBonusPointsSpec) error {
+	values := []struct {
+		name string
+		val  int16
+	}{
+		{name: "力量", val: bp.Strength},
+		{name: "防御", val: bp.Defense},
+		{name: "体力", val: bp.Vitality},
+		{name: "智力", val: bp.Intellect},
+		{name: "敏捷", val: bp.Agility},
+	}
+	nonZeroLines := 0
+	var total int32
+	for _, entry := range values {
+		if entry.val < 0 {
+			return fmt.Errorf("时装附加属性「%s」不能为负数", entry.name)
+		}
+		if entry.val == 0 {
+			continue
+		}
+		nonZeroLines++
+		if entry.val > config.CostumeReforgeSingleStatCap {
+			return fmt.Errorf("时装附加属性「%s」(%d) 超过上限 %d", entry.name, entry.val, config.CostumeReforgeSingleStatCap)
+		}
+		total += int32(entry.val)
+	}
+	if nonZeroLines > maxEquipBonusLines {
+		return fmt.Errorf("时装附加五维属性最多允许 %d 条非零词条", maxEquipBonusLines)
+	}
+	if total > int32(config.CostumeReforgeMaxBonusPoints) {
+		return fmt.Errorf("时装附加五维属性合计 (%d) 超过上限 %d", total, config.CostumeReforgeMaxBonusPoints)
+	}
+	return nil
+}
+
+func applyCostumeCustomSpec(item *app.Item, spec *EquipCustomSpec) error {
+	if _, ok := config.GetCostumeTemplate(item.TemplateID); !ok {
+		return fmt.Errorf("未找到时装模板 %d", item.TemplateID)
+	}
+	if spec.TemplateID != 0 && spec.TemplateID != item.TemplateID {
+		candTpl, ok := config.GetCostumeTemplate(spec.TemplateID)
+		if !ok || candTpl == nil {
+			return fmt.Errorf("未找到目标时装模板 %d", spec.TemplateID)
+		}
+		item.TemplateID = candTpl.TemplateID
+		item.Name = candTpl.Name
+		item.Slot = app.EquipSlotTalisman
+		item.RequiredLevel = 1
+		item.Quality = config.QualityImmortal
+	}
+	if spec.WingLayer != nil && *spec.WingLayer != 0 {
+		return errors.New("时装不支持设置羽翼层数")
+	}
+	if spec.SocketCount != nil && *spec.SocketCount != 0 {
+		return errors.New("时装不支持开孔")
+	}
+	if spec.AppendLevel != nil && *spec.AppendLevel != 0 {
+		return errors.New("时装不支持追加")
+	}
+	if spec.IsIdentified != nil && *spec.IsIdentified {
+		return errors.New("时装不支持资质鉴定")
+	}
+	if spec.SpecialEffects != nil && len(*spec.SpecialEffects) > 0 {
+		return errors.New("时装不支持装备特效")
+	}
+	if spec.InlaidGems != nil && len(*spec.InlaidGems) > 0 {
+		return errors.New("时装不支持镶嵌灵石")
+	}
+	if spec.WingFeathers != nil && len(*spec.WingFeathers) > 0 {
+		return errors.New("时装不支持镶嵌羽毛")
+	}
+	if spec.Quality != nil && *spec.Quality != config.QualityImmortal {
+		return errors.New("时装品质固定为仙品")
+	}
+	if spec.BonusPoints != nil {
+		if err := validateCostumeBonusPointsLimits(*spec.BonusPoints); err != nil {
+			return err
+		}
+		item.BonusPoints = app.StatPoints{
+			Strength:  spec.BonusPoints.Strength,
+			Defense:   spec.BonusPoints.Defense,
+			Vitality:  spec.BonusPoints.Vitality,
+			Intellect: spec.BonusPoints.Intellect,
+			Agility:   spec.BonusPoints.Agility,
+		}
+		item.AppraisalBonus = app.StatPoints{}
+	}
+	if spec.Bind != nil {
+		item.IsBind = *spec.Bind
+	}
+	if spec.CreatorName != nil {
+		creator := strings.TrimSpace(*spec.CreatorName)
+		if utf8.RuneCountInString(creator) > maxEquipCreatorRunes {
+			return fmt.Errorf("打造者名称不能超过 %d 个字符", maxEquipCreatorRunes)
+		}
+		item.CreatorName = creator
+	}
+	item.Quality = config.QualityImmortal
+	item.EnhanceLevel = 0
+	item.Slot = app.EquipSlotTalisman
+	item.RequiredLevel = 1
+	item.IsIdentified = false
+	item.Qualifications = nil
+	item.SyncMetaFromTemplate()
+	item.CalculateScore()
+	return nil
+}
+
 // GetEquipmentMeta 返回指定装备模板的全部属性上限与可选词条
 func GetEquipmentMeta(templateID int32) (*EquipmentMetaDTO, error) {
+	if config.IsCostumeTemplateID(templateID) {
+		if cTpl, ok := config.GetCostumeTemplate(templateID); ok && cTpl != nil {
+			return getCostumeEquipmentMeta(cTpl), nil
+		}
+	}
 	tpl, ok := config.GetEquipmentTemplate(templateID)
 	if !ok || tpl == nil {
 		return nil, fmt.Errorf("未找到装备模板 %d", templateID)
@@ -484,6 +652,9 @@ func ApplyEquipCustomSpec(item *app.Item, spec *EquipCustomSpec) error {
 	}
 	if item.Type != app.ItemTypeEquip && item.Slot == app.EquipSlotNone {
 		return errors.New("目标物品不是装备，无法修改装备属性")
+	}
+	if item.IsCostume() {
+		return applyCostumeCustomSpec(item, spec)
 	}
 
 	origTpl, hasOrigTpl := config.GetEquipmentTemplate(item.TemplateID)

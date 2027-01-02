@@ -213,7 +213,14 @@ func applyAllyTimedBuffToTarget(targetID int32, targetBuffs *[]ActiveBuff, logic
 	return applyTimedBuffWithVisual(targetID, targetBuffs, ab, ab.DisplayText)
 }
 
-// applyPostCastSelfDebuff 完整打出多段连击后按技能配置对施法者附加或刷新不可叠加的自身减益状态
+// markSelfDebuffUndispellable 标记施法者自身技能产生的负面状态免疫净化与驱散，保留复合增益的可驱散语义
+func markSelfDebuffUndispellable(ab *ActiveBuff) {
+	if ab != nil && isNegativeBuff(*ab) {
+		ab.Undispellable = true
+	}
+}
+
+// applyPostCastSelfDebuff 完整打出多段连击后按技能配置对施法者附加或刷新不可叠加且不可净化的自身减益状态
 func applyPostCastSelfDebuff(buffs *[]ActiveBuff, casterID int32, logic *config.SkillLogic, skillLevel int32) (BattleEffect, bool) {
 	if buffs == nil || logic == nil || logic.PostCastSelfDebuff == nil {
 		return BattleEffect{}, false
@@ -227,6 +234,7 @@ func applyPostCastSelfDebuff(buffs *[]ActiveBuff, casterID int32, logic *config.
 			(*buffs)[i].RemainingTurns = spec.Duration
 			(*buffs)[i].SkipNextTick = true
 			(*buffs)[i].SkillLevel = skillLevel
+			(*buffs)[i].Undispellable = true
 			return BattleEffect{}, false
 		}
 	}
@@ -246,6 +254,7 @@ func applyPostCastSelfDebuff(buffs *[]ActiveBuff, casterID int32, logic *config.
 		DisplayText:    spec.DisplayText,
 		DisplayVisual:  spec.DisplayVisual,
 		SkillLevel:     skillLevel,
+		Undispellable:  true,
 	}
 	*buffs = append(*buffs, ab)
 	return selfDebuffBattleEffect(casterID, ab), true
@@ -264,6 +273,7 @@ func applyRestAfterCastIfNeeded(buffs *[]ActiveBuff, casterID int32, logic *conf
 			(*buffs)[i].RemainingTurns = logic.RestAfterCastTurns
 			(*buffs)[i].SkipNextTick = true
 			(*buffs)[i].SkillLevel = skillLevel
+			(*buffs)[i].Undispellable = true
 			return BattleEffect{}, false
 		}
 	}
@@ -367,6 +377,7 @@ func applyPostHitMaxHPWeaken(
 		DisplayText:    spec.DisplayText,
 		DisplayVisual:  spec.DisplayVisual,
 		SkillLevel:     skillLevel,
+		Undispellable:  spec.Undispellable,
 	}
 	*targetBuffs = append(*targetBuffs, ab)
 	if !hadAnyWeak && dmgEffects != nil {

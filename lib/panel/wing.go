@@ -28,7 +28,7 @@ func (e *Env[S]) OpenWingExpertMenu(s S, npcID int32) {
 	if npcID > 0 {
 		s.PanelState().WingExpertUI.npcID = npcID
 	} else {
-		s.PanelState().WingExpertUI.npcID = 70013
+		s.PanelState().WingExpertUI.npcID = npc.WingExpertNPCID
 	}
 
 	s.SendTaskDialog(0, 0, 1, "精羽淬炼，流光生翼！少侠今日需要办理哪项羽翼业务？")
@@ -68,7 +68,7 @@ func (e *Env[S]) OpenWingExpertWorkshop(s S, npcDef *npc.Definition) bool {
 	if npcDef != nil && npcDef.ID > 0 {
 		s.PanelState().WingExpertUI.npcID = npcDef.ID
 	} else {
-		s.PanelState().WingExpertUI.npcID = 70013
+		s.PanelState().WingExpertUI.npcID = npc.WingExpertNPCID
 	}
 
 	uiBytes := ui.BuildWingExpertUI(forgeBagRowCount(s.Player()))

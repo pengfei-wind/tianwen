@@ -67,6 +67,7 @@ type Session interface {
 	OpenSeePlayerMohunPanel(target *player.Player) bool
 	OpenFabaoPanel() bool
 	OpenFabaoMasterMenu(npcID int32)
+	OpenInlayPanel(equipInstanceID int64)
 }
 
 // Env 面板控制器运行时环境与外部查询钩子
@@ -112,9 +113,10 @@ type State struct {
 	WingExpertUI     wingExpertPanelState
 	WingReforgeUI    wingReforgePanelState
 	CostumeReforgeUI costumeReforgePanelState
-	EquipCraftUI  equipCraftPanelState
-	EquipAppendUI equipAppendPanelState
-	GiftUI        giftPanelState
+	EquipCraftUI     equipCraftPanelState
+	EquipAppendUI    equipAppendPanelState
+	EquipSocketUI    equipSocketPanelState
+	GiftUI           giftPanelState
 	AdvancedUI    advancedPanelState
 	PowerRankUI   powerRankPanelState
 	SeePlayerUI   seePlayerPanelState
@@ -134,6 +136,7 @@ func (st *State) Reset() {
 	st.CostumeReforgeUI.reset()
 	st.EquipCraftUI.reset()
 	st.EquipAppendUI.reset()
+	st.EquipSocketUI.reset()
 	st.GiftUI.reset()
 	st.AdvancedUI.reset()
 	st.PowerRankUI.reset()
@@ -149,10 +152,12 @@ func (st *State) ClearPendingDialogs(keepEquipAppend bool) {
 		return
 	}
 	st.WingExpertUI.pendingDialog = wingExpertDialogNone
+	st.CostumeReforgeUI.pendingDialog = costumeReforgeDialogNone
 	st.EquipCraftUI.pendingDialog = equipCraftDialogNone
 	if !keepEquipAppend {
 		st.EquipAppendUI.clearPendingDialog()
 	}
+	st.EquipSocketUI.clearPendingDialog()
 	st.ForgeUI.pendingDialog = forgeDialogNone
 	st.VipUI.pendingDialog = vipDialogNone
 }
@@ -192,6 +197,12 @@ func (st *State) ClearRemovedItemRefs(instanceID int64) {
 	if same(st.EquipAppendUI.targetID) {
 		st.EquipAppendUI.targetID = 0
 	}
+	if same(st.EquipSocketUI.targetID) {
+		st.EquipSocketUI.targetID = 0
+	}
+	if same(st.EquipSocketUI.pendingTargetID) {
+		st.EquipSocketUI.clearPendingDialog()
+	}
 }
 
 // RemoteShopNPCID 返回当前 VIP 远程商店绑定的 NPC 编号
@@ -212,6 +223,11 @@ func (st *State) HasPendingWingExpertDialog() bool {
 	return st != nil && st.WingExpertUI.pendingDialog != wingExpertDialogNone
 }
 
+// HasPendingCostumeReforgeDialog 返回是否有待处理的时装洗炼对话
+func (st *State) HasPendingCostumeReforgeDialog() bool {
+	return st != nil && st.CostumeReforgeUI.pendingDialog != costumeReforgeDialogNone
+}
+
 // HasPendingEquipCraftDialog 返回是否有待处理的装备锻造大师对话
 func (st *State) HasPendingEquipCraftDialog() bool {
 	return st != nil && st.EquipCraftUI.pendingDialog != equipCraftDialogNone
@@ -220,6 +236,11 @@ func (st *State) HasPendingEquipCraftDialog() bool {
 // HasPendingEquipAppendDialog 返回是否有待处理的装备追加对话
 func (st *State) HasPendingEquipAppendDialog() bool {
 	return st != nil && st.EquipAppendUI.pendingDialog != equipAppendDialogNone
+}
+
+// HasPendingEquipSocketDialog 返回是否有待处理的装备开孔确认对话
+func (st *State) HasPendingEquipSocketDialog() bool {
+	return st != nil && st.EquipSocketUI.pendingDialog != equipSocketDialogNone
 }
 
 // HasPendingVipDialog 返回是否有待处理的 VIP 特权子菜单对话
@@ -247,6 +268,9 @@ func (st *State) IsEquipAppendPageOpen() bool { return st != nil && st.EquipAppe
 
 // IsEquipAppendSelectOpen 判断装备追加属性选择弹窗是否开启
 func (st *State) IsEquipAppendSelectOpen() bool { return st != nil && st.EquipAppendUI.selectOpen }
+
+// IsEquipSocketPageOpen 判断装备开孔面板是否开启
+func (st *State) IsEquipSocketPageOpen() bool { return st != nil && st.EquipSocketUI.pageOpen }
 
 // IsGiftPageOpen 判断赠礼面板是否开启
 func (st *State) IsGiftPageOpen() bool { return st != nil && st.GiftUI.pageOpen }

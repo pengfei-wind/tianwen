@@ -301,6 +301,7 @@ func (s *GameSession) OpenYunyouPotentialMenu(npcID int32) {
 	s.warehouseUI.Reset()
 	s.panelUI.ClearPendingDialogs(false)
 	s.fabaoMasterUI.ClearPendingDialog()
+	s.chefuUI.reset()
 	s.clearSilverFallbackConfirm()
 
 	s.yunyouUI.pendingDialog = yunyouDialogExchange
@@ -393,4 +394,117 @@ func (s *GameSession) executeYunyouPotentialExchange(count int16) {
 	msg := fmt.Sprintf("兑换成功，获得 %d 点潜能，消耗 %d 经验。", exchanged, expSpent)
 	s.SendFloatingNotice(msg)
 	s.SendSystemNotice(msg)
+}
+
+// 车夫传送菜单桥梁实现，底层对接 npc.ChefuMenuBridge
+var _ npc.ChefuMenuBridge = (*GameSession)(nil)
+
+const (
+	chefuDialogNone    int8 = 0
+	chefuDialogMain    int8 = 1
+	chefuDialogStarter int8 = 2
+)
+
+type chefuPanelState struct {
+	pendingDialog int8
+	npcID         int32
+}
+
+func (st *chefuPanelState) reset() {
+	if st == nil {
+		return
+	}
+	st.pendingDialog = chefuDialogNone
+	st.npcID = 0
+}
+
+type chefuDestination struct {
+	name     string
+	minLevel int
+}
+
+var chefuMainDestinations = []chefuDestination{
+	{name: "普陀山", minLevel: 20},
+	{name: "灵仙岛", minLevel: 30},
+	{name: "七星林", minLevel: 45},
+	{name: "无妄海", minLevel: 60},
+}
+
+// OpenChefuMenu 打开长安城车夫主传送菜单（Form 6 第一页）
+func (s *GameSession) OpenChefuMenu(npcID int32) {
+	if s == nil || s.player == nil {
+		return
+	}
+	s.synthUI.PendingDialog = economy.SynthDialogNone
+	s.synthUI.PendingBatchConsumableID = 0
+	s.warehouseUI.Reset()
+	s.panelUI.ClearPendingDialogs(false)
+	s.fabaoMasterUI.ClearPendingDialog()
+	s.yunyouUI.reset()
+	s.towerUI.Reset()
+	s.sixiangUI.Reset()
+	s.clearSilverFallbackConfirm()
+
+	s.chefuUI.pendingDialog = chefuDialogMain
+	if npcID > 0 {
+		s.chefuUI.npcID = npcID
+	} else {
+		s.chefuUI.npcID = npc.ChefuNPCID
+	}
+
+	s.sendTaskDialogPacket(0, 0, 1, "阁下想去哪里?")
+	s.sendTaskDialogPacket(0, 1, 2, "普陀山(限20级)。")
+	s.sendTaskDialogPacket(0, 2, 2, "灵仙岛(限30级)。")
+	s.sendTaskDialogPacket(0, 3, 2, "七星林(限45级)。")
+	s.sendTaskDialogPacket(0, 4, 2, "无妄海(限60级)。")
+	s.sendTaskDialogPacket(0, 5, 2, "下一页")
+	s.sendTaskDialogPacket(0, 6, 2, "我想去新手村。")
+	s.sendTaskDialogPacket(0, 0, 100, "")
+}
+
+func (s *GameSession) openChefuStarterMenu() {
+	s.chefuUI.pendingDialog = chefuDialogStarter
+	s.sendTaskDialogPacket(0, 0, 1, "阁下想去哪个新手村?")
+	s.sendTaskDialogPacket(0, 1, 2, "侠隐村(人族)。")
+	s.sendTaskDialogPacket(0, 2, 2, "磐石谷(妖族)。")
+	s.sendTaskDialogPacket(0, 3, 2, "无忧海(海族)。")
+	s.sendTaskDialogPacket(0, 4, 2, "踏云城(羽族)。")
+	s.sendTaskDialogPacket(0, 0, 100, "")
+}
+
+func (s *GameSession) handleChefuDialog(idxTask int8) {
+	if s == nil || s.player == nil {
+		return
+	}
+	stage := s.chefuUI.pendingDialog
+	switch stage {
+	case chefuDialogMain:
+		if idxTask >= 1 && int(idxTask) <= len(chefuMainDestinations) {
+			dest := chefuMainDestinations[idxTask-1]
+			s.chefuUI.reset()
+			if int(s.player.Level) < dest.minLevel {
+				s.SendFloatingNotice(fmt.Sprintf("等级不足%d级，无法前往%s。", dest.minLevel, dest.name))
+				return
+			}
+			s.SendFloatingNotice("目标场景暂未开放。")
+			return
+		}
+		if idxTask == 5 {
+			s.chefuUI.reset()
+			s.SendFloatingNotice("更多场景暂未开放。")
+			return
+		}
+		if idxTask == 6 {
+			s.openChefuStarterMenu()
+			return
+		}
+		s.chefuUI.reset()
+	case chefuDialogStarter:
+		s.chefuUI.reset()
+		if idxTask >= 1 && idxTask <= 4 {
+			s.SendFloatingNotice("目标场景暂未开放。")
+		}
+	default:
+		s.chefuUI.reset()
+	}
 }

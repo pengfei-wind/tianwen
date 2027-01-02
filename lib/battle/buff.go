@@ -288,6 +288,7 @@ func appendSelfExtraBuffEffects(effects *[]BattleEffect, casterID int32, casterB
 		if ab.BuffType == config.BuffTypeDefenseMod {
 			ab.SkipNextTick = true
 		}
+		markSelfDebuffUndispellable(&ab)
 		*effects = append(*effects, applyTimedBuffWithVisual(casterID, casterBuffs, ab, ab.DisplayText))
 	}
 }

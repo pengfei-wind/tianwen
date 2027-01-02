@@ -722,16 +722,16 @@ func (e *Env[S]) handleVipTaskDialog(s S, idxTask int8) {
 		case 1:
 			e.OpenEquipCraftMenu(s, npc.EquipCraftNPCID)
 		case 2:
-			e.OpenForgeMenu(s, 70038)
+			e.OpenForgeMenu(s, npc.CraftMasterNPCID)
 		case 3:
-			npcDef, _ := npc.GetNPC(70038)
+			npcDef, _ := npc.GetNPC(npc.CraftMasterNPCID)
 			e.OpenForgeFuseWorkshop(s, npcDef)
 		case 4:
-			e.OpenEquipAppendPanel(s, 70038)
+			e.OpenEquipAppendPanel(s, npc.CraftMasterNPCID)
 		case 5:
-			s.OpenMaterialSynthMenu(70035)
+			s.OpenMaterialSynthMenu(npc.MaterialSynthNPCID)
 		case 6:
-			e.OpenCostumeReforgePanel(s, 70038)
+			e.OpenCostumeReforgePanel(s, npc.CostumeReforgeNPCID)
 		}
 	case vipDialogFabao:
 		if idxTask == 6 {
@@ -766,11 +766,11 @@ func (e *Env[S]) handleVipTaskDialog(s S, idxTask int8) {
 		case 1:
 			shopNPCID, shopLabel = npc.CrystalMallNPCID, "仙晶商城"
 		case 2:
-			shopNPCID, shopLabel = 70012, "贵宾补给"
+			shopNPCID, shopLabel = npc.VipSupplyVirtualNPCID, "贵宾补给"
 		case 3:
 			shopNPCID, shopLabel = 70037, "杂货铺"
 		case 4:
-			shopNPCID, shopLabel = 70034, "兑换商店"
+			shopNPCID, shopLabel = npc.VipExchangeVirtualNPCID, "兑换商店"
 		default:
 			return
 		}
@@ -861,7 +861,7 @@ func (e *Env[S]) handleVipUIForm(s S, pkt *protocol.Packet, subCmd, resourceID, 
 		s.PanelState().VipUI.lastFocusBtn = resourceID
 		if _, ok := e.requireVipMember(s, "羽翼养成"); ok {
 			e.closeVipPanel(s)
-			e.OpenWingExpertMenu(s, 70013)
+			e.OpenWingExpertMenu(s, npc.WingExpertNPCID)
 		}
 	case ui.VipBtnShop:
 		s.PanelState().VipUI.lastFocusBtn = resourceID
@@ -872,8 +872,8 @@ func (e *Env[S]) handleVipUIForm(s S, pkt *protocol.Packet, subCmd, resourceID, 
 		s.PanelState().VipUI.lastFocusBtn = resourceID
 		if _, ok := e.requireVipMember(s, "随身寄售"); ok {
 			e.closeVipPanel(s)
-			s.PanelState().VipUI.remoteShopNPCID = 70020
-			if err := npc.DispatchClickRemote(s.NPCSession(), 70020, 1); err != nil {
+			s.PanelState().VipUI.remoteShopNPCID = npc.VipConsignVirtualNPCID
+			if err := npc.DispatchClickRemote(s.NPCSession(), npc.VipConsignVirtualNPCID, 1); err != nil {
 				log.Printf("[vip] 玩家 %s 打开随身寄售失败: %v", s.Player().Name, err)
 				s.SendFloatingNotice("随身寄售暂不可用，请稍后重试")
 			}

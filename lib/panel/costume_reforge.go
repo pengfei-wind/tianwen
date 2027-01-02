@@ -5,15 +5,22 @@ import (
 	"strings"
 
 	"tw_wind/config"
+	"tw_wind/lib/npc"
 	"tw_wind/lib/player"
 	"tw_wind/lib/protocol"
 	"tw_wind/lib/ui"
 )
 
+const (
+	costumeReforgeDialogNone int8 = 0
+	costumeReforgeDialogMain int8 = 1
+)
+
 type costumeReforgePanelState struct {
-	pageOpen bool
-	npcID    int32
-	targetID int64
+	pageOpen      bool
+	pendingDialog int8
+	npcID         int32
+	targetID      int64
 }
 
 func (st *costumeReforgePanelState) reset() {
@@ -31,6 +38,38 @@ func (st *costumeReforgePanelState) close() {
 	st.targetID = 0
 }
 
+// OpenCostumeReforgeMenu 打开西长安城时装洗炼 Form 6 选择菜单
+func (e *Env[S]) OpenCostumeReforgeMenu(s S, npcID int32) {
+	if s.IsNil() || s.Player() == nil {
+		return
+	}
+	s.ClearAllPendingNPCDialogs()
+
+	st := &s.PanelState().CostumeReforgeUI
+	st.pendingDialog = costumeReforgeDialogMain
+	if npcID > 0 {
+		st.npcID = npcID
+	} else {
+		st.npcID = npc.CostumeReforgeNPCID
+	}
+
+	s.SendTaskDialog(0, 0, 1, "霓裳流彩映仙姿，灵晶濯衣焕新颜！少侠今日需要办理哪项业务？")
+	s.SendTaskDialog(0, 1, 2, "时装洗炼")
+	s.SendTaskDialog(0, 2, 2, "再见。")
+	s.SendTaskDialog(0, 0, 100, "")
+}
+
+func (e *Env[S]) handleCostumeReforgeDialog(s S, idxTask int8) {
+	if s.IsNil() || s.Player() == nil {
+		return
+	}
+	npcID := s.PanelState().CostumeReforgeUI.npcID
+	s.PanelState().CostumeReforgeUI.pendingDialog = costumeReforgeDialogNone
+	if idxTask == 1 {
+		e.OpenCostumeReforgePanel(s, npcID)
+	}
+}
+
 // OpenCostumeReforgePanel 打开时装洗炼界面（Form 196）
 func (e *Env[S]) OpenCostumeReforgePanel(s S, npcID int32) {
 	if s.IsNil() || s.Player() == nil {
@@ -45,7 +84,7 @@ func (e *Env[S]) OpenCostumeReforgePanel(s S, npcID int32) {
 	if npcID > 0 {
 		st.npcID = npcID
 	} else {
-		st.npcID = 70038
+		st.npcID = npc.CostumeReforgeNPCID
 	}
 
 	if s.Player().Equipment != nil {

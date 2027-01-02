@@ -173,10 +173,11 @@ func listConsumableCatalog() []CatalogItem {
 	potions = append(potions, config.CultivationShopCatalog...)
 	potions = append(potions, config.AutoRestorePoolCatalog...)
 
+	horns := config.AllDragonHornSpecs()
 	feathers := config.AllFeatherTemplates()
 	gems := config.AllTieredGemTemplates()
 
-	out := make([]CatalogItem, 0, len(potions)+1+len(feathers)+len(gems))
+	out := make([]CatalogItem, 0, len(potions)+3+len(horns)+len(feathers)+len(gems))
 	for i := range potions {
 		spec := &potions[i]
 		out = append(out, CatalogItem{
@@ -211,6 +212,19 @@ func listConsumableCatalog() []CatalogItem {
 		Detail:     "宠物蛋 | 使用后获得宠物美杜莎",
 		MaxStack:   catalogDefaultMaxStack,
 	})
+
+	for _, h := range horns {
+		if h == nil {
+			continue
+		}
+		out = append(out, CatalogItem{
+			Category:   CatalogCategoryConsumable,
+			TemplateID: h.TemplateID,
+			Name:       h.Name,
+			Detail:     fmt.Sprintf("开孔材料 | 开启第%d个凹槽 | 售价 %d 仙晶", h.Tier, h.PriceCrystal),
+			MaxStack:   catalogDefaultMaxStack,
+		})
+	}
 
 	for _, f := range feathers {
 		if f == nil {
@@ -507,7 +521,7 @@ func inferCatalogCategory(templateID int32) string {
 	if _, ok := config.GetPotionSpec(normID); ok {
 		return CatalogCategoryConsumable
 	}
-	if config.IsWingWutongCrystalID(normID) || config.IsCostumeReforgeCrystalID(normID) || config.IsMedusaEggID(normID) {
+	if config.IsWingWutongCrystalID(normID) || config.IsCostumeReforgeCrystalID(normID) || config.IsMedusaEggID(normID) || config.IsDragonHornID(normID) {
 		return CatalogCategoryConsumable
 	}
 	if _, ok := config.GetFeatherTemplate(normID); ok {
@@ -560,6 +574,20 @@ func buildConsumableItem(templateID int32, count int32, bind bool) (*app.Item, i
 			InstanceID: app.NextItemInstanceID(),
 			TemplateID: config.CostumeReforgeCrystalID,
 			Name:       config.CostumeReforgeCrystalName,
+			Type:       app.ItemTypeConsumable,
+			Slot:       app.EquipSlotNone,
+			Count:      count,
+			MaxStack:   catalogDefaultMaxStack,
+			IsBind:     bind,
+		}
+		return item, MailAttachBag, nil
+	}
+
+	if hornSpec, ok := config.GetDragonHornSpec(normID); ok && hornSpec != nil {
+		item := &app.Item{
+			InstanceID: app.NextItemInstanceID(),
+			TemplateID: hornSpec.TemplateID,
+			Name:       hornSpec.Name,
 			Type:       app.ItemTypeConsumable,
 			Slot:       app.EquipSlotNone,
 			Count:      count,

@@ -157,7 +157,13 @@ func init() {
 	for _, def := range ChanganNPCDefinitions {
 		globalRegistry.Register(def)
 	}
+	for _, def := range WestChanganNPCDefinitions {
+		globalRegistry.Register(def)
+	}
 	globalRegistry.Register(CrystalMallDefinition)
+	for _, def := range VipVirtualShopDefinitions {
+		globalRegistry.Register(def)
+	}
 }
 
 // Register 向全局注册表添加或更新 NPC

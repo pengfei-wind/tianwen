@@ -830,6 +830,7 @@ func (sb *SparBattle) executeSparSkillLocked(out *[]battleOutboundPacket, actor,
 			if ab.BuffType == config.BuffTypeDefenseMod {
 				ab.SkipNextTick = true
 			}
+			markSelfDebuffUndispellable(&ab)
 			effects = append(effects, applyTimedBuffWithVisual(actor.unitID, &actor.buffs, ab, ab.DisplayText))
 		} else if logic.Buff.BuffType == config.BuffTypeCharm {
 			petTargets := affectedPets

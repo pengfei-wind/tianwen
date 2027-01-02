@@ -30,6 +30,7 @@ type sessionPanels struct {
 	shopConfirm    economy.ShopConfirmState
 	warehouseUI    economy.WarehouseState
 	yunyouUI       yunyouPotentialPanelState
+	chefuUI        chefuPanelState
 	mailSendUI     mail.SendPanelState
 	mailInboxUI    mail.InboxPanelState
 	mailClaimAllUI mail.ClaimAllPanelState
@@ -49,6 +50,7 @@ func (sp *sessionPanels) resetAll() {
 	sp.shopConfirm.Reset()
 	sp.warehouseUI.Reset()
 	sp.yunyouUI.reset()
+	sp.chefuUI.reset()
 	sp.mailSendUI.Reset()
 	sp.mailInboxUI.Reset()
 	sp.mailClaimAllUI.Reset()
@@ -369,6 +371,8 @@ func (s *GameSession) dispatchUIFormByResource(pkt *protocol.Packet, subCmd, res
 		panelEnv.HandleEquipAppendSelectUIForm(s, pkt, subCmd, resourceID, extra)
 	case ui.IsEquipAppendFormResource(resourceID):
 		panelEnv.HandleEquipAppendUIForm(s, pkt, subCmd, resourceID, extra)
+	case ui.IsEquipSocketFormResource(resourceID):
+		panelEnv.HandleEquipSocketUIForm(s, pkt, subCmd, resourceID, extra)
 	case ui.IsForgeFormResource(resourceID):
 		panelEnv.HandleForgeUIForm(s, pkt, subCmd, resourceID, extra)
 	case resourceID == ui.SkillSoftRight:
@@ -441,6 +445,8 @@ func (s *GameSession) dispatchUIFormByActivePanel(pkt *protocol.Packet, subCmd, 
 		panelEnv.HandleEquipAppendSelectUIForm(s, pkt, subCmd, resourceID, extra)
 	case s.panelUI.IsEquipAppendPageOpen():
 		panelEnv.HandleEquipAppendUIForm(s, pkt, subCmd, resourceID, extra)
+	case s.panelUI.IsEquipSocketPageOpen():
+		panelEnv.HandleEquipSocketUIForm(s, pkt, subCmd, resourceID, extra)
 	case s.panelUI.IsForgePageOpen():
 		panelEnv.HandleForgeUIForm(s, pkt, subCmd, resourceID, extra)
 	case s.skillUI.PageOpen:

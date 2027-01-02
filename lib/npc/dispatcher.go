@@ -9,23 +9,50 @@ import (
 // CrystalMallNPCID 仙晶商店全局虚拟商铺编号，不受地图与距离限制
 const CrystalMallNPCID int32 = 79001
 
-// MaterialSynthNPCID 材料合成宗师 NPC ID
-const MaterialSynthNPCID int32 = 70035
+// VipSupplyVirtualNPCID VIP 随身贵宾补给虚拟商铺编号
+const VipSupplyVirtualNPCID int32 = 79002
+
+// VipConsignVirtualNPCID VIP 随身寄售虚拟商铺编号
+const VipConsignVirtualNPCID int32 = 79003
+
+// VipExchangeVirtualNPCID VIP 随身兑换虚拟商铺编号
+const VipExchangeVirtualNPCID int32 = 79004
+
+// MaterialSynthNPCID 材料合成宗师 NPC ID（西长安城）
+const MaterialSynthNPCID int32 = 71006
 
 // WarehouseNPCID 仓库管理员 NPC ID
 const WarehouseNPCID int32 = 70039
 
-// EquipCraftNPCID 装备锻造大师 NPC ID
-const EquipCraftNPCID int32 = 70052
+// EquipCraftNPCID 装备制造（青铜锻造）NPC ID（西长安城锻造铁匠）
+const EquipCraftNPCID int32 = 71016
 
 // YunyouNPCID 云游真人 NPC ID
 const YunyouNPCID int32 = 70033
 
-// FabaoMasterNPCID 法宝大师 NPC ID
-const FabaoMasterNPCID int32 = 70031
+// FabaoMasterNPCID 法宝大师 NPC ID（西长安城）
+const FabaoMasterNPCID int32 = 71008
+
+// CraftMasterNPCID 装备改良与天工铸造 NPC ID（西长安城锻造大师）
+const CraftMasterNPCID int32 = 71005
+
+// AppraiseMasterNPCID 装备鉴定大师 NPC ID（长安城）
+const AppraiseMasterNPCID int32 = 70055
+
+// WingExpertNPCID 羽翼专家 NPC ID（西长安城）
+const WingExpertNPCID int32 = 71015
+
+// CostumeReforgeNPCID 时装洗炼 NPC ID（西长安城西市仙子）
+const CostumeReforgeNPCID int32 = 71010
+
+// TrialSkeletonNPCID 白骨仙灵试炼战斗 NPC ID（长安城火精掉落）
+const TrialSkeletonNPCID int32 = 70076
 
 // LiJingTowerNPCID 李靖元神（玲珑妖塔副本入口）NPC ID
 const LiJingTowerNPCID int32 = 70017
+
+// ChefuNPCID 长安城车夫 NPC ID
+const ChefuNPCID int32 = 70071
 
 // Dispatcher 分发 NPC 点击、确认与购买事件
 type Dispatcher struct {
@@ -52,14 +79,17 @@ func NewDispatcher() *Dispatcher {
 	d.catHandlers[CategoryDialogue] = NewDialogueActionHandler()
 	d.catHandlers[CategoryFunction] = NewDialogueActionHandler()
 
-	d.npcHandlers[70013] = NewWingExpertActionHandler()                 // 羽翼专家
-	d.npcHandlers[MaterialSynthNPCID] = NewMaterialSynthActionHandler() // 材料合成宗师
-	d.npcHandlers[70038] = NewCraftMasterActionHandler()                // 天工铸造师
-	d.npcHandlers[WarehouseNPCID] = NewWarehouseActionHandler()         // 仓库管理员
-	d.npcHandlers[EquipCraftNPCID] = NewEquipCraftActionHandler()       // 装备锻造大师
-	d.npcHandlers[YunyouNPCID] = NewYunyouActionHandler()               // 云游真人
-	d.npcHandlers[FabaoMasterNPCID] = NewFabaoMasterActionHandler()     // 法宝大师
-	d.npcHandlers[LiJingTowerNPCID] = NewLiJingTowerActionHandler()     // 李靖元神（玲珑妖塔入口）
+	d.npcHandlers[WingExpertNPCID] = NewWingExpertActionHandler()           // 西长安城羽翼专家
+	d.npcHandlers[MaterialSynthNPCID] = NewMaterialSynthActionHandler()     // 西长安城材料合成
+	d.npcHandlers[CraftMasterNPCID] = NewCraftMasterActionHandler()         // 西长安城锻造大师（装备改良）
+	d.npcHandlers[AppraiseMasterNPCID] = NewAppraiseMasterActionHandler()   // 长安城鉴定大师（装备鉴定）
+	d.npcHandlers[EquipCraftNPCID] = NewEquipCraftActionHandler()           // 西长安城锻造铁匠（制造装备）
+	d.npcHandlers[CostumeReforgeNPCID] = NewCostumeReforgeActionHandler()   // 西长安城西市仙子（时装洗炼）
+	d.npcHandlers[WarehouseNPCID] = NewWarehouseActionHandler()             // 仓库管理员
+	d.npcHandlers[YunyouNPCID] = NewYunyouActionHandler()                   // 云游真人
+	d.npcHandlers[FabaoMasterNPCID] = NewFabaoMasterActionHandler()         // 西长安城法宝大师
+	d.npcHandlers[LiJingTowerNPCID] = NewLiJingTowerActionHandler()         // 李靖元神（玲珑妖塔入口）
+	d.npcHandlers[ChefuNPCID] = NewChefuActionHandler()                     // 长安城车夫
 
 	return d
 }

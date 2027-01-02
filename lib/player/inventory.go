@@ -646,6 +646,12 @@ func buildInventoryItemSortKey(item *Item) inventoryItemSortKey {
 		key.subGroup = 7
 		return key
 	}
+	if hornSpec, ok := config.GetDragonHornSpec(normID); ok && hornSpec != nil {
+		key.category = 1
+		key.subGroup = 8
+		key.tier = int32(hornSpec.Tier)
+		return key
+	}
 
 	if matTpl, ok := config.GetMaterialTemplate(normID); ok && matTpl != nil {
 		key.category = 2
@@ -2157,6 +2163,9 @@ func (p *Player) UseBagConsumableCount(instanceID int64, count int32) (Consumabl
 	}
 	if config.IsMedusaEggID(targetItem.TemplateID) {
 		return res, fmt.Errorf("请在随身背包中直接使用小蛇怪孵化宠物")
+	}
+	if hornSpec, ok := config.GetDragonHornSpec(targetItem.TemplateID); ok && hornSpec != nil {
+		return res, fmt.Errorf("%s需在装备镶嵌界面开启凹槽", hornSpec.Name)
 	}
 	usedCount := count
 	if spec, ok := config.GetPotionSpec(targetItem.TemplateID); ok && spec != nil && (spec.GainCultivation > 0 || spec.GainAura > 0) && spec.RestoreHP <= 0 && spec.RestoreMP <= 0 {

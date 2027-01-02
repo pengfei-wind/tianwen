@@ -18,6 +18,7 @@ func (st *State) CloseAll() {
 	st.CostumeReforgeUI.close()
 	st.EquipCraftUI.close()
 	st.EquipAppendUI.close()
+	st.EquipSocketUI.close()
 	st.GiftUI.reset()
 	st.SeePlayerUI.close()
 	st.VipUI.close()
@@ -39,6 +40,8 @@ func (st *State) CloseTransient() {
 	st.EquipCraftUI.pageOpen = false
 	st.EquipAppendUI.pageOpen = false
 	st.EquipAppendUI.clearPendingDialog()
+	st.EquipSocketUI.pageOpen = false
+	st.EquipSocketUI.clearPendingDialog()
 	st.GiftUI.pageOpen = false
 	st.VipUI.close()
 	st.VipUI.pendingDialog = vipDialogNone
@@ -91,6 +94,9 @@ func (e *Env[S]) HandleFormClose(s S, resourceID int32) (handled bool, clearSilv
 			return true, true, false
 		}
 		st.EquipAppendUI.pageOpen = false
+		return true, false, false
+	case ui.EquipSocketFormID, ui.EquipSocketFormBase:
+		st.EquipSocketUI.close()
 		return true, false, false
 	case ui.GiftFormID, ui.GiftFormBase:
 		st.GiftUI.reset()
@@ -197,6 +203,10 @@ func (e *Env[S]) HandleEquipAppendUIForm(s S, pkt *protocol.Packet, subCmd, reso
 	e.handleEquipAppendUIForm(s, pkt, subCmd, resourceID, extra)
 }
 
+func (e *Env[S]) HandleEquipSocketDialog(s S, idxTask int8) {
+	e.handleEquipSocketDialog(s, idxTask)
+}
+
 func (e *Env[S]) HandleEquipCraftDialog(s S, idxTask int8) {
 	e.handleEquipCraftDialog(s, idxTask)
 }
@@ -239,6 +249,10 @@ func (e *Env[S]) EffectiveVipLevel(s S) int8 {
 
 func (e *Env[S]) HandleWingExpertDialog(s S, idxTask int8) {
 	e.handleWingExpertDialog(s, idxTask)
+}
+
+func (e *Env[S]) HandleCostumeReforgeDialog(s S, idxTask int8) {
+	e.handleCostumeReforgeDialog(s, idxTask)
 }
 
 func (e *Env[S]) HandleWingExpertUIForm(s S, pkt *protocol.Packet, subCmd, resourceID, extra int32) {

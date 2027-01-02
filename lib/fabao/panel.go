@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	// DefaultMasterNPCID 法宝大师默认 NPC 编号
-	DefaultMasterNPCID int32 = 70031
+	// DefaultMasterNPCID 法宝大师默认 NPC 编号（西长安城）
+	DefaultMasterNPCID int32 = 71008
 
 	masterDialogNone               int8 = 0
 	masterDialogMain               int8 = 1

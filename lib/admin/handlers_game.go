@@ -129,6 +129,7 @@ type inventoryItemDTO struct {
 	RequiredLevel      int16                       `json:"required_level,omitempty"`
 	Quality            int8                        `json:"quality,omitempty"`
 	IsWing             bool                        `json:"is_wing,omitempty"`
+	IsCostume          bool                        `json:"is_costume,omitempty"`
 	WingLayer          int8                        `json:"wing_layer,omitempty"`
 	IsFabao            bool                        `json:"is_fabao,omitempty"`
 	FabaoTier          int                         `json:"fabao_tier,omitempty"`
@@ -172,17 +173,28 @@ type characterExtendedDTO struct {
 	UnassignedPoints  int16              `json:"unassigned_points"`
 	SpecUnlocked      bool               `json:"spec_unlocked"`
 	Build2Unassigned  int16              `json:"build2_unassigned_points"`
-	CultAttackLevel   int8               `json:"cult_attack_level"`
-	CultDefenseLevel  int8               `json:"cult_defense_level"`
-	CultMagDefLevel   int8               `json:"cult_mag_def_level"`
-	CultSealResLevel  int8               `json:"cult_seal_res_level"`
-	Stamina           int16              `json:"stamina"`
-	VitalityEnergy    int16              `json:"vitality_energy"`
-	SectContribution  int32              `json:"sect_contribution"`
-	GuildContribution int32              `json:"guild_contribution"`
-	Popularity        int32              `json:"popularity"`
-	ChivalryPoints    int32              `json:"chivalry_points"`
-	ArenaPoints       int32              `json:"arena_points"`
+	CultAttackLevel        int8                       `json:"cult_attack_level"`
+	CultDefenseLevel       int8                       `json:"cult_defense_level"`
+	CultMagDefLevel        int8                       `json:"cult_mag_def_level"`
+	CultSealResLevel       int8                       `json:"cult_seal_res_level"`
+	PetCultAttackLevel     int8                       `json:"pet_cult_attack_level"`
+	PetCultDefenseLevel    int8                       `json:"pet_cult_defense_level"`
+	PetCultMagDefLevel     int8                       `json:"pet_cult_mag_def_level"`
+	PetCultSealResLevel    int8                       `json:"pet_cult_seal_res_level"`
+	NormalCultivationPower int                        `json:"normal_cultivation_power"`
+	PowerGrandTotal        int                        `json:"power_grand_total"`
+	Stamina                int16                      `json:"stamina"`
+	MaxStamina             int16                      `json:"max_stamina"`
+	VitalityEnergy         int16                      `json:"vitality_energy"`
+	MaxVitalityEnergy      int16                      `json:"max_vitality_energy"`
+	SectContribution       int32                      `json:"sect_contribution"`
+	GuildContribution      int32                      `json:"guild_contribution"`
+	GuildName              string                     `json:"guild_name"`
+	Popularity             int32                      `json:"popularity"`
+	ChivalryPoints         int32                      `json:"chivalry_points"`
+	ArenaPoints            int32                      `json:"arena_points"`
+	TongXiuSkills          []CharacterTongXiuSkillDTO `json:"tongxiu_skills"`
+	SectSkills             []CharacterSectSkillDTO    `json:"sect_skills"`
 	BagItems          []inventoryItemDTO `json:"bag_items"`
 	MaterialItems     []inventoryItemDTO `json:"material_items"`
 	EquipItems        []inventoryItemDTO `json:"equip_items"`
@@ -243,6 +255,7 @@ func (s *Server) registerGameRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/characters/{id}/gender", s.guard.Protect(RoleOperator, s.handleConvertCharacterGender))
 	mux.Handle("POST /api/characters/{id}/sect", s.guard.Protect(RoleOperator, s.handleConvertCharacterSect))
 	mux.Handle("POST /api/characters/{id}/items", s.guard.Protect(RoleOperator, s.handleCharacterItems))
+	mux.Handle("POST /api/characters/{id}/cultivation", s.guard.Protect(RoleOperator, s.handleUpdateCharacterCultivation))
 	mux.Handle("POST /api/characters/{id}/wuhun", s.guard.Protect(RoleOperator, s.handleUpdateCharacterWuhun))
 	mux.Handle("POST /api/characters/{id}/mohun", s.guard.Protect(RoleOperator, s.handleManageCharacterMohun))
 	mux.Handle("POST /api/characters/{id}/raw-json", s.guard.Protect(RoleSuperAdmin, s.handleCharacterRawJSON))

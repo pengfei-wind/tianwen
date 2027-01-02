@@ -83,6 +83,7 @@ func NewMapManager() *MapManager {
 		scenes: make(map[int32]*tw_map.MapScene),
 	}
 	mgr.Register(tw_map.NewChanganCityMap())
+	mgr.Register(tw_map.NewWestChanganMap())
 	return mgr
 }
 

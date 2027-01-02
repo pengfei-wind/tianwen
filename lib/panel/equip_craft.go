@@ -776,8 +776,8 @@ const (
 	equipAppendDialogNone          int8  = 0
 	equipAppendDialogChooseAttr    int8  = 1
 	equipAppendDialogConfirmSilver int8  = 2
-	equipAppendDefaultNPCID        int32 = 70038
-	wingAppendDefaultNPCID         int32 = 70013
+	equipAppendDefaultNPCID        int32 = npc.CraftMasterNPCID
+	wingAppendDefaultNPCID         int32 = npc.WingExpertNPCID
 )
 
 // OpenEquipAppendPanel 打开天工铸造师装备追加界面（Form 193）
